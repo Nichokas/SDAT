@@ -193,6 +193,18 @@ fn decade_tags_and_buckets() {
     ]);
 }
 
+#[test]
+fn release_year_needs_the_album_title_not_just_the_artist() {
+    let album = |artist: &str, title: &str, year: i32| crate::model::Album {
+        info: crate::model::AlbumInfo { title: title.into(), released_at: chrono::NaiveDate::from_ymd_opt(year, 5, 1), ..Default::default() },
+        artists: vec![crate::model::ArtistInfo { name: artist.into(), ..Default::default() }],
+        count: 10,
+    };
+    let hits = [album("Mira Lane", "Glass Hours", 2024), album("Saint Ivory", "Harbour Lights", 2001), album("Mira Lane", "Harbour Lights (Deluxe Edition)", 1998)];
+    assert_eq!(fetch::release_year(&hits, "mira lane", "Harbour Lights - Remastered 2011"), Some(1998));
+    assert_eq!(fetch::release_year(&hits, "Mira Lane", "Night Drive"), None);
+}
+
 fn friend(name: &str, scrobbles: u32) -> FriendStats {
     FriendStats { name: name.into(), image_url: None, is_you: name == "Wren", scrobbles, artists: 0, rank: 0, previous_rank: 0, top_artist: None, now_playing: None }
 }

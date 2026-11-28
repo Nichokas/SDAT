@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use super::Range;
 use crate::error::{CoreError, CoreResult as Result};
+use crate::model::Album;
 use crate::scrobbling::{lastfm_call, now_unix};
 use crate::service::{self, SearchTarget};
 
@@ -387,8 +388,23 @@ pub fn album(artist: &str, name: &str) -> Result<Option<AlbumInfo>> {
     })
 }
 
-/// The release year of the first TIDAL album found for the query whose artist matches. Not cached when TIDAL
-/// fails (no session, network), so the next call tries again.
+/// A title without an edition suffix such as " (Deluxe Edition)", " [Live]" or " - Remastered 2011".
+fn base_title(title: &str) -> String {
+    let t = title.to_lowercase();
+    let end = [" (", " [", " - "].iter().filter_map(|s| t.find(s)).min().unwrap_or(t.len());
+    t[..end].trim().to_string()
+}
+
+/// The release year of the first hit by `artist` with the title `name`, editions aside.
+pub fn release_year(hits: &[Album], artist: &str, name: &str) -> Option<i32> {
+    let title = base_title(name);
+    hits.iter()
+        .find(|a| base_title(&a.info.title) == title && a.artists.iter().any(|x| x.name.eq_ignore_ascii_case(artist)))
+        .and_then(|a| a.info.released_at)
+        .map(|d| d.year())
+}
+
+/// The release year from TIDAL. Not cached when TIDAL fails (no session, network), so the next call tries again.
 pub fn album_year(artist: &str, name: &str) -> Option<i32> {
     let k = key(artist, name);
     if let Some(year) = ALBUM_YEARS.get(&k) {
@@ -396,11 +412,7 @@ pub fn album_year(artist: &str, name: &str) -> Option<i32> {
     }
     match limited(|| service::search_albums(SearchTarget::Query(&format!("{artist} {name}"))).next_page()) {
         Ok(hits) => {
-            let year = hits
-                .iter()
-                .find(|a| a.artists.iter().any(|x| x.name.eq_ignore_ascii_case(artist)))
-                .and_then(|a| a.info.released_at)
-                .map(|d| d.year());
+            let year = release_year(&hits, artist, name);
             ALBUM_YEARS.insert(k, year);
             year
         }
