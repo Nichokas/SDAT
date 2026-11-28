@@ -653,9 +653,10 @@ pub fn favourite_add(account: &Account, kind: &str, id: &str) -> Result<()> {
             .request(Method::POST, &format!("/v1/users/{}/favorites/{kind}", account.user_id), &[])?
             .form(&[(field, id), ("onArtifactNotFound", "FAIL")]),
     )?;
-    if resp.status() != StatusCode::OK {
+    let status = resp.status();
+    if status != StatusCode::OK {
         let t = resp.text().unwrap_or_default();
-        bail!("error while adding {} to favourites: {t}", kind.trim_end_matches('s'));
+        bail_http!(status.as_u16(), "error while adding {} to favourites: {t}", kind.trim_end_matches('s'));
     }
     Ok(())
 }

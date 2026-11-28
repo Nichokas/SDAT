@@ -20,6 +20,7 @@ mod http;
 pub mod error;
 pub mod handoff;
 pub mod i18n;
+pub mod library_transfer;
 pub mod live;
 pub mod model;
 pub mod playlist_import;
