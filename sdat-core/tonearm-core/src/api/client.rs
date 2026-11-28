@@ -386,11 +386,12 @@ pub fn patiently<T>(cancelled: &dyn Fn() -> bool, request: impl Fn() -> Result<T
     for secs in PAUSES_SECS {
         match request() {
             Err(CoreError::Http { status: 429, .. }) => {
+                // Checked after each tick, so a cancel during the pause stops the next request too.
                 for _ in 0..secs * 4 {
+                    std::thread::sleep(TICK);
                     if cancelled() {
                         return Err(CoreError::Cancelled("cancelled".into()));
                     }
-                    std::thread::sleep(TICK);
                 }
             }
             other => return other,
@@ -1178,6 +1179,17 @@ pub fn poll_device_linking_status(device_code: &str, interval: i64, expires_in: 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn patiently_sends_nothing_after_a_cancel_during_its_pause() {
+        let sent = std::cell::Cell::new(0);
+        let r: super::Result<()> = super::patiently(&|| sent.get() > 0, || {
+            sent.set(sent.get() + 1);
+            Err(super::CoreError::http(429u16, "too many"))
+        });
+        assert!(matches!(r, Err(super::CoreError::Cancelled(_))), "{r:?}");
+        assert_eq!(sent.get(), 1);
+    }
+
     #[test]
     fn discover_error_details_include_only_safe_request_metadata() {
         let url = reqwest::Url::parse(
