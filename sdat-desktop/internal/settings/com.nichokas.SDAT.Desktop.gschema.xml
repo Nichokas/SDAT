@@ -146,6 +146,11 @@
             <summary>Last.fm Token</summary>
             <description>The token used to authenticate with Last.fm</description>
         </key>
+		<key name="lastfm-user" type="s">
+            <default>''</default>
+            <summary>Last.fm User</summary>
+            <description>The name of the logged in Last.fm user</description>
+        </key>
 
     </schema>
 

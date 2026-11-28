@@ -1070,16 +1070,26 @@ fn present_preferences(window: &adw::ApplicationWindow) {
                 row.set_title(&tr("Log Out of Last.fm"));
                 btn.set_icon_name("system-log-out-symbolic");
                 row.set_subtitle(&tr("You are logged in to Last.fm"));
+                let name = settings::lastfm_user();
+                if !name.is_empty() {
+                    row.set_subtitle(&trf("You are logged in to Last.fm as %s", &[&name]));
+                    return;
+                }
+                // Logins from before the name was stored: user.getInfo fails without Pro on the key's owner.
                 let r = row.downgrade();
                 glib::spawn_future_local(async move {
                     let sk = settings::lastfm_token();
-                    match api::run(move || crate::scrobbling::lastfm_self_name(&sk)).await {
+                    let asked = sk.clone();
+                    match api::run(move || crate::scrobbling::lastfm_self_name(&asked)).await {
+                        // The user may have switched accounts while this was in flight.
+                        Ok(_) if settings::lastfm_token() != sk => {}
                         Ok(name) => {
+                            settings::set_lastfm_user(&name);
                             if let Some(r) = r.upgrade() {
                                 r.set_subtitle(&trf("You are logged in to Last.fm as %s", &[&name]));
                             }
                         }
-                        Err(e) => log::error!("error while fetching Last.fm user error={e:#}"),
+                        Err(e) => log::warn!("error while fetching Last.fm user error={e:#}"),
                     }
                 });
             } else {
@@ -1175,13 +1185,11 @@ async fn lastfm_configure(window: Option<adw::ApplicationWindow>) -> anyhow::Res
         let t = token.clone();
         match api::run(move || crate::scrobbling::lastfm_get_session(&t)).await {
             Ok(None) => {}
-            Ok(Some(sk)) => {
-                settings::set_lastfm_token(&sk);
-                let name = api::run(move || crate::scrobbling::lastfm_self_name(&sk)).await;
-                break name.map(|n| {
-                    log::info!("Last.fm configured");
-                    Some(n)
-                });
+            Ok(Some(session)) => {
+                settings::set_lastfm_token(&session.key);
+                settings::set_lastfm_user(&session.name);
+                log::info!("Last.fm configured");
+                break Ok(Some(session.name));
             }
             Err(e) => break Err(e),
         }

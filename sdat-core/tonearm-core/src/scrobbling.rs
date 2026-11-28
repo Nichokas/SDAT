@@ -244,16 +244,30 @@ pub fn lastfm_get_token() -> Result<String> {
     v.get("token").and_then(|t| t.as_str()).map(String::from).ok_or_else(|| CoreError::Decode("missing token".into()))
 }
 
-/// Exchanges an authorised token for a session key. `Ok(None)` while still unauthorised.
-pub fn lastfm_get_session(token: &str) -> Result<Option<String>> {
+/// A Last.fm session from `auth.getSession`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastFmSession {
+    pub key: String,
+    pub name: String,
+}
+
+fn lastfm_session(v: &serde_json::Value) -> Option<LastFmSession> {
+    let field = |f: &str| v.pointer(&format!("/session/{f}")).and_then(|x| x.as_str()).map(String::from);
+    Some(LastFmSession { key: field("key")?, name: field("name").unwrap_or_default() })
+}
+
+/// Exchanges an authorised token for a session. `Ok(None)` while still unauthorised.
+pub fn lastfm_get_session(token: &str) -> Result<Option<LastFmSession>> {
     match lastfm_call("auth.getSession", &[("token", token.to_string())], false, true) {
-        Ok(v) => Ok(v.pointer("/session/key").and_then(|k| k.as_str()).map(String::from)),
+        Ok(v) => Ok(lastfm_session(&v)),
         Err(CoreError::LastFm { code: LASTFM_ERR_UNAUTHORIZED_TOKEN, .. }) => Ok(None),
         Err(e) => Err(e),
     }
 }
 
 /// Name of the logged in user (`user.getInfo` with the session key).
+/// Since December 2026 `user.getInfo` works only while the API key's owner has Last.fm Pro,
+/// so scrobbling must never depend on it.
 pub fn lastfm_self_name(sk: &str) -> Result<String> {
     if sk.is_empty() {
         return Err(CoreError::NotSignedIn);
@@ -273,25 +287,16 @@ pub fn lastfm_track_params(t: &TrackMeta, sk: &str) -> Vec<(&'static str, String
     v
 }
 
-/// Worker-thread check mirroring Go's `IsConfigured` (enabled, session key, valid user).
-pub fn lastfm_configured(enabled: bool, sk: &str) -> bool {
-    if !enabled || sk.is_empty() {
-        return false;
-    }
-    match lastfm_self_name(sk) {
-        Ok(_) => true,
-        Err(e) => {
-            log::warn!("error while fetching user error={e:#}");
-            false
-        }
-    }
-}
-
-
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_carries_key_and_name() {
+        let v = serde_json::json!({"session": {"name": "alice", "key": "sk1", "subscriber": 0}});
+        assert_eq!(lastfm_session(&v), Some(LastFmSession { key: "sk1".into(), name: "alice".into() }));
+        assert_eq!(lastfm_session(&serde_json::json!({"session": {"name": "alice"}})), None);
+    }
 
     #[test]
     fn scrobbles_the_first_artist_only() {

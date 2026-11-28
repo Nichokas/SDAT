@@ -46,7 +46,7 @@ pub async fn lastfm_begin_auth() -> Result<LastFmAuth, FfiError> {
 /// The session key once the user approved, `None` while still pending.
 #[uniffi::export]
 pub async fn lastfm_finish_auth(token: String) -> Result<Option<String>, FfiError> {
-    run(move || s::lastfm_get_session(&token)).await
+    run(move || s::lastfm_get_session(&token).map(|s| s.map(|s| s.key))).await
 }
 
 #[uniffi::export]

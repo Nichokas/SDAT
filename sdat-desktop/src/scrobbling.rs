@@ -17,6 +17,7 @@ fn session_key() -> String {
 
 pub fn lastfm_unconfigure() {
     settings::set_lastfm_token("");
+    settings::set_lastfm_user("");
 }
 
 // ---------------- dispatch ----------------
@@ -26,17 +27,18 @@ struct Config {
     lb: bool,
     lb_url: String,
     lb_token: String,
-    lfm_enabled: bool,
+    lfm: bool,
     lfm_sk: String,
 }
 
 fn config() -> Config {
+    let lfm_sk = session_key();
     Config {
         lb: listenbrainz_configured(),
         lb_url: settings::listenbrainz_url(),
         lb_token: settings::listenbrainz_token(),
-        lfm_enabled: settings::enable_lastfm(),
-        lfm_sk: session_key(),
+        lfm: settings::enable_lastfm() && !lfm_sk.is_empty(),
+        lfm_sk,
     }
 }
 
@@ -46,7 +48,7 @@ fn now_playing(meta: TrackMeta) {
         if c.lb {
             listenbrainz_send(&c.lb_url, &c.lb_token, &listenbrainz_request(&meta, None));
         }
-        if lastfm_configured(c.lfm_enabled, &c.lfm_sk)
+        if c.lfm
             && let Err(e) = lastfm_call("track.updateNowPlaying", &lastfm_track_params(&meta, &c.lfm_sk), true, true)
         {
             log::error!("error while updating now playing error={e:#}");
@@ -60,7 +62,7 @@ fn scrobble(meta: TrackMeta, listened_at: i64) {
         if c.lb {
             listenbrainz_send(&c.lb_url, &c.lb_token, &listenbrainz_request(&meta, Some(listened_at)));
         }
-        if lastfm_configured(c.lfm_enabled, &c.lfm_sk) {
+        if c.lfm {
             let mut p = lastfm_track_params(&meta, &c.lfm_sk);
             // Last.fm expects the time the track started playing.
             p.push(("timestamp", listened_at.to_string()));
