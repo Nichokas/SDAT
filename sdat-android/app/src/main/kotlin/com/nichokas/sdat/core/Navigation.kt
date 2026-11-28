@@ -1,6 +1,6 @@
 package com.nichokas.sdat.core
 
-enum class AppTab { Discover, Search, Collection }
+enum class AppTab { Discover, Search, Stats, Collection }
 
 sealed interface Route {
     data class Album(val id: String) : Route
@@ -12,6 +12,7 @@ sealed interface Route {
     data object CollectionArtists : Route
     data object CollectionPlaylists : Route
     data object Downloads : Route
+    data object Leaderboard : Route
     data object Settings : Route
     data object Diagnostics : Route
     data object Country : Route
@@ -77,6 +78,7 @@ private fun Route.fields(): List<String> = when (this) {
     Route.CollectionArtists -> listOf("collectionArtists", "", "")
     Route.CollectionPlaylists -> listOf("collectionPlaylists", "", "")
     Route.Downloads -> listOf("downloads", "", "")
+    Route.Leaderboard -> listOf("leaderboard", "", "")
     Route.Settings -> listOf("settings", "", "")
     Route.Diagnostics -> listOf("diagnostics", "", "")
     Route.Country -> listOf("country", "", "")
@@ -92,6 +94,7 @@ private fun route(kind: String, a: String, b: String): Route = when (kind) {
     "collectionArtists" -> Route.CollectionArtists
     "collectionPlaylists" -> Route.CollectionPlaylists
     "downloads" -> Route.Downloads
+    "leaderboard" -> Route.Leaderboard
     "settings" -> Route.Settings
     "diagnostics" -> Route.Diagnostics
     "country" -> Route.Country
