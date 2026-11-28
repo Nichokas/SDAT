@@ -244,12 +244,20 @@ fn scrobble_images(scrobbles: &[fetch::Scrobble]) -> (BTreeMap<fetch::Key, Strin
     (albums, tracks)
 }
 
+/// A picture or another extra the screen can do without, `None` when its lookup fails.
+fn optional<T>(r: Result<Option<T>>) -> Option<T> {
+    r.unwrap_or_else(|e| {
+        log::info!("Last.fm stats: an optional lookup failed: {e}");
+        None
+    })
+}
+
 /// Top items with pictures: the scrobbles' first, then `lookup` for the first few without one.
-fn with_images(chart: &Chart, known: &BTreeMap<fetch::Key, String>, lookup: impl Fn(&ChartEntry) -> Result<Option<String>> + Sync) -> Result<Vec<Item>> {
+fn with_images(chart: &Chart, known: &BTreeMap<fetch::Key, String>, lookup: impl Fn(&ChartEntry) -> Result<Option<String>> + Sync) -> Vec<Item> {
     let entries = top(chart, TOP_ITEMS);
-    let looked_up = par_map(&entries[..entries.len().min(IMAGE_LOOKUPS)], |e| if known.contains_key(&e.key()) { Ok(None) } else { lookup(e) });
+    let looked_up = par_map(&entries[..entries.len().min(IMAGE_LOOKUPS)], |e| if known.contains_key(&e.key()) { None } else { optional(lookup(e)) });
     let mut looked_up = looked_up.into_iter();
-    entries.iter().map(|e| Ok(item(e, known.get(&e.key()).cloned().or(looked_up.next().transpose()?.flatten()), None))).collect()
+    entries.iter().map(|e| item(e, known.get(&e.key()).cloned().or(looked_up.next().flatten()), None)).collect()
 }
 
 /// The overview of `period`: totals, the period chart and the top lists, in about two rounds of requests.
@@ -275,15 +283,15 @@ pub fn overview(user: &str, period: Period) -> Result<Overview> {
         let (top_artists, top_albums, top_tracks) = thread::scope(|s| {
             let top_artists = s.spawn(|| {
                 let entries = top(&artists, TOP_ITEMS);
-                let infos = par_map(&entries[..entries.len().min(ALL_TIME_ARTISTS)], |e| fetch::artist_plays(user, &e.name));
+                let infos = par_map(&entries[..entries.len().min(ALL_TIME_ARTISTS)], |e| optional(fetch::artist_plays(user, &e.name)));
                 let mut infos = infos.into_iter();
                 entries
                     .iter()
                     .map(|e| {
-                        let info = infos.next().transpose()?.flatten();
-                        Ok(item(e, info.as_ref().and_then(|(i, _)| i.image.clone()), info.map(|(_, plays)| plays)))
+                        let info = infos.next().flatten();
+                        item(e, info.as_ref().and_then(|(i, _)| i.image.clone()), info.map(|(_, plays)| plays))
                     })
-                    .collect::<Result<Vec<_>>>()
+                    .collect::<Vec<_>>()
             });
             let top_albums = s.spawn(|| with_images(&albums, &album_images, |e| Ok(fetch::album(&e.artist, &e.name)?.and_then(|a| a.image))));
             let top_tracks = with_images(&tracks, &track_images, |e| Ok(fetch::track(&e.artist, &e.name)?.and_then(|t| t.image)));
@@ -297,9 +305,9 @@ pub fn overview(user: &str, period: Period) -> Result<Overview> {
             albums: count(&albums, previous_albums)?,
             tracks: count(&tracks, previous_tracks)?,
             buckets: buckets?,
-            top_artists: top_artists?,
-            top_albums: top_albums?,
-            top_tracks: top_tracks?,
+            top_artists,
+            top_albums,
+            top_tracks,
         })
     })
 }
@@ -340,7 +348,7 @@ fn discoveries(user: &str, range: Range, now: i64, charts: [&Chart; 3]) -> Resul
     });
     let new = new?;
     let top_new_artist = match new.first() {
-        Some(a) => Some(item(a, fetch::artist(&a.name)?.and_then(|i| i.image), None)),
+        Some(a) => Some(item(a, optional(fetch::artist(&a.name)).and_then(|i| i.image), None)),
         None => None,
     };
     let d = Discoveries {
@@ -509,7 +517,7 @@ fn matches(user: &str, you: &FriendStats, entries: &[FriendStats], range: Range)
     if let Some(artist) = &you.top_artist {
         let fans: Vec<_> = friends.iter().filter(|f| f.top_artist.as_deref().is_some_and(|a| same(a, artist))).collect();
         if !fans.is_empty() {
-            let image_url = fetch::artist(artist)?.and_then(|i| i.image);
+            let image_url = optional(fetch::artist(artist)).and_then(|i| i.image);
             out.extend(fans.iter().map(|f| MusicalMatch { friend: f.name.clone(), kind: MatchKind::TopArtist, name: artist.clone(), artist: String::new(), image_url: image_url.clone() }));
         }
     }
@@ -527,7 +535,7 @@ fn matches(user: &str, you: &FriendStats, entries: &[FriendStats], range: Range)
             .map(|(f, _)| f)
             .collect();
         if !shared.is_empty() {
-            let image_url = fetch::track(&track.artist, &track.name)?.and_then(|t| t.image);
+            let image_url = optional(fetch::track(&track.artist, &track.name)).and_then(|t| t.image);
             out.extend(shared.iter().map(|f| MusicalMatch { friend: f.name.clone(), kind: MatchKind::TopTrack, name: track.name.clone(), artist: track.artist.clone(), image_url: image_url.clone() }));
         }
     }
