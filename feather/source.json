@@ -18,6 +18,15 @@
       "category": "entertainment",
       "versions": [
         {
+          "version": "2.7.3",
+          "buildVersion": "24",
+          "date": "2026-11-28T15:00:22Z",
+          "localizedDescription": "## What's Changed\n* fix(playback): recover queues and keep media controls in sync by @Nichokas in https://github.com/Nichokas/SDAT/pull/287\n\n\n**Full Changelog**: https://github.com/Nichokas/SDAT/compare/v2.7.2...v2.7.3",
+          "downloadURL": "https://github.com/Nichokas/SDAT/releases/download/v2.7.3/SDAT-v2.7.3-unsigned.ipa",
+          "size": 12134413,
+          "minOSVersion": "26.0"
+        },
+        {
           "version": "2.7.2",
           "buildVersion": "23",
           "date": "2026-11-28T13:09:18Z",
@@ -198,11 +207,11 @@
           "minOSVersion": "26.0"
         }
       ],
-      "version": "2.7.2",
-      "versionDate": "2026-11-28T13:09:18Z",
-      "versionDescription": "## What's Changed\n* Android: keep Discover covers ahead of a fling and stop per-tile position tracking by @Nichokas in https://github.com/Nichokas/SDAT/pull/283\n* iOS: hide unfavourited tracks from the favourites list and its queue by @Nichokas in https://github.com/Nichokas/SDAT/pull/284\n* iOS: reset the seek slider on track change by @Nichokas in https://github.com/Nichokas/SDAT/pull/285\n* iOS: send the seek when the player slider is released by @Nichokas in https://github.com/Nichokas/SDAT/pull/286\n\n\n**Full Changelog**: https://github.com/Nichokas/SDAT/compare/v2.7.1...v2.7.2",
-      "downloadURL": "https://github.com/Nichokas/SDAT/releases/download/v2.7.2/SDAT-v2.7.2-unsigned.ipa",
-      "size": 12120958
+      "version": "2.7.3",
+      "versionDate": "2026-11-28T15:00:22Z",
+      "versionDescription": "## What's Changed\n* fix(playback): recover queues and keep media controls in sync by @Nichokas in https://github.com/Nichokas/SDAT/pull/287\n\n\n**Full Changelog**: https://github.com/Nichokas/SDAT/compare/v2.7.2...v2.7.3",
+      "downloadURL": "https://github.com/Nichokas/SDAT/releases/download/v2.7.3/SDAT-v2.7.3-unsigned.ipa",
+      "size": 12134413
     }
   ],
   "news": []
