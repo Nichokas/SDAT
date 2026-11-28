@@ -322,7 +322,7 @@ fn new_artists<'a>(user: &str, candidates: &'a [ChartEntry], from: i64, now: i64
     if !history.is_capped() {
         return Ok(compute::new_entries(candidates, &history, None));
     }
-    let since = fetch::chart(user, ChartKind::Artist, Range { from, to: now })?;
+    let since = fetch::fresh_chart(user, ChartKind::Artist, Range { from, to: now })?;
     let absent = compute::new_entries(candidates, &history, Some(CappedCheck { all_time: &BTreeMap::new(), since: &since }));
     let all_time = par_map(&absent, |a| Ok(fetch::artist_plays(user, &a.name)?.map(|(_, plays)| (a.key(), plays))))
         .into_iter()

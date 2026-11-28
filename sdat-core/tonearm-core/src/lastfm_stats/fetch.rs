@@ -323,10 +323,13 @@ pub fn recent(user: &str, range: Range, page: u32, limit: u32) -> Result<RecentP
 }
 
 pub fn chart(user: &str, kind: ChartKind, range: Range) -> Result<Arc<Chart>> {
-    CHARTS.get_or_try_closed((user.to_lowercase(), kind, range), range, || {
-        let (method, _, _) = kind.method_and_keys();
-        Ok(Arc::new(parse_chart(&get(method, &range_params(user, range))?, kind)))
-    })
+    CHARTS.get_or_try_closed((user.to_lowercase(), kind, range), range, || Ok(Arc::new(fresh_chart(user, kind, range)?)))
+}
+
+/// Not cached, for a range that ends now and would never be asked for again.
+pub fn fresh_chart(user: &str, kind: ChartKind, range: Range) -> Result<Chart> {
+    let (method, _, _) = kind.method_and_keys();
+    Ok(parse_chart(&get(method, &range_params(user, range))?, kind))
 }
 
 /// Everything the user played before `to`.
