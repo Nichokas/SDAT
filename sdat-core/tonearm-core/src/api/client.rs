@@ -383,6 +383,26 @@ fn numeric_error_code(body: &[u8]) -> Option<u32> {
         .or_else(|| value["errors"][0]["code"].as_str()?.parse().ok())
 }
 
+/// Runs a TIDAL request again, after a pause, while TIDAL answers that there were too many.
+pub fn patiently<T>(cancelled: &dyn Fn() -> bool, request: impl Fn() -> Result<T>) -> Result<T> {
+    const PAUSES_SECS: [u32; 3] = [2, 5, 10];
+    const TICK: Duration = Duration::from_millis(250);
+    for secs in PAUSES_SECS {
+        match request() {
+            Err(CoreError::Http { status: 429, .. }) => {
+                for _ in 0..secs * 4 {
+                    if cancelled() {
+                        return Err(CoreError::Cancelled("cancelled".into()));
+                    }
+                    std::thread::sleep(TICK);
+                }
+            }
+            other => return other,
+        }
+    }
+    request()
+}
+
 /// The signed-in user's access token; never the app-only one.
 pub(crate) fn user_bearer() -> Result<String> {
     user_access_token()?.ok_or(CoreError::NotSignedIn)
