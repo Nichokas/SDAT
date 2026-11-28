@@ -26,6 +26,10 @@ struct RootView: View {
                 NavigationStack(path: chrome.binding(.search)) { SearchView().routes() }
                     .toolbar(.hidden, for: .tabBar)
             }
+            Tab(value: AppTab.stats) {
+                NavigationStack(path: chrome.binding(.stats)) { StatsView().routes() }
+                    .toolbar(.hidden, for: .tabBar)
+            }
             Tab(value: AppTab.collection) {
                 NavigationStack(path: chrome.binding(.collection)) { CollectionView().routes() }
                     .toolbar(.hidden, for: .tabBar)
@@ -150,7 +154,7 @@ private struct MorphProbe: View, Animatable {
 }
 
 /// Custom tab bar styled like the native iOS 26 one: glass capsule, sliding selection pill,
-/// SF Symbols + 10 pt labels, bounce + haptic on selection.
+/// SF Symbols without labels (four tabs leave no room for them), bounce + haptic on selection.
 private struct TabBar: View {
     /// Collapse progress, 0 = full bar, 1 = circle.
     let p: CGFloat
@@ -189,6 +193,7 @@ private struct TabBar: View {
     private let items: [(AppTab, String, String)] = [
         (.discover, "Discover", "signpost.right.and.left.fill"),
         (.search, "Search", "magnifyingglass"),
+        (.stats, "Stats", "chart.bar.fill"),
         (.collection, "My Collection", "music.note.house.fill"),
     ]
 
@@ -232,16 +237,16 @@ private struct TabBar: View {
             HStack(spacing: 0) {
                 ForEach(Array(items.enumerated()), id: \.offset) { i, item in
                     let on = shown == i
-                    VStack(spacing: 1) {
-                        Image(systemName: item.2)
-                            .symbolVariant(on ? .fill : .none)
-                            .font(.system(size: 19, weight: on ? .semibold : .medium))
-                            .symbolEffect(.bounce, value: i == idx ? bounce : 0)
-                            .frame(height: 26)
-                        Text(item.1).font(.system(size: 10, weight: .semibold)).lineLimit(1)
-                    }
-                    .foregroundStyle(on ? Color.blue : .primary)
-                    .frame(maxWidth: .infinity, minHeight: 54)
+                    Image(systemName: item.2)
+                        .symbolVariant(on ? .fill : .none)
+                        .font(.system(size: 21, weight: on ? .semibold : .medium))
+                        .symbolEffect(.bounce, value: i == idx ? bounce : 0)
+                        .foregroundStyle(on ? Color.blue : .primary)
+                        .frame(maxWidth: .infinity, minHeight: 54)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(item.1)
+                        .accessibilityAddTraits(i == idx ? [.isButton, .isSelected] : .isButton)
+                        .accessibilityAction { select(item.0) }
                 }
             }
             .background(alignment: .leading) {
