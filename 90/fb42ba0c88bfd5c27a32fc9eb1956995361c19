@@ -1,0 +1,45 @@
+.github/workflows/desktop-fedora.yml
+  s_627f605f113e66::t_98abbb13d6defd 78-79
+  s_627f605f113e66::t_95656ad58d682b 22-25,77
+sdat-core/tonearm-core/src/scrobbling.rs
+  s_627f605f113e66::t_79257c6f043364 222-224
+  s_627f605f113e66::t_17f5d0c76aec65 186-194
+.github/workflows/ios-build.yml
+  s_627f605f113e66::t_98abbb13d6defd 93-94
+  s_627f605f113e66::t_95656ad58d682b 40-43,92
+sdat-android/app/build.gradle.kts
+  s_627f605f113e66::t_381308ecfef8f4 102
+sdat-desktop/packaging/fedora/sdat-desktop.spec
+  s_627f605f113e66::t_95656ad58d682b 9-10,84-85
+  s_627f605f113e66::t_e6cf8c73d2f026 86
+AGENTS.md
+  s_627f605f113e66::t_00717e7a5c5ae3 49
+.github/workflows/desktop-arch.yml
+  s_627f605f113e66::t_98abbb13d6defd 73-74
+  s_627f605f113e66::t_95656ad58d682b 12-15
+sdat-desktop/packaging/fedora/README.md
+  s_627f605f113e66::t_95656ad58d682b 21-22
+sdat-desktop/packaging/fedora/make-vendor.sh
+  s_627f605f113e66::t_95656ad58d682b 7,19-21
+.github/workflows/release.yml
+  s_627f605f113e66::t_95656ad58d682b 142-143,155-156,171-172,199-200
+.github/workflows/android-release.yml
+  s_627f605f113e66::t_95656ad58d682b 23-26
+  s_627f605f113e66::t_98abbb13d6defd 92-93
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "90fb42ba0c88bfd5c27a32fc9eb1956995361c19",
+  "prompts": {},
+  "sessions": {
+    "s_627f605f113e66": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f551615a-0a52-4e57-b9db-6719b5189941",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Nicolas Rodriguez-Alvarez <me@nichokas.eu>"
+    }
+  }
+}
