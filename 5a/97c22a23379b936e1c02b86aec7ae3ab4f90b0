@@ -1,0 +1,29 @@
+sdat-android/app/src/main/kotlin/com/nichokas/sdat/core/Scrobbling.kt
+  s_627f605f113e66::t_eb819dc74603d6 8,65,67,70-75
+sdat-mobile/Sources/SDAT/Playback/Player.swift
+  s_627f605f113e66::t_eb819dc74603d6 1403-1405,1412-1419,1425-1427
+.github/workflows/ios-build.yml
+  s_627f605f113e66::t_8847e3c670965e 92,94-95
+sdat-desktop/src/scrobbling.rs
+  s_627f605f113e66::t_eb819dc74603d6 23-35,68,85
+.github/workflows/desktop-arch.yml
+  s_627f605f113e66::t_8847e3c670965e 73-74
+sdat-core/tonearm-core/src/scrobbling.rs
+  s_627f605f113e66::t_eb819dc74603d6 197-198
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5a97c22a23379b936e1c02b86aec7ae3ab4f90b0",
+  "prompts": {},
+  "sessions": {
+    "s_627f605f113e66": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f551615a-0a52-4e57-b9db-6719b5189941",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Nicolas Rodriguez-Alvarez <me@nichokas.eu>"
+    }
+  }
+}
