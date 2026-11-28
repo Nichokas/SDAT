@@ -43,15 +43,17 @@ pub async fn lastfm_begin_auth() -> Result<LastFmAuth, FfiError> {
     Ok(LastFmAuth { url: s::lastfm_auth_url(&token), token })
 }
 
-/// The session key once the user approved, `None` while still pending.
-#[uniffi::export]
-pub async fn lastfm_finish_auth(token: String) -> Result<Option<String>, FfiError> {
-    run(move || s::lastfm_get_session(&token).map(|s| s.map(|s| s.key))).await
+/// A Last.fm session: the key signs scrobbles, the name reads stats.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LastFmSession {
+    pub session_key: String,
+    pub name: String,
 }
 
+/// The session once the user approved, `None` while still pending.
 #[uniffi::export]
-pub async fn lastfm_username(session_key: String) -> Result<String, FfiError> {
-    run(move || s::lastfm_self_name(&session_key)).await
+pub async fn lastfm_finish_auth(token: String) -> Result<Option<LastFmSession>, FfiError> {
+    run(move || s::lastfm_get_session(&token).map(|s| s.map(|s| LastFmSession { session_key: s.key, name: s.name }))).await
 }
 
 #[uniffi::export]
