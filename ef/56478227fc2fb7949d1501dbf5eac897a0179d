@@ -1,0 +1,28 @@
+sdat-mobile/Sources/SDAT/Core/AccountTransfer.swift
+  s_3b477a0ef30bcc::t_18e2ed0dd8e282 1-41,43-45,48-113
+  s_3b477a0ef30bcc::t_e6c190906eabf2 42,46-47
+sdat-mobile/Sources/SDAT/Core/Session.swift
+  s_3b477a0ef30bcc::t_c3ef71bfd4f214 80
+sdat-mobile/Sources/SDAT/UI/SettingsView.swift
+  s_3b477a0ef30bcc::t_c3ef71bfd4f214 11,75,112
+sdat-mobile/Sources/SDAT/UI/TransferLibrarySheet.swift
+  s_3b477a0ef30bcc::t_6101f4e0d08d50 1-145
+sdat-mobile/Sources/SDAT/UI/LoginView.swift
+  s_3b477a0ef30bcc::t_1298fb921d779c 37-38,74-91,93
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ef56478227fc2fb7949d1501dbf5eac897a0179d",
+  "prompts": {},
+  "sessions": {
+    "s_3b477a0ef30bcc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5974fff8-0a9d-4f5b-9e06-ea0a5e0ee952",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Nicolas Rodriguez-Alvarez <me@nichokas.eu>"
+    }
+  }
+}
