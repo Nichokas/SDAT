@@ -38,8 +38,8 @@ final class AccountTransfer {
             } catch {
                 guard self.attempt == attempt else { return }
                 self.attempt = nil
-                // The wait ends with `Other` only when the code expired.
-                let message = if case FfiError.Other = error, case .signingIn(_, _?) = state {
+                // The core's words for an expired code; TIDAL's other refusals keep their own message.
+                let message = if case FfiError.Other(let detail) = error, detail == "linking session expired" {
                     "The code expired. Start again."
                 } else {
                     friendlyMessage(error)

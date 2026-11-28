@@ -26,7 +26,8 @@ struct Running;
 
 impl Running {
     fn start() -> Option<Self> {
-        (!RUNNING.replace(true)).then_some(Self)
+        // A refused start must build no guard: dropping it would release the running one.
+        if RUNNING.replace(true) { None } else { Some(Self) }
     }
 }
 
@@ -254,6 +255,15 @@ mod tests {
             report_body(Direction::Export, &report),
             "Added to the other account:\n1 favourite track\n2 playlists\n\n3 items were already there.\n\nTIDAL refused 1 item, such as one not available in that account's country:"
         );
+    }
+
+    #[test]
+    fn a_refused_start_keeps_the_running_transfer_guarded() {
+        let running = Running::start().expect("first start");
+        assert!(Running::start().is_none());
+        assert!(Running::start().is_none(), "a refused start released the guard");
+        drop(running);
+        assert!(Running::start().is_some());
     }
 
     #[test]
