@@ -78,11 +78,9 @@ Each platform has its own version and tag, created by the manual `Release` workf
 
 ## History and licence
 
-`sdat-mobile/` keeps the history of this repository. `sdat-desktop/` and `sdat-core/` were imported without their
-history, which stays in [Nichokas/tonearm-rs](https://github.com/Nichokas/tonearm-rs). That project descends from
-[Tonearm](https://codeberg.org/dergs/Tonearm) by the dergs team.
-The desktop app and core are GPL-3.0-or-later (see `sdat-desktop/LICENSE`); original authors are credited in the
-desktop About dialog and metainfo.
+SDAT is built on the foundation of [tonearm-rs](https://github.com/Nichokas/tonearm-rs), a Rust port of
+[Tonearm](https://codeberg.org/dergs/Tonearm) by the dergs team. That foundation shows mostly in the desktop app,
+much less in the mobile apps. The desktop app and core are GPL-3.0-or-later (see `sdat-desktop/LICENSE`).
 
 Code written with AI agents using Opus 5.5, GPT 6.2 Sol and Gemini Neon. Design by Nichokas in Figma.
 
