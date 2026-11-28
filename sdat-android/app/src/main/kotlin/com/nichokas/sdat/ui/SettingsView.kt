@@ -81,7 +81,6 @@ import uniffi.tonearm_ffi.Quality
 import uniffi.tonearm_ffi.audioCacheLimitPresets
 import uniffi.tonearm_ffi.lastfmBeginAuth
 import uniffi.tonearm_ffi.lastfmFinishAuth
-import uniffi.tonearm_ffi.lastfmUsername
 
 /** iOS SettingsView: same sections, rows and confirmations. */
 @Composable
@@ -111,14 +110,13 @@ fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashRe
             browserOpened = false
             scope.launch {
                 try {
-                    val sk = lastfmFinishAuth(pending)
-                    if (sk == null) {
+                    val lastFm = lastfmFinishAuth(pending)
+                    if (lastFm == null) {
                         lastFmError = "Last.fm access wasn't approved."
                     } else {
-                        secrets.set(Secrets.LASTFM_SESSION, sk)
-                        val name = runCatching { lastfmUsername(sk) }.getOrNull() ?: "Last.fm"
-                        secrets.set(Secrets.LASTFM_USER, name)
-                        lastFmUser = name
+                        secrets.set(Secrets.LASTFM_SESSION, lastFm.sessionKey)
+                        secrets.set(Secrets.LASTFM_USER, lastFm.name)
+                        lastFmUser = lastFm.name
                         lastFmError = null
                     }
                 } catch (e: CancellationException) {
@@ -393,7 +391,7 @@ private fun Confirm(title: String, message: String?, action: String, onDismiss: 
     )
 }
 
-private fun Context.open(url: String): Boolean = try {
+internal fun Context.open(url: String): Boolean = try {
     startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
     true
 } catch (_: ActivityNotFoundException) {
