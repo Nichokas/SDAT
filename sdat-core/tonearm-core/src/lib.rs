@@ -20,6 +20,7 @@ mod http;
 pub mod error;
 pub mod handoff;
 pub mod i18n;
+pub mod lastfm_stats;
 pub mod library_transfer;
 pub mod live;
 pub mod model;

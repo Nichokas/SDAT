@@ -223,15 +223,41 @@ pub fn lastfm_call(method: &str, extra: &[(&str, String)], post: bool, sign: boo
         p.insert("api_sig".into(), sig);
     }
     p.insert("format".into(), "json".into());
-    let resp = if post { send(http().post(LASTFM_API).form(&p))? } else { {
-        let qs: Vec<String> = p.iter().map(|(k, v)| format!("{k}={}", urlencoding::encode(v))).collect();
-        send(http().get(format!("{LASTFM_API}?{}", qs.join("&"))))?
-    } };
-    let v: serde_json::Value = resp.json()?;
-    if let Some(code) = v.get("error").and_then(serde_json::Value::as_i64) {
-        return Err(CoreError::LastFm { code, message: v.get("message").and_then(|m| m.as_str()).unwrap_or_default().to_string() });
+    retrying(
+        || {
+            let resp = if post {
+                send(http().post(LASTFM_API).form(&p))?
+            } else {
+                let qs: Vec<String> = p.iter().map(|(k, v)| format!("{k}={}", urlencoding::encode(v))).collect();
+                send(http().get(format!("{LASTFM_API}?{}", qs.join("&"))))?
+            };
+            let v: serde_json::Value = resp.json()?;
+            if let Some(code) = v.get("error").and_then(serde_json::Value::as_i64) {
+                return Err(CoreError::LastFm { code, message: v.get("message").and_then(|m| m.as_str()).unwrap_or_default().to_string() });
+            }
+            Ok(v)
+        },
+        std::thread::sleep,
+    )
+}
+
+/// Last.fm errors that ask to try again: operation failed (8), temporarily unavailable (16), rate limit exceeded (29).
+const LASTFM_RETRY_CODES: [i64; 3] = [8, 16, 29];
+
+/// Runs `call`, and twice more with backoff when Last.fm asks to try again.
+fn retrying<T>(mut call: impl FnMut() -> Result<T>, sleep: impl Fn(Duration)) -> Result<T> {
+    let mut delay = Duration::from_secs(1);
+    for _ in 0..2 {
+        match call() {
+            Err(CoreError::LastFm { code, .. }) if LASTFM_RETRY_CODES.contains(&code) => {
+                log::warn!("Last.fm error {code}, retrying in {}s", delay.as_secs());
+                sleep(delay);
+                delay *= 2;
+            }
+            r => return r,
+        }
     }
-    Ok(v)
+    call()
 }
 
 
@@ -349,6 +375,42 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&listenbrainz_request(&meta(), Some(5))).unwrap();
         assert_eq!(v["listen_type"], "single");
         assert_eq!(v["payload"][0]["listened_at"], 5);
+    }
+
+    #[test]
+    fn lastfm_retries_only_transient_errors_twice() {
+        let lastfm = |code| Err::<(), _>(CoreError::LastFm { code, message: String::new() });
+        for code in LASTFM_RETRY_CODES {
+            let mut calls = 0;
+            let slept = std::cell::RefCell::new(vec![]);
+            let r = retrying(
+                || {
+                    calls += 1;
+                    lastfm(code)
+                },
+                |d| slept.borrow_mut().push(d.as_secs()),
+            );
+            assert_eq!(r, lastfm(code));
+            assert_eq!((calls, slept.into_inner()), (3, vec![1, 2]));
+        }
+        let mut calls = 0;
+        let r = retrying(
+            || {
+                calls += 1;
+                if calls == 1 { lastfm(29) } else { Ok(()) }
+            },
+            drop,
+        );
+        assert_eq!((r, calls), (Ok(()), 2));
+        let mut calls = 0;
+        let r = retrying(
+            || {
+                calls += 1;
+                lastfm(6)
+            },
+            drop,
+        );
+        assert_eq!((r, calls), (lastfm(6), 1));
     }
 
     #[test]

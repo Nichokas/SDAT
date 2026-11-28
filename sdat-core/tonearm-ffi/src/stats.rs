@@ -2,7 +2,9 @@
 //! and how their Last.fm friends compare. Read-only calls with the app's API
 //! key and the user's name; no session key needed.
 
-use crate::FfiError;
+use tonearm_core::lastfm_stats as s;
+
+use crate::{FfiError, run};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum StatsPeriodKind {
@@ -189,18 +191,157 @@ pub struct Leaderboard {
 /// `user`: the Last.fm name from [`crate::LastFmSession`].
 #[uniffi::export]
 pub async fn lastfm_stats_overview(user: String, period: StatsPeriod) -> Result<StatsOverview, FfiError> {
-    let _ = (user, period);
-    Err(FfiError::Other { detail: "not implemented".into() })
+    run(move || s::overview(&user, period.into()).map(Into::into)).await
 }
 
 #[uniffi::export]
 pub async fn lastfm_stats_details(user: String, period: StatsPeriod) -> Result<StatsDetails, FfiError> {
-    let _ = (user, period);
-    Err(FfiError::Other { detail: "not implemented".into() })
+    run(move || s::details(&user, period.into()).map(Into::into)).await
 }
 
 #[uniffi::export]
 pub async fn lastfm_leaderboard(user: String, period: StatsPeriod) -> Result<Leaderboard, FfiError> {
-    let _ = (user, period);
-    Err(FfiError::Other { detail: "not implemented".into() })
+    run(move || s::leaderboard(&user, period.into()).map(Into::into)).await
+}
+
+fn map<A, B: From<A>>(v: Vec<A>) -> Vec<B> {
+    v.into_iter().map(Into::into).collect()
+}
+
+impl From<StatsPeriod> for s::Period {
+    fn from(p: StatsPeriod) -> Self {
+        let kind = match p.kind {
+            StatsPeriodKind::Week => s::PeriodKind::Week,
+            StatsPeriodKind::Month => s::PeriodKind::Month,
+            StatsPeriodKind::Year => s::PeriodKind::Year,
+        };
+        Self { kind, offset: p.offset, utc_offset_secs: p.utc_offset_secs }
+    }
+}
+
+impl From<s::Range> for StatsRange {
+    fn from(r: s::Range) -> Self {
+        Self { from: r.from, to: r.to }
+    }
+}
+
+impl From<s::Count> for StatsCount {
+    fn from(c: s::Count) -> Self {
+        Self { value: c.value, previous: c.previous }
+    }
+}
+
+impl From<s::Bucket> for StatsBucket {
+    fn from(b: s::Bucket) -> Self {
+        Self { from: b.from, scrobbles: b.scrobbles }
+    }
+}
+
+impl From<s::Item> for StatsItem {
+    fn from(i: s::Item) -> Self {
+        Self { name: i.name, artist: i.artist, plays: i.plays, image_url: i.image_url, all_time_plays: i.all_time_plays }
+    }
+}
+
+impl From<s::Overview> for StatsOverview {
+    fn from(o: s::Overview) -> Self {
+        Self {
+            range: o.range.into(),
+            previous_range: o.previous_range.into(),
+            scrobbles: o.scrobbles.into(),
+            artists: o.artists.into(),
+            albums: o.albums.into(),
+            tracks: o.tracks.into(),
+            buckets: map(o.buckets),
+            top_artists: map(o.top_artists),
+            top_albums: map(o.top_albums),
+            top_tracks: map(o.top_tracks),
+        }
+    }
+}
+
+impl From<s::GenreSeries> for GenreSeries {
+    fn from(g: s::GenreSeries) -> Self {
+        Self { name: g.name, shares: g.shares }
+    }
+}
+
+impl From<s::Discoveries> for Discoveries {
+    fn from(d: s::Discoveries) -> Self {
+        Self { new_artists: d.new_artists, new_albums: d.new_albums, new_tracks: d.new_tracks, top_new_artist: d.top_new_artist.map(Into::into) }
+    }
+}
+
+impl From<s::FingerprintMetric> for FingerprintMetric {
+    fn from(m: s::FingerprintMetric) -> Self {
+        let kind = match m.kind {
+            s::FingerprintKind::Consistency => FingerprintKind::Consistency,
+            s::FingerprintKind::DiscoveryRate => FingerprintKind::DiscoveryRate,
+            s::FingerprintKind::Variance => FingerprintKind::Variance,
+            s::FingerprintKind::Concentration => FingerprintKind::Concentration,
+            s::FingerprintKind::ReplayRate => FingerprintKind::ReplayRate,
+        };
+        Self { kind, value: m.value, previous: m.previous }
+    }
+}
+
+impl From<s::Decade> for Decade {
+    fn from(d: s::Decade) -> Self {
+        Self { start_year: d.start_year, scrobbles: d.scrobbles, top_album: d.top_album }
+    }
+}
+
+impl From<s::Mainstream> for Mainstream {
+    fn from(m: s::Mainstream) -> Self {
+        Self { score: m.score, previous: m.previous, most_obscure_artist: m.most_obscure_artist }
+    }
+}
+
+impl From<s::Details> for StatsDetails {
+    fn from(d: s::Details) -> Self {
+        Self {
+            hours: d.hours,
+            hours_sampled: d.hours_sampled,
+            listening_secs: d.listening_secs,
+            previous_listening_secs: d.previous_listening_secs,
+            genre_points: d.genre_points,
+            genres: map(d.genres),
+            discoveries: d.discoveries.into(),
+            fingerprint: map(d.fingerprint),
+            decades: map(d.decades),
+            mainstream: d.mainstream.into(),
+        }
+    }
+}
+
+impl From<s::FriendStats> for FriendStats {
+    fn from(f: s::FriendStats) -> Self {
+        Self {
+            name: f.name,
+            image_url: f.image_url,
+            is_you: f.is_you,
+            scrobbles: f.scrobbles,
+            artists: f.artists,
+            rank: f.rank,
+            previous_rank: f.previous_rank,
+            top_artist: f.top_artist,
+            now_playing: f.now_playing,
+        }
+    }
+}
+
+impl From<s::MusicalMatch> for MusicalMatch {
+    fn from(m: s::MusicalMatch) -> Self {
+        let kind = match m.kind {
+            s::MatchKind::TopArtist => MatchKind::TopArtist,
+            s::MatchKind::TopTrack => MatchKind::TopTrack,
+        };
+        Self { friend: m.friend, kind, name: m.name, artist: m.artist, image_url: m.image_url }
+    }
+}
+
+impl From<s::Leaderboard> for Leaderboard {
+    fn from(l: s::Leaderboard) -> Self {
+        Self { range: l.range.into(), entries: map(l.entries), matches: map(l.matches) }
+    }
 }
