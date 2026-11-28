@@ -1,0 +1,40 @@
+sdat-core/tonearm-core/src/api/client.rs
+  s_3b477a0ef30bcc::t_6d028bb08689dc 656-657,659
+sdat-core/tonearm-core/tests/library_transfer.rs
+  s_3b477a0ef30bcc::t_506e2663eb24e3 1-101,103-118,120-125,127-137,139-170
+  s_3b477a0ef30bcc::t_225a1249fedc88 102,119,126,138
+sdat-core/tonearm-core/src/library_transfer.rs
+  s_3b477a0ef30bcc::t_8703d73f28578d 1-222,224-250,252,255-261,274-277,279-282,284-285,287,290-297,300,302-303,305-416,419-420,422-442
+  s_3b477a0ef30bcc::t_fbd57e8d1cfe6b 223,251,253-254,278,286,288-289,298-299,301,304
+  s_3b477a0ef30bcc::t_85efb0eb56cb51 262-273
+  s_3b477a0ef30bcc::t_bab44f5494144a 283
+  s_3b477a0ef30bcc::t_b18de3a45c1f85 417-418
+  s_3b477a0ef30bcc::t_225a1249fedc88 421
+sdat-core/tonearm-core/src/lib.rs
+  s_3b477a0ef30bcc::t_6d028bb08689dc 23
+sdat-core/tonearm-ffi/src/lib.rs
+  s_3b477a0ef30bcc::t_3aaa5013789eb7 22,35
+sdat-core/tonearm-ffi/src/transfer.rs
+  s_3b477a0ef30bcc::t_4ea60de4c25366 1-117
+sdat-mobile/Sources/tonearm_ffiFFI/include/tonearm_ffiFFI.h
+  s_3b477a0ef30bcc::t_8cbc7927f26bbc 322-328,404-412,939-978,1347-1351,2024-2029,2360-2376
+  s_3b477a0ef30bcc::t_353d2cfac14ab8 2377
+sdat-mobile/Sources/SDAT/Core/TonearmFFI.generated.swift
+  s_3b477a0ef30bcc::t_8f910ee2208dc6 2165-2310,4597-4788,4790,4792-4800,4803-4810,4813,4818,4827-4828,4834-4835,7441-7602,8914-9057,10890-10902,11126-11128,11294-11302,11324
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5c10977e9f1f50c61aeb0fe8cd887356c9e973a3",
+  "prompts": {},
+  "sessions": {
+    "s_3b477a0ef30bcc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5974fff8-0a9d-4f5b-9e06-ea0a5e0ee952",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Nicolas Rodriguez-Alvarez <me@nichokas.eu>"
+    }
+  }
+}
