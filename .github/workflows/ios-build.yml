@@ -37,6 +37,10 @@ on:
         required: false
       SENTRY_AUTH_TOKEN:
         required: false
+      SDAT_LASTFM_API_KEY:
+        required: false
+      SDAT_LASTFM_SECRET:
+        required: false
 
 permissions:
   contents: write
@@ -85,6 +89,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build Rust core and Swift bindings
+        # Release builds only, so code in a pull request never sees the key.
+        env:
+          SDAT_LASTFM_API_KEY: ${{ env.RELEASE_TAG != '' && github.event_name != 'pull_request' && secrets.SDAT_LASTFM_API_KEY || '' }}
+          SDAT_LASTFM_SECRET: ${{ env.RELEASE_TAG != '' && github.event_name != 'pull_request' && secrets.SDAT_LASTFM_SECRET || '' }}
         run: |
           set -euo pipefail
           app="$GITHUB_WORKSPACE/sdat-mobile"

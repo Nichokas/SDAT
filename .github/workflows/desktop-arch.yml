@@ -9,6 +9,10 @@ on:
     secrets:
       SENTRY_DSN_DESKTOP:
         required: false
+      SDAT_LASTFM_API_KEY:
+        required: false
+      SDAT_LASTFM_SECRET:
+        required: false
       AUR_SSH_KEY:
         required: false
   workflow_dispatch:
@@ -66,6 +70,8 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
           SENTRY_DSN: ${{ inputs.tag != '' && secrets.SENTRY_DSN_DESKTOP || '' }}
+          SDAT_LASTFM_API_KEY: ${{ inputs.tag != '' && secrets.SDAT_LASTFM_API_KEY || '' }}
+          SDAT_LASTFM_SECRET: ${{ inputs.tag != '' && secrets.SDAT_LASTFM_SECRET || '' }}
         run: bash sdat-desktop/packaging/arch/build-release.sh "$RELEASE_TAG" "$SOURCE_DIR" dist
       - name: Verify the pacman package
         shell: bash
