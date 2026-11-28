@@ -387,8 +387,9 @@ fn mainstream_of(artists: &Chart) -> Result<(Option<f32>, Option<String>)> {
 }
 
 fn mean_duration(tracks: &Chart) -> Result<Option<f64>> {
-    let infos = par_map(top(tracks, DURATION_TRACKS), |t| fetch::track(&t.artist, &t.name)).into_iter().collect::<Result<Vec<_>>>()?;
-    Ok(compute::mean_duration(&infos.iter().flatten().map(|i| i.duration_secs).collect::<Vec<_>>()))
+    let tracks = top(tracks, DURATION_TRACKS);
+    let infos = par_map(tracks, |t| fetch::track(&t.artist, &t.name)).into_iter().collect::<Result<Vec<_>>>()?;
+    Ok(compute::mean_duration(&tracks.iter().zip(infos).filter_map(|(t, i)| Some((t.plays, i?.duration_secs))).collect::<Vec<_>>()))
 }
 
 fn top5_plays(artists: &Chart) -> u32 {
@@ -432,6 +433,11 @@ pub fn details(user: &str, period: Period) -> Result<Details> {
         let (discoveries, new_artist_plays) = discoveries?;
         let (score, most_obscure_artist) = mainstream?;
         let duration = duration?;
+        // This period's mean, as the spec asks, unless it has no plays to take one from.
+        let previous_duration = match duration {
+            Some(d) => Some(d),
+            None => mean_duration(&previous_tracks)?,
+        };
         let started = |b: Vec<Bucket>| b.into_iter().filter(|b| b.from <= now).map(|b| b.scrobbles).collect();
         let this = Habits { buckets: started(buckets?), scrobbles, new_artist_plays, top5_artist_plays: top5_plays(&artists), unique_tracks: len(&tracks) };
         let before = Habits {
@@ -445,7 +451,7 @@ pub fn details(user: &str, period: Period) -> Result<Details> {
             hours,
             hours_sampled,
             listening_secs: compute::listening_secs(scrobbles, duration),
-            previous_listening_secs: compute::listening_secs(previous_scrobbles, duration),
+            previous_listening_secs: compute::listening_secs(previous_scrobbles, previous_duration),
             genre_points,
             genres: compute::genres(&genre_artists),
             discoveries,

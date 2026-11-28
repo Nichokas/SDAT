@@ -78,11 +78,13 @@ fn clock_reads_every_page_or_ten_spread_ones() {
 }
 
 #[test]
-fn listening_time_uses_the_mean_known_length() {
-    let mean = compute::mean_duration(&[200, 0, 400]);
-    assert_eq!(mean, Some(300.0));
-    assert_eq!((compute::listening_secs(10, mean), compute::listening_secs(3, mean)), (3000, 900));
-    assert_eq!(compute::listening_secs(10, compute::mean_duration(&[0])), 0);
+fn listening_time_uses_the_mean_known_length_of_a_play() {
+    // Three plays of a 200 s track and one of a 400 s one; the track of unknown length is left out.
+    let mean = compute::mean_duration(&[(3, 200), (5, 0), (1, 400)]);
+    assert_eq!(mean, Some(250.0));
+    assert_eq!((compute::listening_secs(10, mean), compute::listening_secs(3, mean)), (2500, 750));
+    assert_eq!(compute::listening_secs(10, compute::mean_duration(&[(4, 0)])), 0);
+    assert_eq!(compute::mean_duration(&[]), None);
 }
 
 fn tags(t: &[&str]) -> Vec<String> {

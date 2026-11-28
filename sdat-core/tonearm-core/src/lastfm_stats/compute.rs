@@ -32,10 +32,11 @@ pub fn hours(scrobbles: &[Scrobble], utc_offset_secs: i32, total: u32) -> Vec<u3
     hours
 }
 
-/// Mean length of the tracks Last.fm knows the length of.
-pub fn mean_duration(durations: &[u32]) -> Option<f64> {
-    let known: Vec<u32> = durations.iter().copied().filter(|&d| d > 0).collect();
-    (!known.is_empty()).then(|| known.iter().map(|&d| f64::from(d)).sum::<f64>() / known.len() as f64)
+/// Mean length of a play, from `(plays, seconds)` of the tracks Last.fm knows the length of.
+pub fn mean_duration(tracks: &[(u32, u32)]) -> Option<f64> {
+    let known = tracks.iter().filter(|&&(_, secs)| secs > 0);
+    let plays: f64 = known.clone().map(|&(p, _)| f64::from(p)).sum();
+    (plays > 0.0).then(|| known.map(|&(p, secs)| f64::from(p) * f64::from(secs)).sum::<f64>() / plays)
 }
 
 pub fn listening_secs(scrobbles: u32, mean_duration: Option<f64>) -> u64 {
