@@ -63,6 +63,7 @@ object Favs {
         val writing = writes.filterValues { it.isActive }.keys
         known.keys.retainAll(writing)
         confirmed.keys.retainAll(writing)
+        toggled.retainAll(writing)
         revision++
     }
 

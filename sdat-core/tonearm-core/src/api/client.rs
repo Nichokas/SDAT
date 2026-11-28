@@ -818,8 +818,15 @@ impl Account {
 
 /// The account signed in now.
 pub fn account() -> Result<Account> {
+    let user_id = crate::auth::tokens().user_id();
+    // The token request can outlast a sign-out or an account switch, and its token would
+    // then belong to another user than `user_id`.
     let token = user_bearer()?;
-    Ok(Account { token, user_id: crate::auth::tokens().user_id(), country: country_code() })
+    let country = country_code();
+    if crate::auth::tokens().user_id() != user_id {
+        return Err(CoreError::Other("The signed-in account changed. Try again.".into()));
+    }
+    Ok(Account { token, user_id, country })
 }
 
 /// Another TIDAL account, signed in with its refresh token for this run only: neither

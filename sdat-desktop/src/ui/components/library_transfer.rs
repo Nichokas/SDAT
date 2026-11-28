@@ -70,8 +70,9 @@ async fn sign_in_other(window: &glib::WeakRef<adw::ApplicationWindow>) -> Option
     .await;
     dialog.force_close();
     match linked {
+        // A cancel can land after TIDAL approved the login, while the account is being read.
+        _ if cancelled.load(Ordering::SeqCst) => None,
         Ok(linked) => Some(linked),
-        Err(_) if cancelled.load(Ordering::SeqCst) => None,
         Err(e) => {
             log::error!("linking the other account failed error={e:#}");
             toast(&tr("Could not sign in to the other account"));
@@ -175,7 +176,9 @@ fn report_body(direction: Direction, report: &Report) -> String {
     .collect();
     let mut paragraphs = Vec::new();
     if added.is_empty() {
-        paragraphs.push(tr("Nothing was missing."));
+        if report.failed.is_empty() {
+            paragraphs.push(tr("Nothing was missing."));
+        }
     } else {
         let intro = match direction {
             Direction::Import => tr("Added to this account:"),
@@ -229,5 +232,11 @@ mod tests {
     #[test]
     fn empty_report_says_nothing_was_missing() {
         assert_eq!(report_body(Direction::Import, &Report::default()), "Nothing was missing.");
+    }
+
+    #[test]
+    fn report_of_only_refusals_does_not_say_nothing_was_missing() {
+        let report = Report { failed: vec!["A – B".into()], ..Report::default() };
+        assert_eq!(report_body(Direction::Import, &report), "TIDAL refused 1 item, such as one not available in that account's country:");
     }
 }
