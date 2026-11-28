@@ -1,0 +1,21 @@
+sdat-core/tonearm-core/src/api/client.rs
+  s_3b477a0ef30bcc::t_255f53d9f861f2 389,391
+  s_3b477a0ef30bcc::t_4ea3c843f77b63 1183-1192
+  s_3b477a0ef30bcc::t_4ebedb413ef13f 1182
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0f8c54a32a198a9fa2b5fa37c93b489d6efea412",
+  "prompts": {},
+  "sessions": {
+    "s_3b477a0ef30bcc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5974fff8-0a9d-4f5b-9e06-ea0a5e0ee952",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Nicolas Rodriguez-Alvarez <me@nichokas.eu>"
+    }
+  }
+}
