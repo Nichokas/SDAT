@@ -11,8 +11,8 @@ struct LeaderboardView: View {
                 LeaderboardPage(state: Self.state(page), selection: $store.selection) {
                     store.retry(page.overview.isFailed ? .overview : .leaderboard, user)
                 }
-                .refreshable { await store.refresh(user) }
-                .task(id: store.key(for: user)) { await store.ensure(user) }
+                .refreshable { await StatsStore.shared.refresh(user) }
+                .task(id: store.key(for: user)) { StatsStore.shared.ensure(user) }
             }
         }
         .navigationTitle("Friends")

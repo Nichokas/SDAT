@@ -9,8 +9,8 @@ struct StatsView: View {
         Group {
             if let user = account.name {
                 StatsPageView(user: user, page: store.page(user), selection: $store.selection) { store.retry($0, user) }
-                    .refreshable { await store.refresh(user) }
-                    .task(id: store.key(for: user)) { await store.ensure(user) }
+                    .refreshable { await StatsStore.shared.refresh(user) }
+                    .task(id: store.key(for: user)) { StatsStore.shared.ensure(user) }
             } else {
                 StatsConnectView(connecting: account.connecting, error: account.error) { account.connect() }
             }
