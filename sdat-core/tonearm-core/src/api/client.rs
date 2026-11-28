@@ -796,8 +796,12 @@ impl Account {
         &self.user_id
     }
 
+    /// A refused refresh is the account's, not an item's: the transfer must stop, not count refusals.
     fn bearer(&self) -> Result<String> {
-        fetch_access_token(&self.token, &refresh_grant(&self.refresh_token))
+        fetch_access_token(&self.token, &refresh_grant(&self.refresh_token)).map_err(|e| match e {
+            CoreError::Http { status, .. } if (400..500).contains(&status) && status != 429 => CoreError::NotSignedIn,
+            e => e,
+        })
     }
 
     /// Runs `call` with the account's access token, and once more with a new one when TIDAL

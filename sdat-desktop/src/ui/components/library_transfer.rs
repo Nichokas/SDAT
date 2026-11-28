@@ -159,6 +159,7 @@ fn run(window: &adw::ApplicationWindow, other: Account, email: &str, direction: 
         if direction == Direction::Import {
             // Even a stopped import may have written: the open page may list what changed.
             super::add_to_playlist::forget();
+            router::invalidate_kept_pages();
             router::refresh();
         }
         let Some(window) = window.upgrade() else { return };

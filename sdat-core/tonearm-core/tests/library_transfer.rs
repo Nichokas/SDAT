@@ -146,7 +146,7 @@ fn imports_what_the_signed_in_account_lacks() {
     let recorded = Arc::clone(&writes);
     std::thread::spawn(move || serve(&listener, &recorded));
 
-    assert!(matches!(api::linked_account("bad-refresh"), Err(CoreError::Http { status: 400, .. })));
+    assert!(matches!(api::linked_account("bad-refresh"), Err(CoreError::NotSignedIn)));
     let same = api::linked_account("same-refresh").expect("link the signed-in account");
     let e = transfer(&same, Direction::Import, &|_| {}, &|| false).expect_err("the signed-in account is no other account");
     assert!(e.to_string().contains("signed in with"), "{e}");
