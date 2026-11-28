@@ -797,9 +797,12 @@ impl Account {
     }
 
     /// A refused refresh is the account's, not an item's: the transfer must stop, not count refusals.
+    /// Not `NotSignedIn`, which the apps read as the app's own account signing out.
     fn bearer(&self) -> Result<String> {
         fetch_access_token(&self.token, &refresh_grant(&self.refresh_token)).map_err(|e| match e {
-            CoreError::Http { status, .. } if (400..500).contains(&status) && status != 429 => CoreError::NotSignedIn,
+            CoreError::Http { status, .. } if (400..500).contains(&status) && status != 429 => {
+                CoreError::Other("TIDAL ended the sign-in of an account during the transfer. Run the transfer again to add the rest.".into())
+            }
             e => e,
         })
     }
