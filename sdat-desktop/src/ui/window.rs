@@ -1079,7 +1079,10 @@ fn present_preferences(window: &adw::ApplicationWindow) {
                 let r = row.downgrade();
                 glib::spawn_future_local(async move {
                     let sk = settings::lastfm_token();
-                    match api::run(move || crate::scrobbling::lastfm_self_name(&sk)).await {
+                    let asked = sk.clone();
+                    match api::run(move || crate::scrobbling::lastfm_self_name(&asked)).await {
+                        // The user may have switched accounts while this was in flight.
+                        Ok(_) if settings::lastfm_token() != sk => {}
                         Ok(name) => {
                             settings::set_lastfm_user(&name);
                             if let Some(r) = r.upgrade() {
