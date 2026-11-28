@@ -1,0 +1,33 @@
+sdat-android/app/src/main/kotlin/com/nichokas/sdat/ui/TransferLibrarySheet.kt
+  s_3b477a0ef30bcc::t_13ea4587bf36e1 1-165
+sdat-android/app/src/main/kotlin/com/nichokas/sdat/core/Favs.kt
+  s_3b477a0ef30bcc::t_1d5e1f4e7d436e 3-4,6,34-37,61-66
+  s_3b477a0ef30bcc::t_7597c4673f401f 67-68
+sdat-android/app/src/main/kotlin/com/nichokas/sdat/core/AccountTransfer.kt
+  s_3b477a0ef30bcc::t_13ea4587bf36e1 1-132
+sdat-android/app/src/main/kotlin/com/nichokas/sdat/core/Session.kt
+  s_3b477a0ef30bcc::t_13ea4587bf36e1 60,81
+sdat-android/app/src/main/kotlin/com/nichokas/sdat/ui/LoginView.kt
+  s_3b477a0ef30bcc::t_1d7d176fa1554a 36,89,138-140,152-196
+sdat-android/app/src/main/kotlin/com/nichokas/sdat/ui/CollectionView.kt
+  s_3b477a0ef30bcc::t_1d5e1f4e7d436e 175,183,189,195
+sdat-android/app/src/main/kotlin/com/nichokas/sdat/ui/SettingsView.kt
+  s_3b477a0ef30bcc::t_1fd777f7a08f3b 95,245
+  s_3b477a0ef30bcc::t_13ea4587bf36e1 272
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c18acdc0d7b940273cc23803ab451b9653f9e300",
+  "prompts": {},
+  "sessions": {
+    "s_3b477a0ef30bcc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5974fff8-0a9d-4f5b-9e06-ea0a5e0ee952",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Nicolas Rodriguez-Alvarez <me@nichokas.eu>"
+    }
+  }
+}
