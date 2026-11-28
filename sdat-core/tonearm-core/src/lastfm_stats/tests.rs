@@ -249,6 +249,10 @@ fn live() {
                 d.mainstream
             )
         });
+        timed("overview and details again", &|| {
+            let (o, d) = (overview("rj", period).expect("overview"), details("rj", period).expect("details"));
+            format!("scrobbles {}, mainstream {}", o.scrobbles.value, d.mainstream.score)
+        });
         timed("leaderboard", &|| {
             let l = leaderboard("rj", period).expect("leaderboard");
             format!(
