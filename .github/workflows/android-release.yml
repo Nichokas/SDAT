@@ -20,6 +20,10 @@ on:
       # Optional: without it the APK never starts Sentry.
       SENTRY_DSN_ANDROID:
         required: false
+      SDAT_LASTFM_API_KEY:
+        required: false
+      SDAT_LASTFM_SECRET:
+        required: false
 
 permissions:
   contents: write
@@ -85,6 +89,8 @@ jobs:
           SDAT_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           SDAT_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           SENTRY_DSN: ${{ secrets.SENTRY_DSN_ANDROID }}
+          SDAT_LASTFM_API_KEY: ${{ secrets.SDAT_LASTFM_API_KEY }}
+          SDAT_LASTFM_SECRET: ${{ secrets.SDAT_LASTFM_SECRET }}
         run: ./gradlew assembleRelease
       - name: Remove the keystore
         if: always()

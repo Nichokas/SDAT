@@ -99,7 +99,7 @@ val buildRustCore = tasks.register<BuildRustCore>("buildRustCore") {
             .map { "$it\nndk ${android.ndkVersion}" },
     )
     // The script reads these from the environment, so they must be part of the cache key.
-    for (name in listOf("ANDROID_API", "ANDROID_NDK_HOME", "RUSTFLAGS")) {
+    for (name in listOf("ANDROID_API", "ANDROID_NDK_HOME", "RUSTFLAGS", "SDAT_LASTFM_API_KEY", "SDAT_LASTFM_SECRET")) {
         environment.put(name, providers.environmentVariable(name).orElse(""))
     }
     jniLibs.set(layout.buildDirectory.dir("generated/rust/jniLibs"))

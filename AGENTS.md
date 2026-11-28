@@ -46,6 +46,7 @@ Notes for coding agents working on SDAT, a TIDAL player for Fedora (GTK), iPhone
 - Desktop: tag `desktop-vX.Y.Z`. iOS: tag `vX.Y.Z` with the unsigned `.ipa`. Android: tag `android-vX.Y.Z` with signed APKs for `arm64-v8a` and `x86_64`.
 - Version lives in `sdat-desktop/Cargo.toml`, `sdat-desktop/packaging/fedora/sdat-desktop.spec`, `sdat-desktop/build/com.nichokas.SDAT.Desktop.metainfo.xml`, `sdat-desktop/flake.nix`, `sdat-mobile/Info.plist` and `sdat-android/app/build.gradle.kts` (`versionName`, `versionCode`).
 - Android: signed releases only; the signing key lives only in GitHub Actions secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`). Gradle signs a release build only when `SDAT_KEYSTORE` and its passwords are set in the environment.
+- Last.fm: the core reads its API key and shared secret at build time from `SDAT_LASTFM_API_KEY` and `SDAT_LASTFM_SECRET`, which the release workflows take from Actions secrets. Builds without them, such as local ones, have no Last.fm.
 
 ## Listen Together
 

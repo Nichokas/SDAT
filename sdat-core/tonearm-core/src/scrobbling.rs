@@ -183,8 +183,15 @@ pub fn listenbrainz_send(url: &str, token: &str, body: &str) {
 
 // ---------------- Last.fm ----------------
 
-const LASTFM_API_KEY: &str = "9691195478432f52cee57cc2a1b8b066";
-const LASTFM_SECRET: &str = "3544f7702f11faea922c586be7b4df63";
+// The release workflows set these from repository secrets, so the key stays out of the repo.
+const LASTFM_API_KEY: &str = match option_env!("SDAT_LASTFM_API_KEY") {
+    Some(k) => k,
+    None => "",
+};
+const LASTFM_SECRET: &str = match option_env!("SDAT_LASTFM_SECRET") {
+    Some(s) => s,
+    None => "",
+};
 const LASTFM_API: &str = "https://ws.audioscrobbler.com/2.0/";
 const LASTFM_ERR_UNAUTHORIZED_TOKEN: i64 = 14;
 
@@ -212,6 +219,9 @@ fn hex(bytes: &[u8]) -> String {
 
 
 pub fn lastfm_call(method: &str, extra: &[(&str, String)], post: bool, sign: bool) -> Result<serde_json::Value> {
+    if LASTFM_API_KEY.is_empty() || LASTFM_SECRET.is_empty() {
+        return Err(CoreError::Other("this build has no Last.fm API key".into()));
+    }
     let mut p: BTreeMap<String, String> = BTreeMap::new();
     p.insert("method".into(), method.into());
     p.insert("api_key".into(), LASTFM_API_KEY.into());
