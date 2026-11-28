@@ -16,7 +16,7 @@
 %global legacy_appid dev.dergs.Tonearm
 
 Name:           sdat-desktop
-Version:        2.4.1
+Version:        2.5.0
 Release:        1%{?dist}
 Summary:        Native GTK4/libadwaita TIDAL client (Rust port)
 
@@ -122,6 +122,9 @@ glib-compile-schemas --strict --dry-run %{buildroot}%{_datadir}/glib-2.0/schemas
 %{_datadir}/icons/hicolor/128x128/apps/%{appid}.png
 
 %changelog
+* Sat Nov 28 2026 sdat-desktop CI <noreply@github.com> - 2.5.0-1
+- Update to 2.5.0
+
 * Sat Nov 28 2026 sdat-desktop CI <noreply@github.com> - 2.4.1-1
 - Update to 2.4.1
 
