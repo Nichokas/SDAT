@@ -438,6 +438,7 @@ enum ReplacementQueue {
 struct QueueStamp {
     queue: String,
     revision: String,
+    current: Option<wire::Entry>,
     updated_by: Option<String>,
     position_at_ms: Option<i64>,
 }
@@ -447,13 +448,15 @@ impl QueueStamp {
         Self {
             queue: queue.into(),
             revision: head.revision.clone(),
+            current: head.current.clone(),
             updated_by: head.updated_by.clone(),
             position_at_ms: head.position_at_ms,
         }
     }
 
     fn matches(&self, head: &wire::Head) -> bool {
-        head.revision == self.revision && head.updated_by == self.updated_by && head.position_at_ms == self.position_at_ms
+        head.revision == self.revision && head.current == self.current
+            && head.updated_by == self.updated_by && head.position_at_ms == self.position_at_ms
     }
 }
 
@@ -667,6 +670,14 @@ impl Worker {
         crate::auth::tokens().user_id() == self.account
     }
 
+    fn observe_owner(&mut self, state: &wire::State) {
+        if let Some(event) = self.mirror.moved(state) {
+            self.emit(event);
+        } else if self.mirror.state().active != state.active {
+            self.mirror.claimed(state.active.clone());
+        }
+    }
+
     fn refresh(&mut self) -> Result<()> {
         let read = self.refresh_state()?;
         if let Some(resume) = self.receive_arrival(read, None)? {
@@ -784,6 +795,7 @@ impl Worker {
         // The queue read may span another claim: only a device still active plays.
         let result = wire::state().and_then(|now| {
             if now.active.as_deref() != Some(self.mirror.me()) {
+                self.observe_owner(&now);
                 return Ok(None);
             }
             self.resume(mode, from, state.queue_id.zip(head), now)
@@ -794,6 +806,14 @@ impl Worker {
         } else {
             // A missing current track is terminal, so a local report can write again.
             self.arrival = None;
+            if matches!(&result, Ok(None)) {
+                self.last_local = None;
+                self.pending = None;
+                self.awaiting = None;
+                self.held = None;
+                self.before_takeover = None;
+                self.future_due = None;
+            }
         }
         result
     }
@@ -958,7 +978,11 @@ impl Worker {
             return Ok(false);
         }
         if !already_back && let Some(stamp) = &rollback.pull_from {
-            let unchanged = state.queue_id.as_deref() == Some(&stamp.queue) && stamp.matches(&wire::head(&stamp.queue)?);
+            let head = state.queue_id.as_deref()
+                .filter(|queue| *queue == stamp.queue)
+                .map(wire::head)
+                .transpose()?;
+            let unchanged = head.as_ref().is_some_and(|head| stamp.matches(head));
             let current = wire::state()?;
             let same_owner = state.active == current.active && state.queue_id == current.queue_id;
             *state = current;
@@ -968,7 +992,14 @@ impl Worker {
                 if state.active.as_deref() == Some(self.mirror.me())
                     && let Some(queue) = &state.queue_id
                 {
-                    self.arrival.get_or_insert_with(|| Arrival::RecoverPull(queue.clone()));
+                    // A position-only write or a change of owner may be a push.
+                    let recovering_pull = self.mirror.is_active() && same_owner && head.as_ref().is_some_and(|head| {
+                        head.revision != stamp.revision && head.current == stamp.current
+                            && head.updated_by.as_deref() == Some(&rollback.to)
+                    });
+                    self.arrival.get_or_insert_with(|| {
+                        if recovering_pull { Arrival::RecoverPull(queue.clone()) } else { Arrival::Push(None) }
+                    });
                 }
                 return Ok(false);
             }
@@ -1042,11 +1073,7 @@ impl Worker {
         let restored = self.checked(wire::state).and_then(|mut state| {
             let result = self.settle_rollback(&mut rollback, &mut state, true);
             if state.active.as_deref() != Some(self.mirror.me()) {
-                if let Some(event) = self.mirror.moved(&state) {
-                    self.emit(event);
-                } else if self.mirror.state().active != state.active {
-                    self.mirror.claimed(state.active);
-                }
+                self.observe_owner(&state);
                 if self.last_local.take().is_some_and(|l| l.playing) {
                     self.mirror.still_playing();
                 }

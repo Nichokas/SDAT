@@ -368,6 +368,10 @@ fn handoff_against_mock_service() {
 fn missing_pushed_track_releases_local_writes() {
     let (account, mut worker, events) = setup();
     worker.refresh().expect("initial state");
+    worker.reported(
+        LocalPlayback { current: Some("3".into()), ..LocalPlayback::default() },
+        Instant::now(),
+    );
     {
         let mut account = account.lock().expect("account");
         account.missing = true;
@@ -375,6 +379,12 @@ fn missing_pushed_track_releases_local_writes() {
     }
     worker.refresh().expect("pushed state");
     assert!(!events.try_iter().any(|event| matches!(event, HandoffEvent::Arrived(_))));
+    assert!(worker.write_local(false));
+    {
+        let account = account.lock().expect("account");
+        assert_eq!(account.current, "1");
+        assert_eq!(account.rewrites, 0);
+    }
     worker.reported(
         LocalPlayback {
             current: Some("2".into()),
@@ -513,7 +523,7 @@ fn failed_queue_creation_leaves_a_different_empty_queue_selected_on_retry() {
 }
 
 fn a_rollback_does_not_undo_a_new_push_on_the_same_queue_from_the_same_source() {
-    for fail_rollback_state in [false, true] {
+    for (fail_rollback_state, new_track) in [(false, false), (true, false), (true, true)] {
         let (account, mut worker, events) = setup();
         worker.refresh().expect("initial state");
         {
@@ -530,10 +540,21 @@ fn a_rollback_does_not_undo_a_new_push_on_the_same_queue_from_the_same_source() 
             account.unavailable = None;
             let revision = account.revision;
             account.push();
-            account.revision = revision;
+            if new_track {
+                account.current = "2".into();
+                account.item = "i2".into();
+            } else {
+                account.revision = revision;
+            }
+            account.status = "PLAYING";
+            account.position_at_ms -= 10_000;
         }
         worker.refresh().expect("new push");
-        assert!(events.try_iter().any(|event| matches!(event, HandoffEvent::Arrived(_))));
+        let position = events.try_iter().find_map(|event| match event {
+            HandoffEvent::Arrived(resume) => Some(resume.position_ms),
+            _ => None,
+        });
+        assert_eq!(position, Some(10_000));
         let account = account.lock().expect("account");
         assert_eq!(account.active, Some("receiver"));
         let expected_claims = if fail_rollback_state { vec!["receiver"] } else { vec!["receiver", "source"] };
