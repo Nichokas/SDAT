@@ -149,6 +149,9 @@ final class Favs {
         }
     }
     func reset() { generation &+= 1; tracks = [:]; removed = [] }
+    /// Bumped when the favourites changed outside the app, so the pages listing them load again.
+    private(set) var revision = 0
+    func forget() { reset(); revision &+= 1 }
 }
 
 /// Memory-cached image loader with request coalescing (Discover canvas, covers, artwork).

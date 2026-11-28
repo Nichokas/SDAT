@@ -3,6 +3,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tonearm_core::api;
@@ -41,16 +42,23 @@ impl Request {
 
 const EMPTY: &str = r#"{"items":[],"totalNumberOfItems":0}"#;
 
+/// The other account's first access token is already expired, as it would be after a long run.
+static EXPIRED_ISSUED: AtomicBool = AtomicBool::new(false);
+
 /// The other account is user 8 in DE, the signed-in one user 7 in ES.
 fn answer(r: &Request, writes: &Mutex<Vec<String>>) -> (&'static str, &'static str) {
     let record = |w: String| writes.lock().expect("writes").push(w);
     if r.is("POST", "/v1/oauth2/token") {
         return match r.body.rsplit("refresh_token=").next() {
+            Some("other-refresh") if !EXPIRED_ISSUED.swap(true, Ordering::SeqCst) => ("200 OK", r#"{"access_token":"expired-token","expires_in":3600}"#),
             Some("other-refresh") => ("200 OK", r#"{"access_token":"other-token","expires_in":3600}"#),
             Some("same-refresh") => ("200 OK", r#"{"access_token":"same-token","expires_in":3600}"#),
             Some("refresh") => ("200 OK", r#"{"access_token":"user-token","expires_in":3600}"#),
             _ => ("400 Bad Request", r#"{"error":"invalid_grant"}"#),
         };
+    }
+    if r.bearer == "expired-token" {
+        return ("401 Unauthorized", "{}");
     }
     if r.is("GET", "/v1/sessions") {
         return match r.bearer.as_str() {

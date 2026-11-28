@@ -152,11 +152,7 @@ fn user_access_token() -> Result<Option<String>> {
         return Ok(None);
     }
     let refresh = crate::auth::tokens().get_refresh_token();
-    fetch_access_token(
-        &USER_TOKEN,
-        &[("client_id", client_id()), ("client_secret", client_secret()), ("grant_type", "refresh_token"), ("refresh_token", &refresh)],
-    )
-    .map(Some)
+    fetch_access_token(&USER_TOKEN, &refresh_grant(&refresh)).map(Some)
 }
 
 /// auth.OpenAPIClientAuthStrategy: client credentials for openapi.tidal.com.
@@ -648,11 +644,7 @@ pub fn favourite_add(account: &Account, kind: &str, id: &str) -> Result<()> {
         "playlists" => "uuids",
         _ => "artistIds",
     };
-    let resp = send(
-        account
-            .request(Method::POST, &format!("/v1/users/{}/favorites/{kind}", account.user_id), &[])?
-            .form(&[(field, id), ("onArtifactNotFound", "FAIL")]),
-    )?;
+    let resp = account.send(&Method::POST, &format!("/v1/users/{}/favorites/{kind}", account.user_id), &[], |rb| rb.form(&[(field, id), ("onArtifactNotFound", "FAIL")]))?;
     let status = resp.status();
     if status != StatusCode::OK {
         let t = resp.text().unwrap_or_default();
@@ -718,7 +710,7 @@ pub fn parse_own_playlists(bytes: &[u8]) -> Result<CursorPage<openapi::PlaylistD
 pub fn owned_playlists_page(account: &Account, cursor: Option<String>) -> Result<CursorPage<openapi::PlaylistData>> {
     let mut q = vec![("filter[owners.id]", "me".to_owned())];
     q.extend(cursor_query(cursor));
-    let resp = send(account.request(Method::GET, &openapi("/v2/playlists"), &q)?)?;
+    let resp = account.send(&Method::GET, &openapi("/v2/playlists"), &q, |rb| rb)?;
     if resp.status() != StatusCode::OK {
         bail_http!(resp.status().as_u16(), "unexpected status code: {}", resp.status().as_u16());
     }
@@ -785,7 +777,9 @@ pub fn playlist_add_track(playlist_id: &str, track_id: &str) -> Result<()> {
 /// An account a run reads from or writes to, held so that every request of the run reaches
 /// it even if the user signs out or switches account meanwhile.
 pub struct Account {
-    token: String,
+    refresh_token: String,
+    // A run can outlast an access token, so the account renews its own.
+    token: Mutex<CachedToken>,
     user_id: String,
     country: String,
 }
@@ -801,47 +795,75 @@ impl Account {
         &self.user_id
     }
 
-    /// Like [`request`], for this account in its country.
-    fn request(&self, method: Method, path: &str, query: &[(&str, String)]) -> Result<RequestBuilder> {
-        Ok(with_client_headers(http().request(method, api_url(path, query, &self.country)?), Some(&self.token)))
+    fn bearer(&self) -> Result<String> {
+        fetch_access_token(&self.token, &refresh_grant(&self.refresh_token))
+    }
+
+    /// Runs `call` with the account's access token, and once more with a new one when TIDAL
+    /// answers 401: a token can expire between the check of its expiry and the request.
+    fn with_token<T>(&self, call: impl Fn(&str) -> Result<T>) -> Result<T> {
+        match call(&self.bearer()?) {
+            Err(CoreError::Http { status: 401, .. }) => {
+                reset(&self.token);
+                call(&self.bearer()?)
+            }
+            result => result,
+        }
+    }
+
+    /// A request to `path` on the v1 host, or to a full URL, for this account in its country.
+    fn send(&self, method: &Method, path: &str, query: &[(&str, String)], build: impl Fn(RequestBuilder) -> RequestBuilder) -> Result<Response> {
+        let url = api_url(path, query, &self.country)?;
+        self.with_token(|token| {
+            let resp = send(build(with_client_headers(http().request(method.clone(), url.clone()), Some(token))))?;
+            if resp.status() == StatusCode::UNAUTHORIZED {
+                return Err(read_http_error(resp));
+            }
+            Ok(resp)
+        })
     }
 
     fn get_json<T: DeserializeOwned>(&self, path: &str, query: &[(&str, String)]) -> Result<T> {
-        decode_json(send(self.request(Method::GET, path, query)?)?, path)
+        decode_json(self.send(&Method::GET, path, query, |rb| rb)?, path)
     }
 
     /// Like [`openapi_call`], for this account in its country.
-    fn openapi_call(&self, method: Method, path: &str, body: Option<&serde_json::Value>) -> Result<serde_json::Value> {
-        openapi_call_in(&self.token, &self.country, method, path, body)
+    fn openapi_call(&self, method: &Method, path: &str, body: Option<&serde_json::Value>) -> Result<serde_json::Value> {
+        self.with_token(|token| openapi_call_in(token, &self.country, method.clone(), path, body))
     }
+}
+
+fn refresh_grant(refresh_token: &str) -> [(&'static str, &str); 4] {
+    [("client_id", client_id()), ("client_secret", client_secret()), ("grant_type", "refresh_token"), ("refresh_token", refresh_token)]
 }
 
 /// The account signed in now.
 pub fn account() -> Result<Account> {
-    let user_id = crate::auth::tokens().user_id();
+    let tokens = crate::auth::tokens();
+    let (user_id, refresh_token) = (tokens.user_id(), tokens.get_refresh_token());
+    user_bearer()?;
+    let token = {
+        let cached = USER_TOKEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        CachedToken { token: cached.token.clone(), expiry: cached.expiry, generation: 0 }
+    };
+    let country = country_code();
     // The token request can outlast a sign-out or an account switch, and its token would
     // then belong to another user than `user_id`.
-    let token = user_bearer()?;
-    let country = country_code();
     if crate::auth::tokens().user_id() != user_id {
         return Err(CoreError::Other("The signed-in account changed. Try again.".into()));
     }
-    Ok(Account { token, user_id, country })
+    Ok(Account { refresh_token, token: Mutex::new(token), user_id, country })
 }
 
 /// Another TIDAL account, signed in with its refresh token for this run only: neither
 /// the token nor its access token is stored.
 pub fn linked_account(refresh_token: &str) -> Result<Account> {
-    let resp = token_request(&[("client_id", client_id()), ("client_secret", client_secret()), ("grant_type", "refresh_token"), ("refresh_token", refresh_token)])?;
-    if resp.status() != StatusCode::OK {
-        bail_http!(resp.status().as_u16(), "TIDAL did not sign in the other account: {}", resp.status());
-    }
-    let token = resp.json::<AccessToken>()?.access_token;
-    let session = session(&token)?;
+    let account = Account { refresh_token: refresh_token.to_owned(), token: Mutex::default(), user_id: String::new(), country: String::new() };
+    let session = account.with_token(session)?;
     if session.user_id == 0 {
         return Err(CoreError::Decode("TIDAL returned no user for the other account".into()));
     }
-    Ok(Account { token, user_id: session.user_id.to_string(), country: session.country_code })
+    Ok(Account { user_id: session.user_id.to_string(), country: session.country_code, ..account })
 }
 
 /// Most tracks TIDAL takes in one [`playlist_add_tracks`] request.
@@ -852,7 +874,7 @@ pub const PLAYLIST_TRACKS_PER_REQUEST: usize = 50;
 pub fn playlist_add_tracks(account: &Account, playlist_id: &str, track_ids: &[&str]) -> Result<()> {
     let mut body = add_items_body(track_ids);
     body["meta"] = serde_json::json!({ "onDuplicates": "ADD" });
-    let added = account.openapi_call(Method::POST, &format!("/v2/playlists/{playlist_id}/relationships/items"), Some(&body));
+    let added = account.openapi_call(&Method::POST, &format!("/v2/playlists/{playlist_id}/relationships/items"), Some(&body));
     crate::cache::invalidate(&crate::cache::playlist_key(playlist_id));
     added.map(drop)
 }
@@ -864,7 +886,7 @@ pub fn create_playlist_body(name: &str, description: &str) -> serde_json::Value 
 
 /// Creates an empty private playlist owned by the account and returns its ID.
 pub fn playlist_create(account: &Account, name: &str, description: &str) -> Result<String> {
-    let created = account.openapi_call(Method::POST, "/v2/playlists", Some(&create_playlist_body(name, description)))?;
+    let created = account.openapi_call(&Method::POST, "/v2/playlists", Some(&create_playlist_body(name, description)))?;
     match created["data"]["id"].as_str() {
         Some(id) if !id.is_empty() => Ok(id.to_owned()),
         _ => Err(CoreError::Decode("TIDAL returned no ID for the new playlist".into())),

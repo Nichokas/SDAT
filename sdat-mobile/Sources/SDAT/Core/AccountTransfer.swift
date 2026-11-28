@@ -68,7 +68,7 @@ final class AccountTransfer {
             state = result
             // A cancelled or failed import may have saved part of the library too.
             if direction == .import {
-                Favs.shared.reset()
+                Favs.shared.forget()
                 await OwnPlaylists.shared.load(force: true)
             }
         }
