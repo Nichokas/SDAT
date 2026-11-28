@@ -277,6 +277,12 @@ pub fn lastfm_token() -> String {
 pub fn set_lastfm_token(t: &str) {
     warn_on_err("lastfm-token", scrobbling().set_string("lastfm-token", t));
 }
+pub fn lastfm_user() -> String {
+    scrobbling().string("lastfm-user").into()
+}
+pub fn set_lastfm_user(u: &str) {
+    warn_on_err("lastfm-user", scrobbling().set_string("lastfm-user", u));
+}
 
 /// Calls `cb` immediately and again every time `key` changes (main thread only).
 pub fn connect_changed(settings: &gio::Settings, key: &'static str, cb: impl Fn(&gio::Settings) + 'static) -> glib::SignalHandlerId {
