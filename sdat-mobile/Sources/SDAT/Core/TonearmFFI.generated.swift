@@ -503,6 +503,22 @@ fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterInt32: FfiConverterPrimitive {
+    typealias FfiType = Int32
+    typealias SwiftType = Int32
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Int32 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: Int32, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterUInt64: FfiConverterPrimitive {
     typealias FfiType = UInt64
     typealias SwiftType = UInt64
@@ -529,6 +545,22 @@ fileprivate struct FfiConverterInt64: FfiConverterPrimitive {
 
     public static func write(_ value: Int64, into buf: inout [UInt8]) {
         writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterFloat: FfiConverterPrimitive {
+    typealias FfiType = Float
+    typealias SwiftType = Float
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Float {
+        return try lift(readFloat(&buf))
+    }
+
+    public static func write(_ value: Float, into buf: inout [UInt8]) {
+        writeFloat(&buf, lower(value))
     }
 }
 
@@ -5431,6 +5463,70 @@ public func FfiConverterTypeCountry_lower(_ value: Country) -> RustBuffer {
 }
 
 
+public struct Decade: Equatable, Hashable {
+    /**
+     * 1990 for the 1990s.
+     */
+    public var startYear: UInt16
+    public var scrobbles: UInt32
+    public var topAlbum: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * 1990 for the 1990s.
+         */startYear: UInt16, scrobbles: UInt32, topAlbum: String) {
+        self.startYear = startYear
+        self.scrobbles = scrobbles
+        self.topAlbum = topAlbum
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Decade: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDecade: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Decade {
+        return
+            try Decade(
+                startYear: FfiConverterUInt16.read(from: &buf), 
+                scrobbles: FfiConverterUInt32.read(from: &buf), 
+                topAlbum: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Decade, into buf: inout [UInt8]) {
+        FfiConverterUInt16.write(value.startYear, into: &buf)
+        FfiConverterUInt32.write(value.scrobbles, into: &buf)
+        FfiConverterString.write(value.topAlbum, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDecade_lift(_ buf: RustBuffer) throws -> Decade {
+    return try FfiConverterTypeDecade.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDecade_lower(_ value: Decade) -> RustBuffer {
+    return FfiConverterTypeDecade.lower(value)
+}
+
+
 public struct DiagEvent: Equatable, Hashable {
     /**
      * Strictly increasing; pass the last one seen to `diag_events` for what came after.
@@ -5665,6 +5761,74 @@ public func FfiConverterTypeDiagStats_lower(_ value: DiagStats) -> RustBuffer {
 }
 
 
+public struct Discoveries: Equatable, Hashable {
+    /**
+     * Shares of this period's artists, albums and tracks the user had never played before, 0 to 1.
+     */
+    public var newArtists: Float
+    public var newAlbums: Float
+    public var newTracks: Float
+    public var topNewArtist: StatsItem?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Shares of this period's artists, albums and tracks the user had never played before, 0 to 1.
+         */newArtists: Float, newAlbums: Float, newTracks: Float, topNewArtist: StatsItem?) {
+        self.newArtists = newArtists
+        self.newAlbums = newAlbums
+        self.newTracks = newTracks
+        self.topNewArtist = topNewArtist
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Discoveries: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDiscoveries: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Discoveries {
+        return
+            try Discoveries(
+                newArtists: FfiConverterFloat.read(from: &buf), 
+                newAlbums: FfiConverterFloat.read(from: &buf), 
+                newTracks: FfiConverterFloat.read(from: &buf), 
+                topNewArtist: FfiConverterOptionTypeStatsItem.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Discoveries, into buf: inout [UInt8]) {
+        FfiConverterFloat.write(value.newArtists, into: &buf)
+        FfiConverterFloat.write(value.newAlbums, into: &buf)
+        FfiConverterFloat.write(value.newTracks, into: &buf)
+        FfiConverterOptionTypeStatsItem.write(value.topNewArtist, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDiscoveries_lift(_ buf: RustBuffer) throws -> Discoveries {
+    return try FfiConverterTypeDiscoveries.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDiscoveries_lower(_ value: Discoveries) -> RustBuffer {
+    return FfiConverterTypeDiscoveries.lower(value)
+}
+
+
 public struct ExplorePage: Equatable, Hashable {
     public var title: String
     public var sections: [ExploreSection]
@@ -5790,6 +5954,161 @@ public func FfiConverterTypeExploreSection_lower(_ value: ExploreSection) -> Rus
 
 
 /**
+ * Values are 0 to 100. Last.fm publishes no averages, so the comparison is the previous period.
+ */
+public struct FingerprintMetric: Equatable, Hashable {
+    public var kind: FingerprintKind
+    public var value: Float
+    public var previous: Float
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(kind: FingerprintKind, value: Float, previous: Float) {
+        self.kind = kind
+        self.value = value
+        self.previous = previous
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FingerprintMetric: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFingerprintMetric: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FingerprintMetric {
+        return
+            try FingerprintMetric(
+                kind: FfiConverterTypeFingerprintKind.read(from: &buf), 
+                value: FfiConverterFloat.read(from: &buf), 
+                previous: FfiConverterFloat.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FingerprintMetric, into buf: inout [UInt8]) {
+        FfiConverterTypeFingerprintKind.write(value.kind, into: &buf)
+        FfiConverterFloat.write(value.value, into: &buf)
+        FfiConverterFloat.write(value.previous, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFingerprintMetric_lift(_ buf: RustBuffer) throws -> FingerprintMetric {
+    return try FfiConverterTypeFingerprintMetric.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFingerprintMetric_lower(_ value: FingerprintMetric) -> RustBuffer {
+    return FfiConverterTypeFingerprintMetric.lower(value)
+}
+
+
+public struct FriendStats: Equatable, Hashable {
+    public var name: String
+    public var imageUrl: String?
+    public var isYou: Bool
+    public var scrobbles: UInt32
+    public var artists: UInt32
+    /**
+     * 1-based ranks by scrobbles in this period and the previous one.
+     */
+    public var rank: UInt32
+    public var previousRank: UInt32
+    public var topArtist: String?
+    /**
+     * "Artist – Track" while they are listening.
+     */
+    public var nowPlaying: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, imageUrl: String?, isYou: Bool, scrobbles: UInt32, artists: UInt32, 
+        /**
+         * 1-based ranks by scrobbles in this period and the previous one.
+         */rank: UInt32, previousRank: UInt32, topArtist: String?, 
+        /**
+         * "Artist – Track" while they are listening.
+         */nowPlaying: String?) {
+        self.name = name
+        self.imageUrl = imageUrl
+        self.isYou = isYou
+        self.scrobbles = scrobbles
+        self.artists = artists
+        self.rank = rank
+        self.previousRank = previousRank
+        self.topArtist = topArtist
+        self.nowPlaying = nowPlaying
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FriendStats: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFriendStats: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FriendStats {
+        return
+            try FriendStats(
+                name: FfiConverterString.read(from: &buf), 
+                imageUrl: FfiConverterOptionString.read(from: &buf), 
+                isYou: FfiConverterBool.read(from: &buf), 
+                scrobbles: FfiConverterUInt32.read(from: &buf), 
+                artists: FfiConverterUInt32.read(from: &buf), 
+                rank: FfiConverterUInt32.read(from: &buf), 
+                previousRank: FfiConverterUInt32.read(from: &buf), 
+                topArtist: FfiConverterOptionString.read(from: &buf), 
+                nowPlaying: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FriendStats, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterOptionString.write(value.imageUrl, into: &buf)
+        FfiConverterBool.write(value.isYou, into: &buf)
+        FfiConverterUInt32.write(value.scrobbles, into: &buf)
+        FfiConverterUInt32.write(value.artists, into: &buf)
+        FfiConverterUInt32.write(value.rank, into: &buf)
+        FfiConverterUInt32.write(value.previousRank, into: &buf)
+        FfiConverterOptionString.write(value.topArtist, into: &buf)
+        FfiConverterOptionString.write(value.nowPlaying, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFriendStats_lift(_ buf: RustBuffer) throws -> FriendStats {
+    return try FfiConverterTypeFriendStats.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFriendStats_lower(_ value: FriendStats) -> RustBuffer {
+    return FfiConverterTypeFriendStats.lower(value)
+}
+
+
+/**
  * `ReplayGain` of a track or album (dB and linear peak).
  */
 public struct Gain: Equatable, Hashable {
@@ -5843,6 +6162,63 @@ public func FfiConverterTypeGain_lift(_ buf: RustBuffer) throws -> Gain {
 #endif
 public func FfiConverterTypeGain_lower(_ value: Gain) -> RustBuffer {
     return FfiConverterTypeGain.lower(value)
+}
+
+
+/**
+ * One genre's share of each point of [`StatsDetails::genre_points`], 0 to 1.
+ */
+public struct GenreSeries: Equatable, Hashable {
+    public var name: String
+    public var shares: [Float]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, shares: [Float]) {
+        self.name = name
+        self.shares = shares
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension GenreSeries: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGenreSeries: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GenreSeries {
+        return
+            try GenreSeries(
+                name: FfiConverterString.read(from: &buf), 
+                shares: FfiConverterSequenceFloat.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: GenreSeries, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterSequenceFloat.write(value.shares, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGenreSeries_lift(_ buf: RustBuffer) throws -> GenreSeries {
+    return try FfiConverterTypeGenreSeries.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGenreSeries_lower(_ value: GenreSeries) -> RustBuffer {
+    return FfiConverterTypeGenreSeries.lower(value)
 }
 
 
@@ -6370,6 +6746,127 @@ public func FfiConverterTypeLastFmAuth_lower(_ value: LastFmAuth) -> RustBuffer 
 }
 
 
+/**
+ * A Last.fm session: the key signs scrobbles, the name reads stats.
+ */
+public struct LastFmSession: Equatable, Hashable {
+    public var sessionKey: String
+    public var name: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(sessionKey: String, name: String) {
+        self.sessionKey = sessionKey
+        self.name = name
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LastFmSession: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLastFmSession: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LastFmSession {
+        return
+            try LastFmSession(
+                sessionKey: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LastFmSession, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.sessionKey, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLastFmSession_lift(_ buf: RustBuffer) throws -> LastFmSession {
+    return try FfiConverterTypeLastFmSession.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLastFmSession_lower(_ value: LastFmSession) -> RustBuffer {
+    return FfiConverterTypeLastFmSession.lower(value)
+}
+
+
+public struct Leaderboard: Equatable, Hashable {
+    public var range: StatsRange
+    /**
+     * The user and up to 50 friends, ordered by rank.
+     */
+    public var entries: [FriendStats]
+    public var matches: [MusicalMatch]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(range: StatsRange, 
+        /**
+         * The user and up to 50 friends, ordered by rank.
+         */entries: [FriendStats], matches: [MusicalMatch]) {
+        self.range = range
+        self.entries = entries
+        self.matches = matches
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Leaderboard: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLeaderboard: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Leaderboard {
+        return
+            try Leaderboard(
+                range: FfiConverterTypeStatsRange.read(from: &buf), 
+                entries: FfiConverterSequenceTypeFriendStats.read(from: &buf), 
+                matches: FfiConverterSequenceTypeMusicalMatch.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Leaderboard, into buf: inout [UInt8]) {
+        FfiConverterTypeStatsRange.write(value.range, into: &buf)
+        FfiConverterSequenceTypeFriendStats.write(value.entries, into: &buf)
+        FfiConverterSequenceTypeMusicalMatch.write(value.matches, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLeaderboard_lift(_ buf: RustBuffer) throws -> Leaderboard {
+    return try FfiConverterTypeLeaderboard.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLeaderboard_lower(_ value: Leaderboard) -> RustBuffer {
+    return FfiConverterTypeLeaderboard.lower(value)
+}
+
+
 public struct LiveDiagnostics: Equatable, Hashable {
     public var path: LivePath
     public var pathRttMs: Int64?
@@ -6791,6 +7288,70 @@ public func FfiConverterTypeLyrics_lower(_ value: Lyrics) -> RustBuffer {
 }
 
 
+public struct Mainstream: Equatable, Hashable {
+    /**
+     * 0 is obscure, 100 mainstream: the plays-weighted Last.fm listener count of the top artists, on a log scale.
+     */
+    public var score: Float
+    public var previous: Float?
+    public var mostObscureArtist: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * 0 is obscure, 100 mainstream: the plays-weighted Last.fm listener count of the top artists, on a log scale.
+         */score: Float, previous: Float?, mostObscureArtist: String?) {
+        self.score = score
+        self.previous = previous
+        self.mostObscureArtist = mostObscureArtist
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Mainstream: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMainstream: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Mainstream {
+        return
+            try Mainstream(
+                score: FfiConverterFloat.read(from: &buf), 
+                previous: FfiConverterOptionFloat.read(from: &buf), 
+                mostObscureArtist: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Mainstream, into buf: inout [UInt8]) {
+        FfiConverterFloat.write(value.score, into: &buf)
+        FfiConverterOptionFloat.write(value.previous, into: &buf)
+        FfiConverterOptionString.write(value.mostObscureArtist, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMainstream_lift(_ buf: RustBuffer) throws -> Mainstream {
+    return try FfiConverterTypeMainstream.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMainstream_lower(_ value: Mainstream) -> RustBuffer {
+    return FfiConverterTypeMainstream.lower(value)
+}
+
+
 /**
  * A TIDAL mix of the home feed (Discover sources).
  */
@@ -6853,6 +7414,75 @@ public func FfiConverterTypeMix_lift(_ buf: RustBuffer) throws -> Mix {
 #endif
 public func FfiConverterTypeMix_lower(_ value: Mix) -> RustBuffer {
     return FfiConverterTypeMix.lower(value)
+}
+
+
+/**
+ * Something the user and a friend share in this period.
+ */
+public struct MusicalMatch: Equatable, Hashable {
+    public var friend: String
+    public var kind: MatchKind
+    public var name: String
+    public var artist: String
+    public var imageUrl: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(friend: String, kind: MatchKind, name: String, artist: String, imageUrl: String?) {
+        self.friend = friend
+        self.kind = kind
+        self.name = name
+        self.artist = artist
+        self.imageUrl = imageUrl
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension MusicalMatch: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMusicalMatch: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MusicalMatch {
+        return
+            try MusicalMatch(
+                friend: FfiConverterString.read(from: &buf), 
+                kind: FfiConverterTypeMatchKind.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                artist: FfiConverterString.read(from: &buf), 
+                imageUrl: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MusicalMatch, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.friend, into: &buf)
+        FfiConverterTypeMatchKind.write(value.kind, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.artist, into: &buf)
+        FfiConverterOptionString.write(value.imageUrl, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMusicalMatch_lift(_ buf: RustBuffer) throws -> MusicalMatch {
+    return try FfiConverterTypeMusicalMatch.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMusicalMatch_lower(_ value: MusicalMatch) -> RustBuffer {
+    return FfiConverterTypeMusicalMatch.lower(value)
 }
 
 
@@ -7262,6 +7892,548 @@ public func FfiConverterTypeSearchResults_lift(_ buf: RustBuffer) throws -> Sear
 #endif
 public func FfiConverterTypeSearchResults_lower(_ value: SearchResults) -> RustBuffer {
     return FfiConverterTypeSearchResults.lower(value)
+}
+
+
+/**
+ * Scrobbles in one bar of the period chart: a day for a week or month, a month for a year.
+ */
+public struct StatsBucket: Equatable, Hashable {
+    public var from: Int64
+    public var scrobbles: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(from: Int64, scrobbles: UInt32) {
+        self.from = from
+        self.scrobbles = scrobbles
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension StatsBucket: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStatsBucket: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StatsBucket {
+        return
+            try StatsBucket(
+                from: FfiConverterInt64.read(from: &buf), 
+                scrobbles: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StatsBucket, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.from, into: &buf)
+        FfiConverterUInt32.write(value.scrobbles, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStatsBucket_lift(_ buf: RustBuffer) throws -> StatsBucket {
+    return try FfiConverterTypeStatsBucket.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStatsBucket_lower(_ value: StatsBucket) -> RustBuffer {
+    return FfiConverterTypeStatsBucket.lower(value)
+}
+
+
+/**
+ * A count in this period and in the one before it.
+ */
+public struct StatsCount: Equatable, Hashable {
+    public var value: UInt32
+    public var previous: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(value: UInt32, previous: UInt32) {
+        self.value = value
+        self.previous = previous
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension StatsCount: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStatsCount: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StatsCount {
+        return
+            try StatsCount(
+                value: FfiConverterUInt32.read(from: &buf), 
+                previous: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StatsCount, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.value, into: &buf)
+        FfiConverterUInt32.write(value.previous, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStatsCount_lift(_ buf: RustBuffer) throws -> StatsCount {
+    return try FfiConverterTypeStatsCount.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStatsCount_lower(_ value: StatsCount) -> RustBuffer {
+    return FfiConverterTypeStatsCount.lower(value)
+}
+
+
+/**
+ * The slow part of the screen: per-artist and per-album lookups, loaded after the overview.
+ */
+public struct StatsDetails: Equatable, Hashable {
+    /**
+     * Scrobbles per local hour, 24 values starting at midnight.
+     */
+    public var hours: [UInt32]
+    /**
+     * True when `hours` comes from a sample of the period's scrobbles, not all of them.
+     */
+    public var hoursSampled: Bool
+    /**
+     * Estimated from the average length of the most played tracks.
+     */
+    public var listeningSecs: UInt64
+    public var previousListeningSecs: UInt64
+    /**
+     * Start of each point of the genre chart, oldest first: 8 weeks, 6 months or 5 years ending with this period.
+     */
+    public var genrePoints: [Int64]
+    /**
+     * The five biggest genres of this period.
+     */
+    public var genres: [GenreSeries]
+    public var discoveries: Discoveries
+    public var fingerprint: [FingerprintMetric]
+    /**
+     * Oldest first, only decades with scrobbles.
+     */
+    public var decades: [Decade]
+    public var mainstream: Mainstream
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Scrobbles per local hour, 24 values starting at midnight.
+         */hours: [UInt32], 
+        /**
+         * True when `hours` comes from a sample of the period's scrobbles, not all of them.
+         */hoursSampled: Bool, 
+        /**
+         * Estimated from the average length of the most played tracks.
+         */listeningSecs: UInt64, previousListeningSecs: UInt64, 
+        /**
+         * Start of each point of the genre chart, oldest first: 8 weeks, 6 months or 5 years ending with this period.
+         */genrePoints: [Int64], 
+        /**
+         * The five biggest genres of this period.
+         */genres: [GenreSeries], discoveries: Discoveries, fingerprint: [FingerprintMetric], 
+        /**
+         * Oldest first, only decades with scrobbles.
+         */decades: [Decade], mainstream: Mainstream) {
+        self.hours = hours
+        self.hoursSampled = hoursSampled
+        self.listeningSecs = listeningSecs
+        self.previousListeningSecs = previousListeningSecs
+        self.genrePoints = genrePoints
+        self.genres = genres
+        self.discoveries = discoveries
+        self.fingerprint = fingerprint
+        self.decades = decades
+        self.mainstream = mainstream
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension StatsDetails: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStatsDetails: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StatsDetails {
+        return
+            try StatsDetails(
+                hours: FfiConverterSequenceUInt32.read(from: &buf), 
+                hoursSampled: FfiConverterBool.read(from: &buf), 
+                listeningSecs: FfiConverterUInt64.read(from: &buf), 
+                previousListeningSecs: FfiConverterUInt64.read(from: &buf), 
+                genrePoints: FfiConverterSequenceInt64.read(from: &buf), 
+                genres: FfiConverterSequenceTypeGenreSeries.read(from: &buf), 
+                discoveries: FfiConverterTypeDiscoveries.read(from: &buf), 
+                fingerprint: FfiConverterSequenceTypeFingerprintMetric.read(from: &buf), 
+                decades: FfiConverterSequenceTypeDecade.read(from: &buf), 
+                mainstream: FfiConverterTypeMainstream.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StatsDetails, into buf: inout [UInt8]) {
+        FfiConverterSequenceUInt32.write(value.hours, into: &buf)
+        FfiConverterBool.write(value.hoursSampled, into: &buf)
+        FfiConverterUInt64.write(value.listeningSecs, into: &buf)
+        FfiConverterUInt64.write(value.previousListeningSecs, into: &buf)
+        FfiConverterSequenceInt64.write(value.genrePoints, into: &buf)
+        FfiConverterSequenceTypeGenreSeries.write(value.genres, into: &buf)
+        FfiConverterTypeDiscoveries.write(value.discoveries, into: &buf)
+        FfiConverterSequenceTypeFingerprintMetric.write(value.fingerprint, into: &buf)
+        FfiConverterSequenceTypeDecade.write(value.decades, into: &buf)
+        FfiConverterTypeMainstream.write(value.mainstream, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStatsDetails_lift(_ buf: RustBuffer) throws -> StatsDetails {
+    return try FfiConverterTypeStatsDetails.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStatsDetails_lower(_ value: StatsDetails) -> RustBuffer {
+    return FfiConverterTypeStatsDetails.lower(value)
+}
+
+
+public struct StatsItem: Equatable, Hashable {
+    public var name: String
+    /**
+     * Empty for artists.
+     */
+    public var artist: String
+    public var plays: UInt32
+    /**
+     * Last.fm's image, `None` when it only has its grey star placeholder.
+     */
+    public var imageUrl: String?
+    /**
+     * The user's plays of this artist across their whole history; only on the top artists.
+     */
+    public var allTimePlays: UInt32?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, 
+        /**
+         * Empty for artists.
+         */artist: String, plays: UInt32, 
+        /**
+         * Last.fm's image, `None` when it only has its grey star placeholder.
+         */imageUrl: String?, 
+        /**
+         * The user's plays of this artist across their whole history; only on the top artists.
+         */allTimePlays: UInt32?) {
+        self.name = name
+        self.artist = artist
+        self.plays = plays
+        self.imageUrl = imageUrl
+        self.allTimePlays = allTimePlays
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension StatsItem: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStatsItem: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StatsItem {
+        return
+            try StatsItem(
+                name: FfiConverterString.read(from: &buf), 
+                artist: FfiConverterString.read(from: &buf), 
+                plays: FfiConverterUInt32.read(from: &buf), 
+                imageUrl: FfiConverterOptionString.read(from: &buf), 
+                allTimePlays: FfiConverterOptionUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StatsItem, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.artist, into: &buf)
+        FfiConverterUInt32.write(value.plays, into: &buf)
+        FfiConverterOptionString.write(value.imageUrl, into: &buf)
+        FfiConverterOptionUInt32.write(value.allTimePlays, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStatsItem_lift(_ buf: RustBuffer) throws -> StatsItem {
+    return try FfiConverterTypeStatsItem.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStatsItem_lower(_ value: StatsItem) -> RustBuffer {
+    return FfiConverterTypeStatsItem.lower(value)
+}
+
+
+/**
+ * The fast part of the screen: one round of Last.fm calls.
+ */
+public struct StatsOverview: Equatable, Hashable {
+    public var range: StatsRange
+    public var previousRange: StatsRange
+    public var scrobbles: StatsCount
+    public var artists: StatsCount
+    public var albums: StatsCount
+    public var tracks: StatsCount
+    public var buckets: [StatsBucket]
+    /**
+     * Most played first, at most 50 each.
+     */
+    public var topArtists: [StatsItem]
+    public var topAlbums: [StatsItem]
+    public var topTracks: [StatsItem]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(range: StatsRange, previousRange: StatsRange, scrobbles: StatsCount, artists: StatsCount, albums: StatsCount, tracks: StatsCount, buckets: [StatsBucket], 
+        /**
+         * Most played first, at most 50 each.
+         */topArtists: [StatsItem], topAlbums: [StatsItem], topTracks: [StatsItem]) {
+        self.range = range
+        self.previousRange = previousRange
+        self.scrobbles = scrobbles
+        self.artists = artists
+        self.albums = albums
+        self.tracks = tracks
+        self.buckets = buckets
+        self.topArtists = topArtists
+        self.topAlbums = topAlbums
+        self.topTracks = topTracks
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension StatsOverview: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStatsOverview: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StatsOverview {
+        return
+            try StatsOverview(
+                range: FfiConverterTypeStatsRange.read(from: &buf), 
+                previousRange: FfiConverterTypeStatsRange.read(from: &buf), 
+                scrobbles: FfiConverterTypeStatsCount.read(from: &buf), 
+                artists: FfiConverterTypeStatsCount.read(from: &buf), 
+                albums: FfiConverterTypeStatsCount.read(from: &buf), 
+                tracks: FfiConverterTypeStatsCount.read(from: &buf), 
+                buckets: FfiConverterSequenceTypeStatsBucket.read(from: &buf), 
+                topArtists: FfiConverterSequenceTypeStatsItem.read(from: &buf), 
+                topAlbums: FfiConverterSequenceTypeStatsItem.read(from: &buf), 
+                topTracks: FfiConverterSequenceTypeStatsItem.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StatsOverview, into buf: inout [UInt8]) {
+        FfiConverterTypeStatsRange.write(value.range, into: &buf)
+        FfiConverterTypeStatsRange.write(value.previousRange, into: &buf)
+        FfiConverterTypeStatsCount.write(value.scrobbles, into: &buf)
+        FfiConverterTypeStatsCount.write(value.artists, into: &buf)
+        FfiConverterTypeStatsCount.write(value.albums, into: &buf)
+        FfiConverterTypeStatsCount.write(value.tracks, into: &buf)
+        FfiConverterSequenceTypeStatsBucket.write(value.buckets, into: &buf)
+        FfiConverterSequenceTypeStatsItem.write(value.topArtists, into: &buf)
+        FfiConverterSequenceTypeStatsItem.write(value.topAlbums, into: &buf)
+        FfiConverterSequenceTypeStatsItem.write(value.topTracks, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStatsOverview_lift(_ buf: RustBuffer) throws -> StatsOverview {
+    return try FfiConverterTypeStatsOverview.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStatsOverview_lower(_ value: StatsOverview) -> RustBuffer {
+    return FfiConverterTypeStatsOverview.lower(value)
+}
+
+
+/**
+ * Which period to show: `offset` 0 is the current one, 1 the one before, and so on.
+ */
+public struct StatsPeriod: Equatable, Hashable {
+    public var kind: StatsPeriodKind
+    public var offset: UInt32
+    /**
+     * The device's UTC offset in seconds, so periods and hours follow local time.
+     */
+    public var utcOffsetSecs: Int32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(kind: StatsPeriodKind, offset: UInt32, 
+        /**
+         * The device's UTC offset in seconds, so periods and hours follow local time.
+         */utcOffsetSecs: Int32) {
+        self.kind = kind
+        self.offset = offset
+        self.utcOffsetSecs = utcOffsetSecs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension StatsPeriod: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStatsPeriod: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StatsPeriod {
+        return
+            try StatsPeriod(
+                kind: FfiConverterTypeStatsPeriodKind.read(from: &buf), 
+                offset: FfiConverterUInt32.read(from: &buf), 
+                utcOffsetSecs: FfiConverterInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StatsPeriod, into buf: inout [UInt8]) {
+        FfiConverterTypeStatsPeriodKind.write(value.kind, into: &buf)
+        FfiConverterUInt32.write(value.offset, into: &buf)
+        FfiConverterInt32.write(value.utcOffsetSecs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStatsPeriod_lift(_ buf: RustBuffer) throws -> StatsPeriod {
+    return try FfiConverterTypeStatsPeriod.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStatsPeriod_lower(_ value: StatsPeriod) -> RustBuffer {
+    return FfiConverterTypeStatsPeriod.lower(value)
+}
+
+
+/**
+ * Unix seconds, `from` inclusive, `to` exclusive. The apps format the dates.
+ */
+public struct StatsRange: Equatable, Hashable {
+    public var from: Int64
+    public var to: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(from: Int64, to: Int64) {
+        self.from = from
+        self.to = to
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension StatsRange: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStatsRange: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StatsRange {
+        return
+            try StatsRange(
+                from: FfiConverterInt64.read(from: &buf), 
+                to: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StatsRange, into buf: inout [UInt8]) {
+        FfiConverterInt64.write(value.from, into: &buf)
+        FfiConverterInt64.write(value.to, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStatsRange_lift(_ buf: RustBuffer) throws -> StatsRange {
+    return try FfiConverterTypeStatsRange.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStatsRange_lower(_ value: StatsRange) -> RustBuffer {
+    return FfiConverterTypeStatsRange.lower(value)
 }
 
 
@@ -7997,6 +9169,108 @@ public func FfiConverterTypeFfiError_lift(_ buf: RustBuffer) throws -> FfiError 
 public func FfiConverterTypeFfiError_lower(_ value: FfiError) -> RustBuffer {
     return FfiConverterTypeFfiError.lower(value)
 }
+
+
+
+public enum FingerprintKind: Equatable, Hashable {
+    
+    /**
+     * Share of the period's days with any scrobble.
+     */
+    case consistency
+    /**
+     * Share of scrobbles from artists new to the user.
+     */
+    case discoveryRate
+    /**
+     * How much the days differ: coefficient of variation of daily scrobbles, capped at 1.
+     */
+    case variance
+    /**
+     * Share of scrobbles from the five most played artists.
+     */
+    case concentration
+    /**
+     * Share of scrobbles that repeat a track already played in the period.
+     */
+    case replayRate
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FingerprintKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFingerprintKind: FfiConverterRustBuffer {
+    typealias SwiftType = FingerprintKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FingerprintKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .consistency
+        
+        case 2: return .discoveryRate
+        
+        case 3: return .variance
+        
+        case 4: return .concentration
+        
+        case 5: return .replayRate
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FingerprintKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .consistency:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .discoveryRate:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .variance:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .concentration:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .replayRate:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFingerprintKind_lift(_ buf: RustBuffer) throws -> FingerprintKind {
+    return try FfiConverterTypeFingerprintKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFingerprintKind_lower(_ value: FingerprintKind) -> RustBuffer {
+    return FfiConverterTypeFingerprintKind.lower(value)
+}
+
 
 
 
@@ -8747,6 +10021,72 @@ public func FfiConverterTypeLiveUpdate_lower(_ value: LiveUpdate) -> RustBuffer 
 
 
 
+
+public enum MatchKind: Equatable, Hashable {
+    
+    case topArtist
+    case topTrack
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension MatchKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMatchKind: FfiConverterRustBuffer {
+    typealias SwiftType = MatchKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MatchKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .topArtist
+        
+        case 2: return .topTrack
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: MatchKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .topArtist:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .topTrack:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMatchKind_lift(_ buf: RustBuffer) throws -> MatchKind {
+    return try FfiConverterTypeMatchKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMatchKind_lower(_ value: MatchKind) -> RustBuffer {
+    return FfiConverterTypeMatchKind.lower(value)
+}
+
+
+
 /**
  * Streaming quality tiers shown in the quality menu.
  */
@@ -8908,6 +10248,88 @@ public func FfiConverterTypeRecentKind_lift(_ buf: RustBuffer) throws -> RecentK
 #endif
 public func FfiConverterTypeRecentKind_lower(_ value: RecentKind) -> RustBuffer {
     return FfiConverterTypeRecentKind.lower(value)
+}
+
+
+
+
+public enum StatsPeriodKind: Equatable, Hashable {
+    
+    /**
+     * Monday 00:00 to the next Monday 00:00, local time.
+     */
+    case week
+    /**
+     * The calendar month, local time.
+     */
+    case month
+    /**
+     * The calendar year, local time.
+     */
+    case year
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension StatsPeriodKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStatsPeriodKind: FfiConverterRustBuffer {
+    typealias SwiftType = StatsPeriodKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StatsPeriodKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .week
+        
+        case 2: return .month
+        
+        case 3: return .year
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: StatsPeriodKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .week:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .month:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .year:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStatsPeriodKind_lift(_ buf: RustBuffer) throws -> StatsPeriodKind {
+    return try FfiConverterTypeStatsPeriodKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStatsPeriodKind_lower(_ value: StatsPeriodKind) -> RustBuffer {
+    return FfiConverterTypeStatsPeriodKind.lower(value)
 }
 
 
@@ -9082,6 +10504,30 @@ fileprivate struct FfiConverterOptionUInt16: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionUInt32: FfiConverterRustBuffer {
+    typealias SwiftType = UInt32?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterUInt32.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterUInt32.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionInt64: FfiConverterRustBuffer {
     typealias SwiftType = Int64?
 
@@ -9098,6 +10544,30 @@ fileprivate struct FfiConverterOptionInt64: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterInt64.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionFloat: FfiConverterRustBuffer {
+    typealias SwiftType = Float?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterFloat.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterFloat.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -9370,6 +10840,30 @@ fileprivate struct FfiConverterOptionTypeHandoffElsewhere: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeLastFmSession: FfiConverterRustBuffer {
+    typealias SwiftType = LastFmSession?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLastFmSession.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLastFmSession.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeLiveRelayConfig: FfiConverterRustBuffer {
     typealias SwiftType = LiveRelayConfig?
 
@@ -9434,6 +10928,30 @@ fileprivate struct FfiConverterOptionTypeLyrics: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeLyrics.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeStatsItem: FfiConverterRustBuffer {
+    typealias SwiftType = StatsItem?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeStatsItem.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeStatsItem.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -9538,6 +11056,31 @@ fileprivate struct FfiConverterOptionSequenceTypeTrack: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceUInt32: FfiConverterRustBuffer {
+    typealias SwiftType = [UInt32]
+
+    public static func write(_ value: [UInt32], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterUInt32.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [UInt32] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [UInt32]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterUInt32.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceUInt64: FfiConverterRustBuffer {
     typealias SwiftType = [UInt64]
 
@@ -9555,6 +11098,56 @@ fileprivate struct FfiConverterSequenceUInt64: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterUInt64.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceInt64: FfiConverterRustBuffer {
+    typealias SwiftType = [Int64]
+
+    public static func write(_ value: [Int64], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterInt64.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Int64] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Int64]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterInt64.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceFloat: FfiConverterRustBuffer {
+    typealias SwiftType = [Float]
+
+    public static func write(_ value: [Float], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterFloat.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Float] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Float]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterFloat.read(from: &buf))
         }
         return seq
     }
@@ -9688,6 +11281,31 @@ fileprivate struct FfiConverterSequenceTypeCountry: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeDecade: FfiConverterRustBuffer {
+    typealias SwiftType = [Decade]
+
+    public static func write(_ value: [Decade], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDecade.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Decade] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Decade]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDecade.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeDiagEvent: FfiConverterRustBuffer {
     typealias SwiftType = [DiagEvent]
 
@@ -9755,6 +11373,81 @@ fileprivate struct FfiConverterSequenceTypeExploreSection: FfiConverterRustBuffe
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeExploreSection.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeFingerprintMetric: FfiConverterRustBuffer {
+    typealias SwiftType = [FingerprintMetric]
+
+    public static func write(_ value: [FingerprintMetric], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeFingerprintMetric.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [FingerprintMetric] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [FingerprintMetric]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeFingerprintMetric.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeFriendStats: FfiConverterRustBuffer {
+    typealias SwiftType = [FriendStats]
+
+    public static func write(_ value: [FriendStats], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeFriendStats.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [FriendStats] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [FriendStats]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeFriendStats.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeGenreSeries: FfiConverterRustBuffer {
+    typealias SwiftType = [GenreSeries]
+
+    public static func write(_ value: [GenreSeries], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeGenreSeries.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [GenreSeries] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [GenreSeries]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeGenreSeries.read(from: &buf))
         }
         return seq
     }
@@ -9863,6 +11556,31 @@ fileprivate struct FfiConverterSequenceTypeMix: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeMusicalMatch: FfiConverterRustBuffer {
+    typealias SwiftType = [MusicalMatch]
+
+    public static func write(_ value: [MusicalMatch], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeMusicalMatch.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [MusicalMatch] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [MusicalMatch]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeMusicalMatch.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeOwnPlaylist: FfiConverterRustBuffer {
     typealias SwiftType = [OwnPlaylist]
 
@@ -9955,6 +11673,56 @@ fileprivate struct FfiConverterSequenceTypeRecentItem: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeRecentItem.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeStatsBucket: FfiConverterRustBuffer {
+    typealias SwiftType = [StatsBucket]
+
+    public static func write(_ value: [StatsBucket], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeStatsBucket.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [StatsBucket] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [StatsBucket]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeStatsBucket.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeStatsItem: FfiConverterRustBuffer {
+    typealias SwiftType = [StatsItem]
+
+    public static func write(_ value: [StatsItem], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeStatsItem.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [StatsItem] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [StatsItem]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeStatsItem.read(from: &buf))
         }
         return seq
     }
@@ -10777,9 +12545,9 @@ public func lastfmBeginAuth()async throws  -> LastFmAuth  {
         )
 }
 /**
- * The session key once the user approved, `None` while still pending.
+ * The session once the user approved, `None` while still pending.
  */
-public func lastfmFinishAuth(token: String)async throws  -> String?  {
+public func lastfmFinishAuth(token: String)async throws  -> LastFmSession?  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
@@ -10789,7 +12557,7 @@ public func lastfmFinishAuth(token: String)async throws  -> String?  {
             pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
             completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
             freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterOptionString.lift,
+            liftFunc: FfiConverterOptionTypeLastFmSession.lift,
             errorHandler: FfiConverterTypeFfiError_lift
         )
 }
@@ -10821,20 +12589,6 @@ public func lastfmScrobble(sessionKey: String, track: ScrobbleTrack, startedAt: 
             completeFunc: ffi_tonearm_ffi_rust_future_complete_void,
             freeFunc: ffi_tonearm_ffi_rust_future_free_void,
             liftFunc: { $0 },
-            errorHandler: FfiConverterTypeFfiError_lift
-        )
-}
-public func lastfmUsername(sessionKey: String)async throws  -> String  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_tonearm_ffi_fn_func_lastfm_username(FfiConverterString.lower(sessionKey)
-                )
-            },
-            pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
-            completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
-            freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterString.lift,
             errorHandler: FfiConverterTypeFfiError_lift
         )
 }
@@ -10886,6 +12640,51 @@ public func shouldScrobble(listenedSecs: UInt64, durationSecs: UInt32) -> Bool  
         FfiConverterUInt32.lower(durationSecs),uniffiCallStatus
     )
 })
+}
+public func lastfmLeaderboard(user: String, period: StatsPeriod)async throws  -> Leaderboard  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_func_lastfm_leaderboard(FfiConverterString.lower(user),FfiConverterTypeStatsPeriod_lower(period)
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeLeaderboard_lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+public func lastfmStatsDetails(user: String, period: StatsPeriod)async throws  -> StatsDetails  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_func_lastfm_stats_details(FfiConverterString.lower(user),FfiConverterTypeStatsPeriod_lower(period)
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeStatsDetails_lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+/**
+ * `user`: the Last.fm name from [`crate::LastFmSession`].
+ */
+public func lastfmStatsOverview(user: String, period: StatsPeriod)async throws  -> StatsOverview  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_func_lastfm_stats_overview(FfiConverterString.lower(user),FfiConverterTypeStatsPeriod_lower(period)
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeStatsOverview_lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
 }
 /**
  * `other_refresh_token` comes from a [`crate::start_device_login`] for the other account; it
@@ -11102,16 +12901,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_func_lastfm_begin_auth() != 45000) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_func_lastfm_finish_auth() != 16824) {
+    if (uniffi_tonearm_ffi_checksum_func_lastfm_finish_auth() != 53320) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_lastfm_now_playing() != 59991) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_lastfm_scrobble() != 53478) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_tonearm_ffi_checksum_func_lastfm_username() != 403) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_listenbrainz_now_playing() != 22954) {
@@ -11121,6 +12917,15 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_should_scrobble() != 16157) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_lastfm_leaderboard() != 24550) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_details() != 43668) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_overview() != 55535) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_library_transfer() != 58548) {

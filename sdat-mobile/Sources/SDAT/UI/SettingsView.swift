@@ -166,14 +166,13 @@ struct SettingsView: View {
         Task {
             defer { lastFmPending = nil }
             do {
-                guard let sk = try await lastfmFinishAuth(token: pending.token) else {
+                guard let session = try await lastfmFinishAuth(token: pending.token) else {
                     lastFmError = "Last.fm access wasn't approved."
                     return
                 }
-                Keychain.set("lastfm.session", sk)
-                let name = (try? await lastfmUsername(sessionKey: sk)) ?? "Last.fm"
-                Keychain.set("lastfm.user", name)
-                lastFmUser = name
+                Keychain.set("lastfm.session", session.sessionKey)
+                Keychain.set("lastfm.user", session.name)
+                lastFmUser = session.name
                 lastFmError = nil
             } catch { lastFmError = friendlyMessage(error) }
         }
