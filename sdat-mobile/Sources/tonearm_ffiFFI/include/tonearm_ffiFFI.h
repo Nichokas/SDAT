@@ -320,6 +320,13 @@ typedef void (*UniffiCallbackInterfaceLivePlayNextObserverMethod0)(uint64_t, Rus
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_TRANSFER_LISTENER_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_TRANSFER_LISTENER_METHOD0
+typedef void (*UniffiCallbackInterfaceTransferListenerMethod0)(uint64_t, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_APP_CONFIG
 #define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_APP_CONFIG
 typedef struct UniffiVTableCallbackInterfaceAppConfig {
@@ -393,6 +400,15 @@ typedef struct UniffiVTableCallbackInterfaceLivePlayNextObserver {
     UniffiCallbackInterfaceClone _Nonnull uniffiClone;
     UniffiCallbackInterfaceLivePlayNextObserverMethod0 _Nonnull onGuestPlayNext;
 } UniffiVTableCallbackInterfaceLivePlayNextObserver;
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_TRANSFER_LISTENER
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_TRANSFER_LISTENER
+typedef struct UniffiVTableCallbackInterfaceTransferListener {
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+    UniffiCallbackInterfaceClone _Nonnull uniffiClone;
+    UniffiCallbackInterfaceTransferListenerMethod0 _Nonnull onProgress;
+} UniffiVTableCallbackInterfaceTransferListener;
 
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_CLONE_APPCONFIG
@@ -920,6 +936,46 @@ uint64_t uniffi_tonearm_ffi_fn_constructor_shuffle_new(RustBuffer mixes, RustCal
 uint64_t uniffi_tonearm_ffi_fn_method_shuffle_next_batch(uint64_t ptr, uint32_t min
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_CLONE_LIBRARYTRANSFER
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_CLONE_LIBRARYTRANSFER
+uint64_t uniffi_tonearm_ffi_fn_clone_librarytransfer(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FREE_LIBRARYTRANSFER
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FREE_LIBRARYTRANSFER
+void uniffi_tonearm_ffi_fn_free_librarytransfer(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIBRARYTRANSFER_CANCEL
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIBRARYTRANSFER_CANCEL
+void uniffi_tonearm_ffi_fn_method_librarytransfer_cancel(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIBRARYTRANSFER_RUN
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIBRARYTRANSFER_RUN
+uint64_t uniffi_tonearm_ffi_fn_method_librarytransfer_run(uint64_t ptr, uint64_t listener
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_CLONE_TRANSFERLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_CLONE_TRANSFERLISTENER
+uint64_t uniffi_tonearm_ffi_fn_clone_transferlistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FREE_TRANSFERLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FREE_TRANSFERLISTENER
+void uniffi_tonearm_ffi_fn_free_transferlistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_INIT_CALLBACK_VTABLE_TRANSFERLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_INIT_CALLBACK_VTABLE_TRANSFERLISTENER
+void uniffi_tonearm_ffi_fn_init_callback_vtable_transferlistener(const UniffiVTableCallbackInterfaceTransferListener* _Nonnull vtable
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_TRANSFERLISTENER_ON_PROGRESS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_TRANSFERLISTENER_ON_PROGRESS
+void uniffi_tonearm_ffi_fn_method_transferlistener_on_progress(uint64_t ptr, RustBuffer progress, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_SET_LOCALE
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_SET_LOCALE
 void uniffi_tonearm_ffi_fn_func_set_locale(RustBuffer locale, RustCallStatus *_Nonnull out_status
@@ -1286,6 +1342,11 @@ uint64_t uniffi_tonearm_ffi_fn_func_listenbrainz_scrobble(RustBuffer user_token,
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_SHOULD_SCROBBLE
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_SHOULD_SCROBBLE
 int8_t uniffi_tonearm_ffi_fn_func_should_scrobble(uint64_t listened_secs, uint32_t duration_secs, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LIBRARY_TRANSFER
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LIBRARY_TRANSFER
+uint64_t uniffi_tonearm_ffi_fn_func_library_transfer(RustBuffer other_refresh_token, RustBuffer direction, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_FFI_TONEARM_FFI_RUSTBUFFER_ALLOC
@@ -1962,6 +2023,12 @@ uint16_t uniffi_tonearm_ffi_checksum_func_should_scrobble(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LIBRARY_TRANSFER
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LIBRARY_TRANSFER
+uint16_t uniffi_tonearm_ffi_checksum_func_library_transfer(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_APPCONFIG_STREAMING_QUALITY
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_APPCONFIG_STREAMING_QUALITY
 uint16_t uniffi_tonearm_ffi_checksum_method_appconfig_streaming_quality(void
@@ -2289,6 +2356,24 @@ uint16_t uniffi_tonearm_ffi_checksum_method_liveplaynextobserver_on_guest_play_n
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_SHUFFLE_NEXT_BATCH
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_SHUFFLE_NEXT_BATCH
 uint16_t uniffi_tonearm_ffi_checksum_method_shuffle_next_batch(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIBRARYTRANSFER_CANCEL
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIBRARYTRANSFER_CANCEL
+uint16_t uniffi_tonearm_ffi_checksum_method_librarytransfer_cancel(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIBRARYTRANSFER_RUN
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIBRARYTRANSFER_RUN
+uint16_t uniffi_tonearm_ffi_checksum_method_librarytransfer_run(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_TRANSFERLISTENER_ON_PROGRESS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_TRANSFERLISTENER_ON_PROGRESS
+uint16_t uniffi_tonearm_ffi_checksum_method_transferlistener_on_progress(void
     
 );
 #endif
