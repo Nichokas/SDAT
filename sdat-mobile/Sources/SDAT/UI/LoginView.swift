@@ -34,18 +34,8 @@ struct LoginView: View {
                 .offset(y: appeared ? 0 : 12)
                 .opacity(appeared ? 1 : 0)
             if let login = session.pending {
-                VStack(spacing: 10) {
-                    Text("Enter this code on TIDAL").font(.subheadline).foregroundStyle(.secondary)
-                    Text(login.userCode())
-                        .font(.system(.largeTitle, design: .monospaced).bold())
-                        .minimumScaleFactor(0.6).lineLimit(1)
-                        .textSelection(.enabled)
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text("Waiting for approval…").font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
-                .transition(.opacity.combined(with: .scale(scale: 0.95)))
+                DeviceCode(login: login)
+                    .transition(.opacity.combined(with: .scale(scale: 0.95)))
             }
             if let error = session.error {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -81,8 +71,26 @@ struct LoginView: View {
     }
 }
 
+/// The code to enter on link.tidal.com, while its login waits for approval.
+struct DeviceCode: View {
+    let login: DeviceLogin
+    var body: some View {
+        VStack(spacing: 10) {
+            Text("Enter this code on TIDAL").font(.subheadline).foregroundStyle(.secondary)
+            Text(login.userCode())
+                .font(.system(.largeTitle, design: .monospaced).bold())
+                .minimumScaleFactor(0.6).lineLimit(1)
+                .textSelection(.enabled)
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Waiting for approval…").font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
 /// Full-width interactive Liquid Glass button; shows a spinner while `loading`.
-private struct GlassWideButton: View {
+struct GlassWideButton: View {
     let title: String
     var systemImage: String? = nil
     var tidalMark = false
