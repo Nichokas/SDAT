@@ -62,17 +62,23 @@ internal class Scrobbler(private val prefs: Preferences, private val secrets: Se
     private fun send(on: Boolean, key: String, call: suspend (String) -> Unit) {
         if (!on) return
         scope.launch {
-            val value = withContext(Dispatchers.IO) { secrets.get(key) } ?: return@launch
             try {
-                call(value)
+                val value = withContext(Dispatchers.IO) { secrets.get(key) } ?: return@launch
+                try {
+                    call(value)
+                } catch (e: FfiException.LastFm) {
+                    if (e.code != 9L) throw e
+                    // Last.fm rejected the session, e.g. one made with the API key before SDAT's. Forget it so
+                    // Settings offers to connect again instead of showing a login that no longer scrobbles.
+                    withContext(Dispatchers.IO) {
+                        if (secrets.get(key) == value) {
+                            secrets.set(key, null)
+                            secrets.set(Secrets.LASTFM_USER, null)
+                        }
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: FfiException.LastFm) {
-                // 9: Last.fm rejected the session, e.g. one made with the API key before SDAT's. Forget it so
-                // Settings offers to connect again instead of showing a login that no longer scrobbles.
-                if (e.code == 9L && withContext(Dispatchers.IO) { secrets.get(key) } == value) {
-                    withContext(Dispatchers.IO) { secrets.set(key, null) }
-                }
             } catch (_: Exception) {
             }
         }

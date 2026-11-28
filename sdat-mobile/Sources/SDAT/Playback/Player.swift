@@ -1414,6 +1414,7 @@ final class Player: LivePlaybackPort {
     nonisolated private static func forgetRejectedLastFm(_ error: Error, _ sk: String) {
         if case FfiError.LastFm(code: 9, _) = error, Keychain.get("lastfm.session") == sk {
             Keychain.set("lastfm.session", nil)
+            Keychain.set("lastfm.user", nil)
         }
     }
 
