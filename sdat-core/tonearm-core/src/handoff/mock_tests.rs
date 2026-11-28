@@ -191,7 +191,7 @@ impl Account {
                 self.claims.push(to.into());
                 if to == "receiver" && self.seek_before_claim {
                     self.revision += 1;
-                    self.position_at_ms = now_ms();
+                    self.position_at_ms = now_ms() - 10_000;
                     self.seek_before_claim = false;
                 }
                 self.active = if Some(to) == self.unavailable {
@@ -544,7 +544,12 @@ fn a_rollback_does_not_undo_a_new_push_on_the_same_queue_from_the_same_source() 
 fn continue_here_delivers_a_discovered_push_only_in_its_reply() {
     let (account, mut worker, events) = setup();
     worker.refresh().expect("initial state");
-    account.lock().expect("account").push();
+    {
+        let mut account = account.lock().expect("account");
+        account.push();
+        account.status = "PLAYING";
+        account.position_at_ms -= 10_000;
+    }
     let resume = worker.continue_here(deadline()).expect("take the pushed queue");
     assert_eq!(resume.current.id(), "1");
     assert_eq!(resume.position_ms, 10_000);
@@ -591,19 +596,29 @@ fn a_reclaimed_queue_is_not_rewritten_by_a_pre_pull_report() {
 }
 
 fn a_failed_pull_can_finish_on_the_receiver_after_a_concurrent_source_seek() {
-    for fail_rollback_state in [false, true] {
+    for (fail_rollback_state, status) in [(false, "PLAYING"), (true, "PLAYING"), (false, "PAUSED")] {
         let (account, mut worker, events) = setup();
         {
             let mut account = account.lock().expect("account");
             account.seek_before_claim = true;
             account.fail_after_claim = true;
             account.fail_rollback_state = fail_rollback_state;
+            account.status = status;
         }
         assert!(worker.continue_here(deadline()).is_err());
         worker.refresh().expect("recover the changed queue");
         worker.refresh().expect("refresh after recovering");
-        let arrivals = events.try_iter().filter(|event| matches!(event, HandoffEvent::Arrived(resume) if resume.current.id() == "1")).count();
-        assert_eq!(arrivals, 1);
+        let arrivals: Vec<_> = events.try_iter().filter_map(|event| match event {
+            HandoffEvent::Arrived(resume) => Some(resume),
+            _ => None,
+        }).collect();
+        assert_eq!(arrivals.len(), 1);
+        assert_eq!(arrivals[0].current.id(), "1");
+        if status == "PLAYING" {
+            assert!(arrivals[0].position_ms >= 20_000, "recovered position was {}", arrivals[0].position_ms);
+        } else {
+            assert_eq!(arrivals[0].position_ms, 10_000);
+        }
         let account = account.lock().expect("account");
         assert_eq!(account.active, Some("receiver"));
         assert_eq!(account.claims, ["receiver"]);

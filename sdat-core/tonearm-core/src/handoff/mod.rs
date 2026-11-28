@@ -378,7 +378,10 @@ fn now_ms() -> i64 {
 
 /// Who sent playback here, while it waits to be read.
 #[derive(Clone)]
-struct Arrival(Option<Device>);
+enum Arrival {
+    Push(Option<Device>),
+    RecoverPull(String),
+}
 
 /// Playback just taken over, until the app reports it or `until` passes.
 struct Takeover {
@@ -454,17 +457,17 @@ impl QueueStamp {
     }
 }
 
-#[derive(Clone, Copy)]
 enum ResumeMode {
     Pull(Instant),
     Push(Option<Instant>),
+    RecoverPull { deadline: Option<Instant>, queue: String },
 }
 
 impl ResumeMode {
-    fn deadline(self) -> Option<Instant> {
+    fn deadline(&self) -> Option<Instant> {
         match self {
-            Self::Pull(deadline) => Some(deadline),
-            Self::Push(deadline) => deadline,
+            Self::Pull(deadline) => Some(*deadline),
+            Self::Push(deadline) | Self::RecoverPull { deadline, .. } => *deadline,
         }
     }
 }
@@ -753,13 +756,17 @@ impl Worker {
                 h.updated_by.as_deref().is_some_and(|u| u != me) && h.position_at_ms.is_some_and(|at| (0..FRESH_PUSH_MS).contains(&(now_ms() - at)))
             });
         if fresh_push {
-            self.arrival = Some(Arrival(by.clone()));
+            self.arrival.get_or_insert_with(|| Arrival::Push(by.clone()));
         }
         let read = (state.clone(), head.clone());
         for o in self.mirror.fetched(state, head, by.clone()) {
             match o {
                 Out::Event(ev) => self.emit(*ev),
-                Out::Arrive => self.arrival = Some(Arrival(by.clone())),
+                Out::Arrive => {
+                    if !matches!(&self.arrival, Some(Arrival::RecoverPull(queue)) if read.0.queue_id.as_ref() == Some(queue)) {
+                        self.arrival = Some(Arrival::Push(by.clone()));
+                    }
+                }
             }
         }
         if !self.mirror.is_active() {
@@ -769,13 +776,17 @@ impl Worker {
     }
 
     fn receive_arrival(&mut self, (state, head): (wire::State, Option<wire::Head>), deadline: Option<Instant>) -> Result<Option<Resume>> {
-        let Some(Arrival(from)) = self.arrival.clone() else { return Ok(None) };
+        let Some(arrival) = self.arrival.clone() else { return Ok(None) };
+        let (mode, from) = match arrival {
+            Arrival::Push(from) => (ResumeMode::Push(deadline), from),
+            Arrival::RecoverPull(queue) => (ResumeMode::RecoverPull { deadline, queue }, None),
+        };
         // The queue read may span another claim: only a device still active plays.
         let result = wire::state().and_then(|now| {
             if now.active.as_deref() != Some(self.mirror.me()) {
                 return Ok(None);
             }
-            self.resume(ResumeMode::Push(deadline), from, state.queue_id.zip(head), now)
+            self.resume(mode, from, state.queue_id.zip(head), now)
         });
         if let Err(e) = &result {
             log::warn!("handoff: arrived queue unreadable, retrying error={e}");
@@ -840,9 +851,9 @@ impl Worker {
                 return Ok(None);
             };
             status = now.status;
-            match mode {
+            match &mode {
                 ResumeMode::Pull(deadline) if !claimed => {
-                    past(deadline)?;
+                    past(*deadline)?;
                     rollback = now.active.filter(|a| a != self.mirror.me()).map(|to| Rollback {
                         to,
                         queue: None,
@@ -864,8 +875,9 @@ impl Worker {
             return Err(self.undo_claim(rollback, e));
         }
         let duration = i64::try_from(track.duration().as_millis()).unwrap_or(i64::MAX);
-        // A pull takes over a player that may still be playing; a push wrote its exact position.
-        let playing = pull && status == wire::Status::Playing;
+        // A pull can advance during recovery; a push writes its exact position.
+        let advance = pull || matches!(&mode, ResumeMode::RecoverPull { queue: recovered, .. } if recovered == &queue);
+        let playing = advance && status == wire::Status::Playing;
         let now = now_ms();
         let position_ms = mirror::position_now(head.position_ms.unwrap_or(0), head.position_at_ms.unwrap_or(now), now, playing, duration);
         // Nothing follows it until that is read: the app plays the current track alone first.
@@ -953,8 +965,10 @@ impl Worker {
             if !unchanged || !same_owner {
                 // A seek before our claim and a push during recovery can leave
                 // the same state. If playback is here, finish receiving it.
-                if state.active.as_deref() == Some(self.mirror.me()) {
-                    self.arrival.get_or_insert(Arrival(None));
+                if state.active.as_deref() == Some(self.mirror.me())
+                    && let Some(queue) = &state.queue_id
+                {
+                    self.arrival.get_or_insert_with(|| Arrival::RecoverPull(queue.clone()));
                 }
                 return Ok(false);
             }
@@ -973,14 +987,14 @@ impl Worker {
                             return Ok(false);
                         }
                         if wire::head(selected)?.current.is_some() || !wire::future_entries(selected, 1)?.is_empty() {
-                            self.arrival.get_or_insert(Arrival(None));
+                            self.arrival.get_or_insert(Arrival::Push(None));
                             return Ok(false);
                         }
                         let current = wire::state()?;
                         if state.active != current.active || state.queue_id != current.queue_id {
                             *state = current;
                             if state.active.as_deref() == Some(self.mirror.me()) {
-                                self.arrival.get_or_insert(Arrival(None));
+                                self.arrival.get_or_insert(Arrival::Push(None));
                             }
                             return Ok(false);
                         }
