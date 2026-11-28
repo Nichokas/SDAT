@@ -17,7 +17,7 @@ struct StatsView: View {
         }
         .navigationTitle("Stats")
         .scrollEdgeEffectStyle(.soft, for: .all)
-        .profileToolbar()
+        .profileToolbar(leaderboard: LastFmAccount.shared.name != nil)
     }
 }
 
@@ -557,7 +557,12 @@ private struct FriendsCard: View {
 
     var body: some View {
         StatsCard(spacing: 0) {
-            CardHeader(title: title).padding(.bottom, 8)
+            HStack(alignment: .firstTextBaseline) {
+                Text(title).font(.headline)
+                Spacer()
+                Button("Leaderboard") { Chrome.shared.push(.leaderboard) }
+            }
+            .padding(.bottom, 8)
             ForEach(rows, id: \.name) { e in
                 HStack(spacing: 12) {
                     Text(e.rank.formatted()).font(.subheadline.weight(.semibold)).monospacedDigit()

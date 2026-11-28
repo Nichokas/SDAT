@@ -323,6 +323,7 @@ extension View {
                 case .album(let id): AlbumView(id: id)
                 case .playlist(let id): PlaylistView(id: id)
                 case .downloads: DownloadsView()
+                case .leaderboard: LeaderboardView()
                 case .artist(let id): ArtistView(id: id)
                 case .settings: SettingsView()
                 case .diagnostics: DiagnosticsView()
@@ -359,12 +360,12 @@ extension View {
         }
     }
 
-    /// Profile button that opens Settings.
-    func profileToolbar() -> some View {
+    /// Profile button that opens Settings; `leaderboard` adds the Stats tab's trophy before it.
+    func profileToolbar(leaderboard: Bool = false) -> some View {
         // Large title on the same row as the profile button (like the Discover header).
         toolbarTitleDisplayMode(.inlineLarge)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { ProfileAndDownloads() }
+            ToolbarItem(placement: .topBarTrailing) { ProfileAndDownloads(leaderboard: leaderboard) }
                 .sharedBackgroundVisibility(.hidden)
         }
     }
@@ -439,10 +440,13 @@ enum Motion {
 /// Profile button, preceded by a download-status button only while downloads are queued
 /// or running (live state only, so it never survives a relaunch).
 struct ProfileAndDownloads: View {
+    var leaderboard = false
+
     var body: some View {
         let active = Downloads.shared.isActive
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
+                if leaderboard { LeaderboardButton() }
                 if active {
                     DownloadStatusButton()
                         .transition(.scale(scale: 0.4).combined(with: .opacity))

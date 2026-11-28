@@ -9,6 +9,7 @@ enum Route: Hashable {
     case settings
     case diagnostics
     case downloads
+    case leaderboard
     case collectionTracks, collectionAlbums, collectionArtists, collectionPlaylists
     case explore(path: String, title: String)
 }
