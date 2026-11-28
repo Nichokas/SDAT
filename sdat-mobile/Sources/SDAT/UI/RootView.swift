@@ -16,6 +16,7 @@ struct RootView: View {
 
     var body: some View {
         @Bindable var chrome = chrome
+        @Bindable var lastFm = LastFmAccount.shared
         TabView(selection: $chrome.tab) {
             Tab(value: AppTab.discover) {
                 NavigationStack(path: chrome.binding(.discover)) { DiscoverView().routes() }
@@ -38,6 +39,7 @@ struct RootView: View {
         // While the player is up, PlayerSheet presents the picker: a second sheet here would replace it.
         .sheet(item: Binding(get: { chrome.showPlayer ? nil : chrome.playlistPickerTrack },
                              set: { chrome.playlistPickerTrack = $0 })) { t in PlaylistPicker(track: t) }
+        .sheet(item: $lastFm.authPage, onDismiss: { LastFmAccount.shared.finish() }) { u in SafariView(url: u.url).ignoresSafeArea() }
         .alert("Playback error", isPresented: Binding(
             get: { player.error != nil },
             set: { if !$0 { player.error = nil } }
