@@ -84,6 +84,6 @@ history, which stays in [Nichokas/tonearm-rs](https://github.com/Nichokas/tonear
 The desktop app and core are GPL-3.0-or-later (see `sdat-desktop/LICENSE`); original authors are credited in the
 desktop About dialog and metainfo.
 
-Code written with an AI agent through Grok Bot. Design by Nichokas in Figma.
+Code written with AI agents using Opus 5.5, GPT 6.2 Sol and Gemini Neon. Design by Nichokas in Figma.
 
 SDAT is not affiliated with or endorsed by TIDAL.
