@@ -1,0 +1,19 @@
+sdat-desktop/src/settings.rs
+  s_627f605f113e66::t_3603dd4a951b58 280-285,287,290-292
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "93ed3c1a08f9b80c35e67e05c846dd80aea0b274",
+  "prompts": {},
+  "sessions": {
+    "s_627f605f113e66": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f551615a-0a52-4e57-b9db-6719b5189941",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Nicolas Rodriguez-Alvarez <me@nichokas.eu>"
+    }
+  }
+}
