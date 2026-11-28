@@ -118,6 +118,7 @@ androidComponents {
 dependencies {
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.material3)
+    implementation(libs.compose.ui.tooling.preview)
     implementation(libs.activity.compose)
     implementation(libs.navigation3.ui)
     implementation(libs.coroutines.android)
@@ -134,6 +135,8 @@ dependencies {
     testImplementation(platform(libs.compose.bom))
     testImplementation(libs.compose.ui.test.junit4)
     debugImplementation(libs.compose.ui.test.manifest)
+    // Renders @Preview in Android Studio; debug only.
+    debugImplementation(libs.compose.ui.tooling)
     // android.jar only stubs org.json; the APK uses the platform copy.
     testImplementation(libs.org.json)
 }
