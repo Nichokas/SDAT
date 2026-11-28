@@ -194,6 +194,8 @@ const LASTFM_SECRET: &str = match option_env!("SDAT_LASTFM_SECRET") {
 };
 const LASTFM_API: &str = "https://ws.audioscrobbler.com/2.0/";
 const LASTFM_ERR_UNAUTHORIZED_TOKEN: i64 = 14;
+/// The session key was revoked or belongs to another API key.
+pub const LASTFM_ERR_INVALID_SESSION: i64 = 9;
 
 pub fn lastfm_signature(params: &BTreeMap<String, String>) -> String {
     let mut s = String::new();

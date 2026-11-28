@@ -1400,10 +1400,20 @@ final class Player: LivePlaybackPort {
         let st = scrobbleTrack(t)
         let prefs = Preferences.shared
         if prefs.scrobbleLastFm, let sk = Keychain.get("lastfm.session") {
-            Task.detached { try? await lastfmNowPlaying(sessionKey: sk, track: st) }
+            Task.detached {
+                do { try await lastfmNowPlaying(sessionKey: sk, track: st) } catch { Self.forgetRejectedLastFm(error, sk) }
+            }
         }
         if prefs.scrobbleListenBrainz, let tok = Keychain.get("listenbrainz.token") {
             Task.detached { await listenbrainzNowPlaying(userToken: tok, track: st) }
+        }
+    }
+
+    /// 9: Last.fm rejected the session, e.g. one made with the API key before SDAT's. Forget it so
+    /// Settings offers to connect again instead of showing a login that no longer scrobbles.
+    nonisolated private static func forgetRejectedLastFm(_ error: Error, _ sk: String) {
+        if case FfiError.LastFm(code: 9, _) = error, Keychain.get("lastfm.session") == sk {
+            Keychain.set("lastfm.session", nil)
         }
     }
 
@@ -1412,7 +1422,9 @@ final class Player: LivePlaybackPort {
         let ts = Int64((startedAt ?? Date()).timeIntervalSince1970)
         let prefs = Preferences.shared
         if prefs.scrobbleLastFm, let sk = Keychain.get("lastfm.session") {
-            Task.detached { try? await lastfmScrobble(sessionKey: sk, track: st, startedAt: ts) }
+            Task.detached {
+                do { try await lastfmScrobble(sessionKey: sk, track: st, startedAt: ts) } catch { Self.forgetRejectedLastFm(error, sk) }
+            }
         }
         if prefs.scrobbleListenBrainz, let tok = Keychain.get("listenbrainz.token") {
             Task.detached { await listenbrainzScrobble(userToken: tok, track: st, listenedAt: ts) }
