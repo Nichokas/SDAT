@@ -1,0 +1,21 @@
+sdat-core/tonearm-core/src/library_transfer.rs
+  s_3b477a0ef30bcc::t_225a1249fedc88 421
+sdat-core/tonearm-core/tests/library_transfer.rs
+  s_3b477a0ef30bcc::t_225a1249fedc88 102,119,126,138
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "05224a868efe18fcf56c35578fc280eba412772d",
+  "prompts": {},
+  "sessions": {
+    "s_3b477a0ef30bcc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5974fff8-0a9d-4f5b-9e06-ea0a5e0ee952",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Nicolas Rodriguez-Alvarez <me@nichokas.eu>"
+    }
+  }
+}
