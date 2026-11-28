@@ -1324,11 +1324,6 @@ uint64_t uniffi_tonearm_ffi_fn_func_lastfm_now_playing(RustBuffer session_key, R
 uint64_t uniffi_tonearm_ffi_fn_func_lastfm_scrobble(RustBuffer session_key, RustBuffer track, int64_t started_at
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_USERNAME
-#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_USERNAME
-uint64_t uniffi_tonearm_ffi_fn_func_lastfm_username(RustBuffer session_key
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LISTENBRAINZ_NOW_PLAYING
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LISTENBRAINZ_NOW_PLAYING
 uint64_t uniffi_tonearm_ffi_fn_func_listenbrainz_now_playing(RustBuffer user_token, RustBuffer track
@@ -1342,6 +1337,21 @@ uint64_t uniffi_tonearm_ffi_fn_func_listenbrainz_scrobble(RustBuffer user_token,
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_SHOULD_SCROBBLE
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_SHOULD_SCROBBLE
 int8_t uniffi_tonearm_ffi_fn_func_should_scrobble(uint64_t listened_secs, uint32_t duration_secs, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_LEADERBOARD
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_LEADERBOARD
+uint64_t uniffi_tonearm_ffi_fn_func_lastfm_leaderboard(RustBuffer user, RustBuffer period
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_DETAILS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_DETAILS
+uint64_t uniffi_tonearm_ffi_fn_func_lastfm_stats_details(RustBuffer user, RustBuffer period
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_OVERVIEW
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_OVERVIEW
+uint64_t uniffi_tonearm_ffi_fn_func_lastfm_stats_overview(RustBuffer user, RustBuffer period
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LIBRARY_TRANSFER
@@ -1999,12 +2009,6 @@ uint16_t uniffi_tonearm_ffi_checksum_func_lastfm_scrobble(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_USERNAME
-#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_USERNAME
-uint16_t uniffi_tonearm_ffi_checksum_func_lastfm_username(void
-    
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LISTENBRAINZ_NOW_PLAYING
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LISTENBRAINZ_NOW_PLAYING
 uint16_t uniffi_tonearm_ffi_checksum_func_listenbrainz_now_playing(void
@@ -2020,6 +2024,24 @@ uint16_t uniffi_tonearm_ffi_checksum_func_listenbrainz_scrobble(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_SHOULD_SCROBBLE
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_SHOULD_SCROBBLE
 uint16_t uniffi_tonearm_ffi_checksum_func_should_scrobble(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_LEADERBOARD
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_LEADERBOARD
+uint16_t uniffi_tonearm_ffi_checksum_func_lastfm_leaderboard(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_STATS_DETAILS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_STATS_DETAILS
+uint16_t uniffi_tonearm_ffi_checksum_func_lastfm_stats_details(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_STATS_OVERVIEW
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_STATS_OVERVIEW
+uint16_t uniffi_tonearm_ffi_checksum_func_lastfm_stats_overview(void
     
 );
 #endif
