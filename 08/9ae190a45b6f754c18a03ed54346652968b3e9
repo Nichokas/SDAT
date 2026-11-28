@@ -1,0 +1,22 @@
+sdat-core/tonearm-core/src/handoff/mock_tests.rs
+  s_3a63bebbb256f3::t_acd9f3a3feacea 547-552
+  s_3a63bebbb256f3::t_b645f87bbff54b 194,599,606,611-621
+sdat-core/tonearm-core/src/handoff/mod.rs
+  s_3a63bebbb256f3::t_2a0a3b7fbd4431 381-384,463,467,469-470,759,765-769,779-783,789,854,856,878-880,968-971,990,997
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "089ae190a45b6f754c18a03ed54346652968b3e9",
+  "prompts": {},
+  "sessions": {
+    "s_3a63bebbb256f3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22247-324e-7521-90c3-575a8a8e3429",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "Nicolas Rodriguez-Alvarez <me@nichokas.eu>"
+    }
+  }
+}
