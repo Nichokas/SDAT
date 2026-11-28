@@ -1,0 +1,26 @@
+sdat-desktop/src/ui/components/library_transfer.rs
+  s_3b477a0ef30bcc::t_ee33f72c029c64 84,86-87
+  s_3b477a0ef30bcc::t_302c521f3b78e2 26,203
+  s_3b477a0ef30bcc::t_8a4b901051e8ec 1-25,27-83,85,88-201,204-233
+  s_3b477a0ef30bcc::t_6dedc5ed73e663 202
+sdat-desktop/src/ui/window.rs
+  s_3b477a0ef30bcc::t_122857d57d60d4 324,576-583
+sdat-desktop/src/ui/components/mod.rs
+  s_3b477a0ef30bcc::t_122857d57d60d4 6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dbd7956b7ad052be407b0953c4d9f5b8922fa85a",
+  "prompts": {},
+  "sessions": {
+    "s_3b477a0ef30bcc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5974fff8-0a9d-4f5b-9e06-ea0a5e0ee952",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Nicolas Rodriguez-Alvarez <me@nichokas.eu>"
+    }
+  }
+}
