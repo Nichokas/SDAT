@@ -80,9 +80,10 @@ fn answer(r: &Request, writes: &Mutex<Vec<String>>) -> (&'static str, &'static s
             {"created":"2020-01-01T10:00:00.000+0000","item":{"id":1,"title":"First","artists":[{"name":"Band"}]}},
             {"created":"2022-03-03T10:00:00.000+0000","item":{"id":3,"title":"Locked","artist":{"name":"Band"}}}]}"#),
         8 if r.is("GET", "/v1/users/8/favorites/albums?") => ("200 OK", r#"{"totalNumberOfItems":1,"items":[{"created":"2020-01-01T10:00:00.000+0000","item":{"id":10,"title":"Album"}}]}"#),
-        8 if r.is("GET", "/v1/users/8/favorites/playlists?") => ("200 OK", r#"{"totalNumberOfItems":2,"items":[
+        8 if r.is("GET", "/v1/users/8/favorites/playlists?") => ("200 OK", r#"{"totalNumberOfItems":3,"items":[
             {"created":"2020-01-01T10:00:00.000+0000","item":{"uuid":"own-1","title":"Road trip","creator":{"id":8}}},
-            {"created":"2020-02-01T10:00:00.000+0000","item":{"uuid":"fav-1","title":"Theirs","creator":{"id":99}}}]}"#),
+            {"created":"2020-02-01T10:00:00.000+0000","item":{"uuid":"fav-1","title":"Theirs","creator":{"id":99}}},
+            {"created":"2020-03-01T10:00:00.000+0000","item":{"uuid":"mine-1","title":"Mine","creator":{"id":7}}}]}"#),
         8 if r.is("GET", "/v2/playlists?") => ("200 OK", r#"{"data":[{"id":"own-1","type":"playlists","attributes":{"name":"Road trip","description":"Summer","numberOfItems":3}}],"links":{"self":"/playlists"}}"#),
         8 if r.is("GET", "/v2/playlists/own-1/relationships/items?") => ("200 OK", r#"{"data":[{"id":"100","type":"tracks"},{"id":"v","type":"videos"},{"id":"101","type":"tracks"}],"links":{"self":"/items"}}"#),
         7 if r.is("GET", "/v1/users/7/favorites/tracks?") => ("200 OK", r#"{"totalNumberOfItems":1,"items":[{"created":"2023-01-01T10:00:00.000+0000","item":{"id":2,"title":"Second"}}]}"#),

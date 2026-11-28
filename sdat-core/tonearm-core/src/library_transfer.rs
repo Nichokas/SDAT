@@ -147,18 +147,27 @@ fn copy(from: &Account, to: &Account, progress: &dyn Fn(Progress), cancelled: &d
         progress(Progress { stage: Stage::Reading, done: read.get(), total: 0 });
     };
     reading(0);
-    let source = read_library(from, None, &stop, cancelled, &reading)?;
+    // A favourite playlist made by the source is copied as a playlist of its own, and one made
+    // by the destination is the destination's already.
+    let source = read_library(from, None, &[from.user_id(), to.user_id()], &stop, cancelled, &reading)?;
     let names: HashSet<String> = source.playlists.iter().map(|p| p.name.clone()).collect();
-    let destination = read_library(to, Some(&names), &stop, cancelled, &reading)?;
+    let destination = read_library(to, Some(&names), &[], &stop, cancelled, &reading)?;
     save(to, &plan(&source, &destination), progress, &stop, cancelled)
 }
 
-/// The account's library; of its playlists, only those named in `tracks_of` (the first of
-/// each name) get their tracks read, all of them without it.
-fn read_library(account: &Account, tracks_of: Option<&HashSet<String>>, stop: &dyn Fn() -> Result<()>, cancelled: &dyn Fn() -> bool, read: &dyn Fn(usize)) -> Result<Library> {
+/// The account's library without the favourites made by `skip_made_by`; of its playlists, only
+/// those named in `tracks_of` (the first of each name) get their tracks read, all of them without it.
+fn read_library(
+    account: &Account,
+    tracks_of: Option<&HashSet<String>>,
+    skip_made_by: &[&str],
+    stop: &dyn Fn() -> Result<()>,
+    cancelled: &dyn Fn() -> bool,
+    read: &dyn Fn(usize),
+) -> Result<Library> {
     let mut library = Library::default();
     for (kind, favourites) in KINDS.iter().zip(&mut library.favourites) {
-        *favourites = read_favourites(account, kind, stop, cancelled, read)?;
+        *favourites = read_favourites(account, kind, skip_made_by, stop, cancelled, read)?;
     }
     let owned = api::all_pages(|cursor| {
         stop()?;
@@ -182,8 +191,8 @@ fn read_library(account: &Account, tracks_of: Option<&HashSet<String>>, stop: &d
     Ok(library)
 }
 
-/// Oldest first; a playlist the account made itself is left out, as it is copied with its tracks.
-fn read_favourites(account: &Account, kind: &Kind, stop: &dyn Fn() -> Result<()>, cancelled: &dyn Fn() -> bool, read: &dyn Fn(usize)) -> Result<Vec<Favourite>> {
+/// Oldest first.
+fn read_favourites(account: &Account, kind: &Kind, skip_made_by: &[&str], stop: &dyn Fn() -> Result<()>, cancelled: &dyn Fn() -> bool, read: &dyn Fn(usize)) -> Result<Vec<Favourite>> {
     let mut entries = Vec::new();
     loop {
         stop()?;
@@ -199,7 +208,7 @@ fn read_favourites(account: &Account, kind: &Kind, stop: &dyn Fn() -> Result<()>
     entries.sort_by(|a, b| a.created.cmp(&b.created));
     Ok(entries
         .into_iter()
-        .filter(|e| id_of(&e.item["creator"], "id").as_deref() != Some(account.user_id()))
+        .filter(|e| id_of(&e.item["creator"], "id").is_none_or(|creator| !skip_made_by.contains(&creator.as_str())))
         .filter_map(|e| Some(Favourite { id: id_of(&e.item, kind.id)?, label: (kind.label)(&e.item) }))
         .collect())
 }

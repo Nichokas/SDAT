@@ -12,8 +12,29 @@ use tonearm_core::library_transfer::{self, Direction, Progress, Report, Stage};
 
 use crate::api::{self, Account};
 use crate::i18n::{tr, trf, trn};
+use crate::router;
 use crate::ui::components::linking;
 use crate::ui::window::toast;
+
+thread_local! {
+    static RUNNING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Held from the choice of a direction to the end of its run: the menu stays reachable while
+/// the sign-in request is in flight, and two runs would plan, and create, the same playlists.
+struct Running;
+
+impl Running {
+    fn start() -> Option<Self> {
+        (!RUNNING.replace(true)).then_some(Self)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        RUNNING.set(false);
+    }
+}
 
 /// Asks which way to copy, then signs in to the other account.
 pub fn present(window: &adw::ApplicationWindow) {
@@ -32,12 +53,16 @@ pub fn present(window: &adw::ApplicationWindow) {
             "export" => Direction::Export,
             _ => return,
         };
+        let Some(running) = Running::start() else {
+            toast(&tr("A library transfer is already running"));
+            return;
+        };
         let w = w.clone();
         glib::spawn_future_local(async move {
             if let Some((other, email)) = sign_in_other(&w).await
                 && let Some(w) = w.upgrade()
             {
-                run(&w, other, &email, direction);
+                run(&w, other, &email, direction, running);
             }
         });
     });
@@ -81,7 +106,7 @@ async fn sign_in_other(window: &glib::WeakRef<adw::ApplicationWindow>) -> Option
     }
 }
 
-fn run(window: &adw::ApplicationWindow, other: Account, email: &str, direction: Direction) {
+fn run(window: &adw::ApplicationWindow, other: Account, email: &str, direction: Direction, running: Running) {
     let other_name = if email.is_empty() { tr("the other account") } else { email.to_string() };
     let (heading, mut body) = match direction {
         Direction::Import => (tr("Importing Library"), trf("Copying the library of %s into this account.", &[&other_name])),
@@ -129,9 +154,11 @@ fn run(window: &adw::ApplicationWindow, other: Account, email: &str, direction: 
         .await;
         ticker.remove();
         ad.force_close();
+        drop(running);
         if direction == Direction::Import {
-            // Even a stopped import may have created playlists.
+            // Even a stopped import may have written: the open page may list what changed.
             super::add_to_playlist::forget();
+            router::refresh();
         }
         let Some(window) = window.upgrade() else { return };
         match result {
