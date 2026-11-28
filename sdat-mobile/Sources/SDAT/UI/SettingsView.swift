@@ -8,6 +8,7 @@ struct SettingsView: View {
     @Environment(\.openURL) private var openURL
     @State private var confirmLogout = false
     @State private var showSpotifyImport = false
+    @State private var showTransfer = false
     @State private var lastFmUser = Keychain.get("lastfm.user")
     @State private var lastFmPending: LastFmAuth?
     @State private var safariURL: IdentURL?
@@ -71,6 +72,7 @@ struct SettingsView: View {
 
             Section("Library") {
                 Button("Import Spotify playlist") { showSpotifyImport = true }
+                Button("Transfer Library") { showTransfer = true }
             }
 
             Section {
@@ -107,6 +109,7 @@ struct SettingsView: View {
         .onAppear { cache.refresh() }
         .sheet(item: $safariURL, onDismiss: finishLastFm) { u in SafariView(url: u.url).ignoresSafeArea() }
         .sheet(isPresented: $showSpotifyImport) { SpotifyImportSheet() }
+        .sheet(isPresented: $showTransfer) { TransferLibrarySheet() }
         .confirmationDialog("Erase all app data?", isPresented: $confirmErase, titleVisibility: .visible) {
             Button("Erase everything", role: .destructive) { session.eraseAll() }
         } message: { Text("This cannot be undone.") }

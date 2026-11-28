@@ -92,6 +92,7 @@ fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashRe
     var confirmErase by remember { mutableStateOf(false) }
     var confirmClearCache by remember { mutableStateOf(false) }
     var showSpotifyImport by remember { mutableStateOf(false) }
+    var showTransfer by remember { mutableStateOf(false) }
     var lastFmUser by remember { mutableStateOf(secrets.get(Secrets.LASTFM_USER)) }
     var lastFmPending by rememberSaveable { mutableStateOf<String?>(null) }
     var lastFmError by remember { mutableStateOf<String?>(null) }
@@ -241,6 +242,7 @@ fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashRe
         item {
             Section("Library") {
                 ListRow("Import Spotify playlist", showTopSeparator = false, onClick = { showSpotifyImport = true })
+                ListRow("Transfer library", onClick = { showTransfer = true })
             }
         }
         item {
@@ -267,6 +269,7 @@ fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashRe
     }
 
     if (showSpotifyImport) SpotifyImportSheet(onDismiss = { showSpotifyImport = false })
+    if (showTransfer) TransferLibrarySheet(onDismiss = { showTransfer = false })
     if (confirmErase) {
         Confirm("Erase all app data?", "This cannot be undone.", "Erase everything", onDismiss = { confirmErase = false }) {
             eraseAll(context, session, prefs, secrets, crashReporting)

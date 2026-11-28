@@ -104,7 +104,7 @@ impl FavouriteCache {
         }
         let r = match self.kind {
             Kind::Mixes => api::favourite_mix_add(id),
-            _ => api::favourite_add(&uid, self.v1_kind(), id),
+            _ => api::account().and_then(|account| api::favourite_add(&account, self.v1_kind(), id)),
         };
         self.bust();
         r

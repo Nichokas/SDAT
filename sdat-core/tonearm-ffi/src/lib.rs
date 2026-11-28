@@ -19,6 +19,7 @@ mod library;
 mod live;
 mod playback;
 mod scrobbling;
+mod transfer;
 
 pub use audio_cache::*;
 pub use auth::*;
@@ -31,6 +32,7 @@ pub use library::*;
 pub use live::*;
 pub use playback::*;
 pub use scrobbling::*;
+pub use transfer::*;
 
 use tonearm_core::CoreError;
 

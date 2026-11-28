@@ -75,7 +75,7 @@ pub fn import_playlist(source: &SpotifyPlaylist, progress: &dyn Fn(Progress), ca
     isrcs.dedup();
     for chunk in isrcs.chunks(api::ISRCS_PER_REQUEST) {
         stop()?;
-        by_isrc.extend(best_by_isrc(&patiently(cancelled, || api::tracks_by_isrc(chunk))?));
+        by_isrc.extend(best_by_isrc(&api::patiently(cancelled, || api::tracks_by_isrc(chunk))?));
         matching(wanted.iter().filter(|isrc| by_isrc.contains_key(*isrc)).count());
     }
     let mut found: Vec<Option<String>> = wanted.iter().map(|isrc| by_isrc.get(isrc).cloned()).collect();
@@ -120,26 +120,6 @@ pub fn import_playlist(source: &SpotifyPlaylist, progress: &dyn Fn(Progress), ca
     Ok(Report { playlist_id, name: name.to_owned(), imported: matched.len(), missing, skipped: source.skipped })
 }
 
-/// Runs a TIDAL request again, after a pause, while TIDAL answers that there were too many.
-fn patiently<T>(cancelled: &dyn Fn() -> bool, request: impl Fn() -> Result<T>) -> Result<T> {
-    const PAUSES_SECS: [u32; 3] = [2, 5, 10];
-    const TICK: Duration = Duration::from_millis(250);
-    for secs in PAUSES_SECS {
-        match request() {
-            Err(CoreError::Http { status: 429, .. }) => {
-                for _ in 0..secs * 4 {
-                    if cancelled() {
-                        return Err(CoreError::Cancelled("Spotify import cancelled".into()));
-                    }
-                    std::thread::sleep(TICK);
-                }
-            }
-            other => return other,
-        }
-    }
-    request()
-}
-
 fn streamable(t: &openapi::TrackData) -> bool {
     t.attributes.availability.iter().any(|a| a == "STREAM")
 }
@@ -157,7 +137,7 @@ fn best_by_isrc(tracks: &[openapi::TrackData]) -> HashMap<String, String> {
 /// TIDAL's first search hit that is the same recording as `track`.
 fn search(track: &SpotifyTrack, cancelled: &dyn Fn() -> bool) -> Result<Option<String>> {
     let query = telling(&track.title).chain(track.artists.first().map(String::as_str)).collect::<Vec<_>>().join(" ");
-    let found = match patiently(cancelled, || api::search(query.trim(), &["tracks.artists"])) {
+    let found = match api::patiently(cancelled, || api::search(query.trim(), &["tracks.artists"])) {
         Ok(found) => found,
         // TIDAL rejects some queries; that track is simply not found.
         Err(CoreError::Http { status: 400 | 404, .. }) => return Ok(None),

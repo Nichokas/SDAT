@@ -319,10 +319,10 @@ extension View {
                 case .artist(let id): ArtistView(id: id)
                 case .settings: SettingsView()
                 case .diagnostics: DiagnosticsView()
-                case .collectionTracks: PagedTracks(title: "Tracks", makePager: { collectionTracks() }, favourites: true)
-                case .collectionAlbums: PagedAlbums(title: "Albums", makePager: { collectionAlbums() })
-                case .collectionArtists: PagedArtists(title: "Artists", makePager: { collectionArtists() })
-                case .collectionPlaylists: PagedPlaylists(title: "Playlists", makePager: { collectionPlaylists() })
+                case .collectionTracks: PagedTracks(title: "Tracks", makePager: { collectionTracks() }, favourites: true).id(Favs.shared.revision)
+                case .collectionAlbums: PagedAlbums(title: "Albums", makePager: { collectionAlbums() }).id(Favs.shared.revision)
+                case .collectionArtists: PagedArtists(title: "Artists", makePager: { collectionArtists() }).id(Favs.shared.revision)
+                case .collectionPlaylists: PagedPlaylists(title: "Playlists", makePager: { collectionPlaylists() }).id(Favs.shared.revision)
                 case .explore(let path, let title): ExploreView(path: path, title: title)
                 }
             }

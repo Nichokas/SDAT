@@ -1,6 +1,9 @@
 package com.nichokas.sdat.core
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.setValue
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.job
@@ -28,6 +31,10 @@ object Favs {
     // Bumped on sign-out so requests from the previous session never write into the cache.
     private var generation = 0
 
+    /** Bumped when the favourites changed outside the app, so the pages listing them load again. */
+    var revision by mutableIntStateOf(0)
+        private set
+
     fun known(fav: Fav): Boolean? = known[fav]
 
     fun known(trackId: String): Boolean? = known(Fav(FavouriteKind.TRACK, trackId))
@@ -49,6 +56,15 @@ object Favs {
         toggled.clear()
         writes.values.forEach { it.cancel() }
         writes.clear()
+    }
+
+    /** The favourites changed outside the app: ask the server again, but keep the writes still in flight. */
+    fun forget() {
+        val writing = writes.filterValues { it.isActive }.keys
+        known.keys.retainAll(writing)
+        confirmed.keys.retainAll(writing)
+        toggled.retainAll(writing)
+        revision++
     }
 
     suspend fun check(fav: Fav) {

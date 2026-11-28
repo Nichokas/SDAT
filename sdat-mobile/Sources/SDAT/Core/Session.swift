@@ -77,6 +77,7 @@ final class Session {
     private func beginSignOut() {
         cancelLogin()
         SpotifyImporter.shared.clear()
+        AccountTransfer.shared.clear()
         HandoffHub.shared.signOut()
         Live.shared.signOut()
         Player.shared.stopAndClear()

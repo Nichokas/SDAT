@@ -2163,6 +2163,152 @@ public func FfiConverterTypeImportListener_lower(_ value: ImportListener) -> UIn
 
 
 /**
+ * A transfer between the signed-in account and the one behind a refresh token.
+ */
+public protocol LibraryTransferProtocol: AnyObject, Sendable {
+    
+    func cancel() 
+    
+    /**
+     * Runs the transfer; `Cancelled` after [`Self::cancel`]. Running it again adds what is still missing.
+     */
+    func run(listener: TransferListener) async throws  -> TransferReport
+    
+}
+/**
+ * A transfer between the signed-in account and the one behind a refresh token.
+ */
+open class LibraryTransfer: LibraryTransferProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_tonearm_ffi_fn_clone_librarytransfer(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_tonearm_ffi_fn_free_librarytransfer(handle, $0) }
+    }
+
+    
+
+    
+open func cancel()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_method_librarytransfer_cancel(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Runs the transfer; `Cancelled` after [`Self::cancel`]. Running it again adds what is still missing.
+     */
+open func run(listener: TransferListener)async throws  -> TransferReport  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_method_librarytransfer_run(
+                        self.uniffiCloneHandle(),FfiConverterTypeTransferListener_lower(listener)
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeTransferReport_lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLibraryTransfer: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = LibraryTransfer
+
+    public static func lift(_ handle: UInt64) throws -> LibraryTransfer {
+        return LibraryTransfer(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: LibraryTransfer) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LibraryTransfer {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: LibraryTransfer, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLibraryTransfer_lift(_ handle: UInt64) throws -> LibraryTransfer {
+    return try FfiConverterTypeLibraryTransfer.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLibraryTransfer_lower(_ value: LibraryTransfer) -> UInt64 {
+    return FfiConverterTypeLibraryTransfer.lower(value)
+}
+
+
+
+
+
+
+/**
  * Guest playback control, kept apart from [`LiveObserver`] so adding it
  * does not change [`LiveUpdate`]. Implemented in Swift; called from a
  * background thread. Install it with `set_control_observer`.
@@ -4483,6 +4629,210 @@ public func FfiConverterTypeTrackPager_lift(_ handle: UInt64) throws -> TrackPag
 #endif
 public func FfiConverterTypeTrackPager_lower(_ value: TrackPager) -> UInt64 {
     return FfiConverterTypeTrackPager.lower(value)
+}
+
+
+
+
+
+
+/**
+ * Called on a worker thread.
+ */
+public protocol TransferListener: AnyObject, Sendable {
+    
+    func onProgress(progress: TransferProgress) 
+    
+}
+/**
+ * Called on a worker thread.
+ */
+open class TransferListenerImpl: TransferListener, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_tonearm_ffi_fn_clone_transferlistener(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_tonearm_ffi_fn_free_transferlistener(handle, $0) }
+    }
+
+    
+
+    
+open func onProgress(progress: TransferProgress)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_method_transferlistener_on_progress(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeTransferProgress_lower(progress),uniffiCallStatus
+    )
+}
+}
+    
+
+    
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceTransferListener {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceTransferListener = UniffiVTableCallbackInterfaceTransferListener(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterTypeTransferListener.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface TransferListener: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterTypeTransferListener.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface TransferListener: handle missing in uniffiClone")
+            }
+        },
+        onProgress: { (
+            uniffiHandle: UInt64,
+            progress: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeTransferListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.onProgress(
+                     progress: try FfiConverterTypeTransferProgress_lift(progress)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceTransferListener> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceTransferListener>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitTransferListener() {
+    uniffi_tonearm_ffi_fn_init_callback_vtable_transferlistener(UniffiCallbackInterfaceTransferListener.vtablePtr)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTransferListener: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<TransferListener>()
+
+    typealias FfiType = UInt64
+    typealias SwiftType = TransferListener
+
+    public static func lift(_ handle: UInt64) throws -> TransferListener {
+        if ((handle & 1) == 0) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return TransferListenerImpl(unsafeFromHandle: handle)
+        } else {
+            // Swift-generated handle, get the object from the handle map
+            return try handleMap.remove(handle: handle)
+        }
+    }
+
+    public static func lower(_ value: TransferListener) -> UInt64 {
+         if let rustImpl = value as? TransferListenerImpl {
+             // Rust-implemented object.  Clone the handle and return it
+            return rustImpl.uniffiCloneHandle()
+         } else {
+            // Swift object, generate a new vtable handle and return that.
+            return handleMap.insert(obj: value)
+         }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TransferListener {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: TransferListener, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTransferListener_lift(_ handle: UInt64) throws -> TransferListener {
+    return try FfiConverterTypeTransferListener.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTransferListener_lower(_ value: TransferListener) -> UInt64 {
+    return FfiConverterTypeTransferListener.lower(value)
 }
 
 
@@ -7088,6 +7438,168 @@ public func FfiConverterTypeTrack_lower(_ value: Track) -> RustBuffer {
 }
 
 
+/**
+ * While reading, `done` counts the items read and `total` is 0.
+ */
+public struct TransferProgress: Equatable, Hashable {
+    public var stage: TransferStage
+    public var done: UInt32
+    public var total: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(stage: TransferStage, done: UInt32, total: UInt32) {
+        self.stage = stage
+        self.done = done
+        self.total = total
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TransferProgress: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTransferProgress: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TransferProgress {
+        return
+            try TransferProgress(
+                stage: FfiConverterTypeTransferStage.read(from: &buf), 
+                done: FfiConverterUInt32.read(from: &buf), 
+                total: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TransferProgress, into buf: inout [UInt8]) {
+        FfiConverterTypeTransferStage.write(value.stage, into: &buf)
+        FfiConverterUInt32.write(value.done, into: &buf)
+        FfiConverterUInt32.write(value.total, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTransferProgress_lift(_ buf: RustBuffer) throws -> TransferProgress {
+    return try FfiConverterTypeTransferProgress.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTransferProgress_lower(_ value: TransferProgress) -> RustBuffer {
+    return FfiConverterTypeTransferProgress.lower(value)
+}
+
+
+/**
+ * What a run added to the destination.
+ */
+public struct TransferReport: Equatable, Hashable {
+    public var tracks: UInt32
+    public var albums: UInt32
+    public var artists: UInt32
+    /**
+     * Favourite playlists, and playlists of the account's own that were created.
+     */
+    public var playlists: UInt32
+    /**
+     * Tracks appended to playlists.
+     */
+    public var playlistTracks: UInt32
+    /**
+     * Favourites and playlist tracks skipped because the destination has them.
+     */
+    public var already: UInt32
+    /**
+     * Each item TIDAL refused, such as one not available in the destination's country.
+     */
+    public var failed: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(tracks: UInt32, albums: UInt32, artists: UInt32, 
+        /**
+         * Favourite playlists, and playlists of the account's own that were created.
+         */playlists: UInt32, 
+        /**
+         * Tracks appended to playlists.
+         */playlistTracks: UInt32, 
+        /**
+         * Favourites and playlist tracks skipped because the destination has them.
+         */already: UInt32, 
+        /**
+         * Each item TIDAL refused, such as one not available in the destination's country.
+         */failed: [String]) {
+        self.tracks = tracks
+        self.albums = albums
+        self.artists = artists
+        self.playlists = playlists
+        self.playlistTracks = playlistTracks
+        self.already = already
+        self.failed = failed
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TransferReport: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTransferReport: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TransferReport {
+        return
+            try TransferReport(
+                tracks: FfiConverterUInt32.read(from: &buf), 
+                albums: FfiConverterUInt32.read(from: &buf), 
+                artists: FfiConverterUInt32.read(from: &buf), 
+                playlists: FfiConverterUInt32.read(from: &buf), 
+                playlistTracks: FfiConverterUInt32.read(from: &buf), 
+                already: FfiConverterUInt32.read(from: &buf), 
+                failed: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TransferReport, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.tracks, into: &buf)
+        FfiConverterUInt32.write(value.albums, into: &buf)
+        FfiConverterUInt32.write(value.artists, into: &buf)
+        FfiConverterUInt32.write(value.playlists, into: &buf)
+        FfiConverterUInt32.write(value.playlistTracks, into: &buf)
+        FfiConverterUInt32.write(value.already, into: &buf)
+        FfiConverterSequenceString.write(value.failed, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTransferReport_lift(_ buf: RustBuffer) throws -> TransferReport {
+    return try FfiConverterTypeTransferReport.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTransferReport_lower(_ value: TransferReport) -> RustBuffer {
+    return FfiConverterTypeTransferReport.lower(value)
+}
+
+
 
 public enum DiagLevel: Equatable, Hashable {
     
@@ -8396,6 +8908,150 @@ public func FfiConverterTypeRecentKind_lift(_ buf: RustBuffer) throws -> RecentK
 #endif
 public func FfiConverterTypeRecentKind_lower(_ value: RecentKind) -> RustBuffer {
     return FfiConverterTypeRecentKind.lower(value)
+}
+
+
+
+
+public enum TransferDirection: Equatable, Hashable {
+    
+    /**
+     * From the other account into the signed-in one.
+     */
+    case `import`
+    /**
+     * From the signed-in account into the other one.
+     */
+    case export
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension TransferDirection: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTransferDirection: FfiConverterRustBuffer {
+    typealias SwiftType = TransferDirection
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TransferDirection {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .`import`
+        
+        case 2: return .export
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: TransferDirection, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .`import`:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .export:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTransferDirection_lift(_ buf: RustBuffer) throws -> TransferDirection {
+    return try FfiConverterTypeTransferDirection.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTransferDirection_lower(_ value: TransferDirection) -> RustBuffer {
+    return FfiConverterTypeTransferDirection.lower(value)
+}
+
+
+
+
+public enum TransferStage: Equatable, Hashable {
+    
+    /**
+     * Reading both libraries.
+     */
+    case reading
+    /**
+     * Writing into the destination.
+     */
+    case saving
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension TransferStage: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTransferStage: FfiConverterRustBuffer {
+    typealias SwiftType = TransferStage
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TransferStage {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .reading
+        
+        case 2: return .saving
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: TransferStage, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .reading:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .saving:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTransferStage_lift(_ buf: RustBuffer) throws -> TransferStage {
+    return try FfiConverterTypeTransferStage.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTransferStage_lower(_ value: TransferStage) -> RustBuffer {
+    return FfiConverterTypeTransferStage.lower(value)
 }
 
 
@@ -10231,6 +10887,19 @@ public func shouldScrobble(listenedSecs: UInt64, durationSecs: UInt32) -> Bool  
     )
 })
 }
+/**
+ * `other_refresh_token` comes from a [`crate::start_device_login`] for the other account; it
+ * is used for this transfer only, so the app must not store it.
+ */
+public func libraryTransfer(otherRefreshToken: String, direction: TransferDirection) -> LibraryTransfer  {
+    return try!  FfiConverterTypeLibraryTransfer_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_func_library_transfer(
+        FfiConverterString.lower(otherRefreshToken),
+        FfiConverterTypeTransferDirection_lower(direction),uniffiCallStatus
+    )
+})
+}
 
 private enum InitializationResult {
     case ok
@@ -10454,6 +11123,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_func_should_scrobble() != 16157) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_tonearm_ffi_checksum_func_library_transfer() != 58548) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_tonearm_ffi_checksum_method_appconfig_streaming_quality() != 38136) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -10619,6 +11291,15 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_method_shuffle_next_batch() != 12881) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_tonearm_ffi_checksum_method_librarytransfer_cancel() != 64229) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_method_librarytransfer_run() != 46004) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_method_transferlistener_on_progress() != 2786) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_tonearm_ffi_checksum_constructor_handoff_start() != 12347) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -10640,6 +11321,7 @@ private let initializationResult: InitializationResult = {
     uniffiCallbackInitLiveObserver()
     uniffiCallbackInitLivePlayNextObserver()
     uniffiCallbackInitTokenStore()
+    uniffiCallbackInitTransferListener()
     return InitializationResult.ok
 }()
 

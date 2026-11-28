@@ -33,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -85,35 +86,7 @@ fun LoginView(session: Session) {
                         letterSpacing = 4.sp,
                     )
                 }
-                if (pending != null) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            "Enter this code on TIDAL",
-                            style = SdatType.subheadline,
-                            color = colors.secondaryContent,
-                            textAlign = TextAlign.Center,
-                        )
-                        SelectionContainer {
-                            Text(
-                                pending.userCode(),
-                                style = SdatType.largeTitle,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            CircularProgressIndicator(Modifier.size(16.dp), color = colors.secondaryContent, strokeWidth = 2.dp)
-                            Text("Waiting for approval…", style = SdatType.footnote, color = colors.secondaryContent)
-                        }
-                    }
-                }
+                if (pending != null) DeviceCode("Enter this code on TIDAL", pending.userCode())
                 error?.let { Text(it, style = SdatType.footnote, color = colors.destructive, textAlign = TextAlign.Center) }
             }
         }
@@ -162,23 +135,9 @@ fun LoginView(session: Session) {
                 Text("Sign in with TIDAL")
             }
         } else {
-            Button(
-                modifier = Modifier.fillMaxWidth().height(56.dp),
-                emphasis = Emphasis.Prominent,
-                onClick = {
-                    if (login !== pending) return@Button
-                    error = try {
-                        uri.openUri(pending.verificationUrl())
-                        null
-                    } catch (_: IllegalArgumentException) {
-                        "Could not open TIDAL. Enter this code at link.tidal.com."
-                    }
-                },
-            ) {
-                Text("Open TIDAL")
-                Spacer(Modifier.width(8.dp))
-                SdatIcon("arrow.up.right", null, size = 18.dp)
-            }
+            OpenTidalButton(onClick = {
+                if (login === pending) error = uri.openDeviceLogin(pending.verificationUrl())
+            })
             TextButton(onClick = {
                 if (login !== pending) return@TextButton
                 error = null
@@ -189,4 +148,49 @@ fun LoginView(session: Session) {
             }
         }
     }
+}
+
+/** The device code to enter on TIDAL, while the core waits for its approval. */
+@Composable
+internal fun DeviceCode(prompt: String, code: String) {
+    val colors = SdatTheme.colors
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(prompt, style = SdatType.subheadline, color = colors.secondaryContent, textAlign = TextAlign.Center)
+        SelectionContainer {
+            Text(
+                code,
+                style = SdatType.largeTitle,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+            )
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CircularProgressIndicator(Modifier.size(16.dp), color = colors.secondaryContent, strokeWidth = 2.dp)
+            Text("Waiting for approval…", style = SdatType.footnote, color = colors.secondaryContent)
+        }
+    }
+}
+
+@Composable
+internal fun OpenTidalButton(onClick: () -> Unit) {
+    Button(modifier = Modifier.fillMaxWidth().height(56.dp), emphasis = Emphasis.Prominent, onClick = onClick) {
+        Text("Open TIDAL")
+        Spacer(Modifier.width(8.dp))
+        SdatIcon("arrow.up.right", null, size = 18.dp)
+    }
+}
+
+/** Opens TIDAL's device login page; returns the message to show when nothing can open it. */
+internal fun UriHandler.openDeviceLogin(url: String): String? = try {
+    openUri(url)
+    null
+} catch (_: IllegalArgumentException) {
+    "Could not open TIDAL. Enter this code at link.tidal.com."
 }

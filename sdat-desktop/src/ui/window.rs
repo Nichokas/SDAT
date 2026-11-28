@@ -321,6 +321,7 @@ fn build_sidebar_header(app: &adw::Application, window: &adw::ApplicationWindow)
     menu.append(Some(&tr("Sign In…")), Some("win.sign-in"));
     menu.append(Some(&tr("Set as Default Page")), Some("win.set-as-default"));
     menu.append(Some(&tr("Import Spotify Playlist…")), Some("win.import-spotify"));
+    menu.append(Some(&tr("Transfer Library…")), Some("win.transfer-library"));
     menu.append(Some(&tr("Keyboard Shortcuts")), Some("app.shortcuts"));
     menu.append(Some(&tr("Preferences")), Some("app.preferences"));
     menu.append(Some(&tr("About SDAT")), Some("app.about"));
@@ -572,6 +573,14 @@ fn install_actions(app: &adw::Application, window: &adw::ApplicationWindow) {
             crate::ui::components::spotify_import::present(&w);
         }
     }));
+    let ww = wa.clone();
+    let transfer = simple("transfer-library", move || {
+        if let Some(w) = ww() {
+            crate::ui::components::library_transfer::present(&w);
+        }
+    });
+    on_state(state::signed_in_changed(), &transfer, |a, signed_in| a.set_enabled(*signed_in));
+    window.add_action(&transfer);
     window.add_action(&simple("navigate-back", router::back));
     accel(app, "win.navigate-back", &["<Alt>Left".into()]);
     window.add_action(&simple("search", || router::navigate("search")));
