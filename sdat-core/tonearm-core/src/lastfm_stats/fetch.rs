@@ -100,8 +100,6 @@ pub struct RecentPage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtistInfo {
     pub listeners: u64,
-    /// The user's plays across their whole history.
-    pub user_plays: u32,
     pub image: Option<String>,
 }
 
@@ -187,9 +185,10 @@ pub fn parse_recent(v: &Value) -> RecentPage {
     RecentPage { total: count(&r["@attr"]["total"]), total_pages: count(&r["@attr"]["totalPages"]), scrobbles }
 }
 
-fn parse_artist(v: &Value) -> ArtistInfo {
+/// The artist and, when asked with `username`, the user's plays of it across their whole history.
+fn parse_artist(v: &Value) -> (ArtistInfo, u32) {
     let a = &v["artist"];
-    ArtistInfo { listeners: num(&a["stats"]["listeners"]), user_plays: count(&a["stats"]["userplaycount"]), image: image_url(&a["image"]) }
+    (ArtistInfo { listeners: num(&a["stats"]["listeners"]), image: image_url(&a["image"]) }, count(&a["stats"]["userplaycount"]))
 }
 
 fn parse_track(v: &Value) -> TrackInfo {
@@ -288,7 +287,7 @@ impl<K: Ord, V: Clone> Memo<K, V> {
 type User = String;
 static TOTALS: Memo<(User, Range), u32> = Memo::new();
 static CHARTS: Memo<(User, ChartKind, Range), Arc<Chart>> = Memo::new();
-static ARTISTS: Memo<(User, String), Option<ArtistInfo>> = Memo::new();
+static ARTISTS: Memo<String, Option<ArtistInfo>> = Memo::new();
 static ARTIST_TAGS: Memo<String, Vec<String>> = Memo::new();
 static TRACKS: Memo<Key, Option<TrackInfo>> = Memo::new();
 static ALBUMS: Memo<Key, Option<AlbumInfo>> = Memo::new();
@@ -352,10 +351,18 @@ pub fn profile(user: &str) -> Result<Profile> {
 }
 
 /// `None` when Last.fm does not know the artist.
-pub fn artist(user: &str, name: &str) -> Result<Option<ArtistInfo>> {
-    ARTISTS.get_or_try((user.to_lowercase(), name.to_lowercase()), || {
-        found(get("artist.getInfo", &[("artist", name.to_string()), ("username", user.to_string())]).map(|v| parse_artist(&v)))
-    })
+pub fn artist(name: &str) -> Result<Option<ArtistInfo>> {
+    ARTISTS.get_or_try(name.to_lowercase(), || Ok(found(get("artist.getInfo", &[("artist", name.to_string())]))?.map(|v| parse_artist(&v).0)))
+}
+
+/// The artist and the user's plays of it across their whole history. The count grows with every scrobble, so only
+/// the artist is cached.
+pub fn artist_plays(user: &str, name: &str) -> Result<Option<(ArtistInfo, u32)>> {
+    let r = found(get("artist.getInfo", &[("artist", name.to_string()), ("username", user.to_string())]))?.map(|v| parse_artist(&v));
+    if let Some((info, _)) = &r {
+        ARTISTS.insert(name.to_lowercase(), Some(info.clone()));
+    }
+    Ok(r)
 }
 
 /// Most used first; empty when Last.fm does not know the artist.

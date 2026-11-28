@@ -275,13 +275,13 @@ pub fn overview(user: &str, period: Period) -> Result<Overview> {
         let (top_artists, top_albums, top_tracks) = thread::scope(|s| {
             let top_artists = s.spawn(|| {
                 let entries = top(&artists, TOP_ITEMS);
-                let infos = par_map(&entries[..entries.len().min(ALL_TIME_ARTISTS)], |e| fetch::artist(user, &e.name));
+                let infos = par_map(&entries[..entries.len().min(ALL_TIME_ARTISTS)], |e| fetch::artist_plays(user, &e.name));
                 let mut infos = infos.into_iter();
                 entries
                     .iter()
                     .map(|e| {
                         let info = infos.next().transpose()?.flatten();
-                        Ok(item(e, info.as_ref().and_then(|i| i.image.clone()), info.map(|i| i.user_plays)))
+                        Ok(item(e, info.as_ref().and_then(|(i, _)| i.image.clone()), info.map(|(_, plays)| plays)))
                     })
                     .collect::<Result<Vec<_>>>()
             });
@@ -324,7 +324,7 @@ fn new_artists<'a>(user: &str, candidates: &'a [ChartEntry], from: i64, now: i64
     }
     let since = fetch::chart(user, ChartKind::Artist, Range { from, to: now })?;
     let absent = compute::new_entries(candidates, &history, Some(CappedCheck { all_time: &BTreeMap::new(), since: &since }));
-    let all_time = par_map(&absent, |a| Ok(fetch::artist(user, &a.name)?.map(|i| (a.key(), i.user_plays))))
+    let all_time = par_map(&absent, |a| Ok(fetch::artist_plays(user, &a.name)?.map(|(_, plays)| (a.key(), plays))))
         .into_iter()
         .filter_map(Result::transpose)
         .collect::<Result<BTreeMap<_, _>>>()?;
@@ -340,7 +340,7 @@ fn discoveries(user: &str, range: Range, now: i64, charts: [&Chart; 3]) -> Resul
     });
     let new = new?;
     let top_new_artist = match new.first() {
-        Some(a) => Some(item(a, fetch::artist(user, &a.name)?.and_then(|i| i.image), None)),
+        Some(a) => Some(item(a, fetch::artist(&a.name)?.and_then(|i| i.image), None)),
         None => None,
     };
     let d = Discoveries {
@@ -378,9 +378,9 @@ fn decades(albums: &Chart, this_year: i32) -> Result<Vec<Decade>> {
 }
 
 /// The score and, for this period, the artist with the fewest listeners.
-fn mainstream_of(user: &str, artists: &Chart) -> Result<(Option<f32>, Option<String>)> {
+fn mainstream_of(artists: &Chart) -> Result<(Option<f32>, Option<String>)> {
     let artists = top(artists, MAINSTREAM_ARTISTS);
-    let infos = par_map(artists, |a| fetch::artist(user, &a.name)).into_iter().collect::<Result<Vec<_>>>()?;
+    let infos = par_map(artists, |a| fetch::artist(&a.name)).into_iter().collect::<Result<Vec<_>>>()?;
     let known: Vec<(&ChartEntry, u64)> = artists.iter().zip(infos).filter_map(|(a, i)| Some((a, i?.listeners))).collect();
     let score = compute::mainstream_score(&known.iter().map(|&(a, l)| (a.plays, l)).collect::<Vec<_>>());
     Ok((score, known.iter().min_by_key(|(_, l)| *l).map(|(a, _)| a.name.clone())))
@@ -423,8 +423,8 @@ pub fn details(user: &str, period: Period) -> Result<Details> {
             let discoveries = s.spawn(|| discoveries(user, range, now, [&artists, &albums, &tracks]));
             let previous_new = s.spawn(|| previous_new_artist_plays(user, previous_range, &previous_artists, now));
             let decades = s.spawn(|| decades(&albums, this_year));
-            let mainstream = s.spawn(|| mainstream_of(user, &artists));
-            let previous_mainstream = s.spawn(|| mainstream_of(user, &previous_artists));
+            let mainstream = s.spawn(|| mainstream_of(&artists));
+            let previous_mainstream = s.spawn(|| mainstream_of(&previous_artists));
             let duration = mean_duration(&tracks);
             (join(genres), join(discoveries), join(previous_new), join(decades), join(mainstream), join(previous_mainstream), duration)
         });
@@ -503,7 +503,7 @@ fn matches(user: &str, you: &FriendStats, entries: &[FriendStats], range: Range)
     if let Some(artist) = &you.top_artist {
         let fans: Vec<_> = friends.iter().filter(|f| f.top_artist.as_deref().is_some_and(|a| same(a, artist))).collect();
         if !fans.is_empty() {
-            let image_url = fetch::artist(user, artist)?.and_then(|i| i.image);
+            let image_url = fetch::artist(artist)?.and_then(|i| i.image);
             out.extend(fans.iter().map(|f| MusicalMatch { friend: f.name.clone(), kind: MatchKind::TopArtist, name: artist.clone(), artist: String::new(), image_url: image_url.clone() }));
         }
     }
