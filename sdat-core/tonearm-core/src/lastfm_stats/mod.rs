@@ -462,7 +462,11 @@ struct Person {
     is_you: bool,
 }
 
-/// A friend's period, `None` when Last.fm refuses it (a private or deleted profile).
+/// Last.fm's answers for a deleted user (6) and a private profile (17).
+const ERR_INVALID_PARAMETERS: i64 = 6;
+const ERR_LOGIN_REQUIRED: i64 = 17;
+
+/// A friend's period, `None` when Last.fm refuses it (a private or deleted profile); other errors fail the board.
 fn person_stats(p: &Person, range: Range, previous: Range) -> Result<Option<(FriendStats, u32)>> {
     let stats = || -> Result<(FriendStats, u32)> {
         let artists = fetch::chart(&p.name, ChartKind::Artist, range)?;
@@ -480,7 +484,7 @@ fn person_stats(p: &Person, range: Range, previous: Range) -> Result<Option<(Fri
         Ok((stats, fetch::total(&p.name, previous)?))
     };
     match stats() {
-        Err(CoreError::LastFm { code, message }) if !p.is_you => {
+        Err(CoreError::LastFm { code: code @ (ERR_INVALID_PARAMETERS | ERR_LOGIN_REQUIRED), message }) if !p.is_you => {
             log::info!("skipping a Last.fm friend: error {code}: {message}");
             Ok(None)
         }
