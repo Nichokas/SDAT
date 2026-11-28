@@ -1,0 +1,23 @@
+sdat-android/app/src/main/kotlin/com/nichokas/sdat/core/Scrobbling.kt
+  s_627f605f113e66::t_68fdabcc207855 73,78
+  s_627f605f113e66::t_5a5fe658fdcddd 66-72,74-77
+  s_627f605f113e66::t_8ba6c37ec63bc5 79
+sdat-mobile/Sources/SDAT/Playback/Player.swift
+  s_627f605f113e66::t_68fdabcc207855 1417
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5fff1d023a4f100a72713332f1ad32ba264d8916",
+  "prompts": {},
+  "sessions": {
+    "s_627f605f113e66": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f551615a-0a52-4e57-b9db-6719b5189941",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Nicolas Rodriguez-Alvarez <me@nichokas.eu>"
+    }
+  }
+}
