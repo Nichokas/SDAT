@@ -376,9 +376,20 @@ fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-/// Who sent playback here, while it waits to be read.
 #[derive(Clone)]
-enum Arrival {
+struct Arrival {
+    source: ArrivalSource,
+    seen_at: Instant,
+}
+
+impl Arrival {
+    fn new(source: ArrivalSource) -> Self {
+        Self { source, seen_at: Instant::now() }
+    }
+}
+
+#[derive(Clone)]
+enum ArrivalSource {
     Push(Option<Device>),
     RecoverPull(String),
 }
@@ -767,15 +778,16 @@ impl Worker {
                 h.updated_by.as_deref().is_some_and(|u| u != me) && h.position_at_ms.is_some_and(|at| (0..FRESH_PUSH_MS).contains(&(now_ms() - at)))
             });
         if fresh_push {
-            self.arrival.get_or_insert_with(|| Arrival::Push(by.clone()));
+            self.arrival.get_or_insert_with(|| Arrival::new(ArrivalSource::Push(by.clone())));
         }
         let read = (state.clone(), head.clone());
         for o in self.mirror.fetched(state, head, by.clone()) {
             match o {
                 Out::Event(ev) => self.emit(*ev),
                 Out::Arrive => {
-                    if !matches!(&self.arrival, Some(Arrival::RecoverPull(queue)) if read.0.queue_id.as_ref() == Some(queue)) {
-                        self.arrival = Some(Arrival::Push(by.clone()));
+                    let arrival = self.arrival.get_or_insert_with(|| Arrival::new(ArrivalSource::Push(None)));
+                    if !matches!(&arrival.source, ArrivalSource::RecoverPull(queue) if read.0.queue_id.as_ref() == Some(queue)) {
+                        arrival.source = ArrivalSource::Push(by.clone());
                     }
                 }
             }
@@ -788,9 +800,9 @@ impl Worker {
 
     fn receive_arrival(&mut self, (state, head): (wire::State, Option<wire::Head>), deadline: Option<Instant>) -> Result<Option<Resume>> {
         let Some(arrival) = self.arrival.clone() else { return Ok(None) };
-        let (mode, from) = match arrival {
-            Arrival::Push(from) => (ResumeMode::Push(deadline), from),
-            Arrival::RecoverPull(queue) => (ResumeMode::RecoverPull { deadline, queue }, None),
+        let (mode, from) = match arrival.source {
+            ArrivalSource::Push(from) => (ResumeMode::Push(deadline), from),
+            ArrivalSource::RecoverPull(queue) => (ResumeMode::RecoverPull { deadline, queue }, None),
         };
         // The queue read may span another claim: only a device still active plays.
         let result = wire::state().and_then(|now| {
@@ -807,10 +819,16 @@ impl Worker {
             // A missing current track is terminal, so a local report can write again.
             self.arrival = None;
             if matches!(&result, Ok(None)) {
-                self.last_local = None;
-                self.pending = None;
+                let newer = self.last_local.take().map(|local| (local, self.last_local_at))
+                    .into_iter().chain(self.held.take())
+                    .filter(|(_, at)| *at > arrival.seen_at)
+                    .max_by_key(|(_, at)| *at);
+                self.pending = newer.as_ref().map(|_| Instant::now());
+                if let Some((local, at)) = newer {
+                    self.last_local = Some(local);
+                    self.last_local_at = at;
+                }
                 self.awaiting = None;
-                self.held = None;
                 self.before_takeover = None;
                 self.future_due = None;
             }
@@ -998,7 +1016,8 @@ impl Worker {
                             && head.updated_by.as_deref() == Some(&rollback.to)
                     });
                     self.arrival.get_or_insert_with(|| {
-                        if recovering_pull { Arrival::RecoverPull(queue.clone()) } else { Arrival::Push(None) }
+                        let source = if recovering_pull { ArrivalSource::RecoverPull(queue.clone()) } else { ArrivalSource::Push(None) };
+                        Arrival::new(source)
                     });
                 }
                 return Ok(false);
@@ -1018,14 +1037,14 @@ impl Worker {
                             return Ok(false);
                         }
                         if wire::head(selected)?.current.is_some() || !wire::future_entries(selected, 1)?.is_empty() {
-                            self.arrival.get_or_insert(Arrival::Push(None));
+                            self.arrival.get_or_insert_with(|| Arrival::new(ArrivalSource::Push(None)));
                             return Ok(false);
                         }
                         let current = wire::state()?;
                         if state.active != current.active || state.queue_id != current.queue_id {
                             *state = current;
                             if state.active.as_deref() == Some(self.mirror.me()) {
-                                self.arrival.get_or_insert(Arrival::Push(None));
+                                self.arrival.get_or_insert_with(|| Arrival::new(ArrivalSource::Push(None)));
                             }
                             return Ok(false);
                         }

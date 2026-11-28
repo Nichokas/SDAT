@@ -55,6 +55,7 @@ struct Account {
     fail_after_claim: bool,
     reclaim_after_failed_claim: bool,
     fail_rollback_state: bool,
+    fail_arrival_state: bool,
     seek_before_claim: bool,
     fail_queue_creation_with_selection: Option<&'static str>,
     fail_send_with_queue: Option<&'static str>,
@@ -82,6 +83,7 @@ impl Account {
             fail_after_claim: false,
             reclaim_after_failed_claim: false,
             fail_rollback_state: false,
+            fail_arrival_state: false,
             seek_before_claim: false,
             fail_queue_creation_with_selection: None,
             fail_send_with_queue: None,
@@ -159,7 +161,13 @@ impl Account {
                 "data":{"id":"newer-queue","type":"playQueues","attributes":{"revision":"newer"},
                 "relationships":{"current":{"data":entry("2", "new-item")}}}
             })),
-            ("GET", "/v2/tracks/1") => (MISSING, json!({})),
+            ("GET", "/v2/tracks/1") => {
+                if self.fail_arrival_state {
+                    self.fail_arrival_state = false;
+                    self.fail_rollback_state = true;
+                }
+                (MISSING, json!({}))
+            }
             ("POST", "/v2/playQueues") => {
                 if let Some(selected) = self.fail_queue_creation_with_selection.take() {
                     self.queue_id = selected.into();
@@ -352,6 +360,7 @@ fn handoff_against_mock_service() {
         return;
     }
     missing_pushed_track_releases_local_writes();
+    missing_arrival_retry_keeps_new_local_playback();
     pulling_from_a_paused_device_cannot_restore_a_previous_sends_playing_status();
     failed_send_restores_only_its_own_replacement_queue();
     failed_send_restores_the_queue_after_a_lost_selection_response();
@@ -401,6 +410,27 @@ fn missing_pushed_track_releases_local_writes() {
     }
     worker.send_to("source", deadline()).expect("send after replacing the missing track");
     assert_eq!(account.lock().expect("account").active, Some("source"));
+}
+
+fn missing_arrival_retry_keeps_new_local_playback() {
+    let (account, mut worker, events) = setup();
+    worker.refresh().expect("initial state");
+    {
+        let mut account = account.lock().expect("account");
+        account.missing = true;
+        account.fail_arrival_state = true;
+        account.push();
+    }
+    assert!(worker.refresh().is_err());
+    worker.reported(
+        LocalPlayback { current: Some("2".into()), playing: true, ..LocalPlayback::default() },
+        Instant::now(),
+    );
+    assert!(!worker.write_local(false), "the arrival should still be pending");
+    worker.refresh().expect("retry the missing arrival");
+    assert!(!events.try_iter().any(|event| matches!(event, HandoffEvent::Arrived(_))));
+    assert!(worker.write_local(false));
+    assert_eq!(account.lock().expect("account").current, "2");
 }
 
 fn pulling_from_a_paused_device_cannot_restore_a_previous_sends_playing_status() {
