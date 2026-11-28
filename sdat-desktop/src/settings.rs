@@ -277,11 +277,19 @@ pub fn lastfm_token() -> String {
 pub fn set_lastfm_token(t: &str) {
     warn_on_err("lastfm-token", scrobbling().set_string("lastfm-token", t));
 }
+const LASTFM_USER: &str = "lastfm-user";
+
+fn has_lastfm_user() -> bool {
+    scrobbling().settings_schema().is_some_and(|s| s.has_key(LASTFM_USER))
+}
+/// Empty when unknown or when an older installed schema has no such key.
 pub fn lastfm_user() -> String {
-    scrobbling().string("lastfm-user").into()
+    if has_lastfm_user() { scrobbling().string(LASTFM_USER).into() } else { String::new() }
 }
 pub fn set_lastfm_user(u: &str) {
-    warn_on_err("lastfm-user", scrobbling().set_string("lastfm-user", u));
+    if has_lastfm_user() {
+        warn_on_err(LASTFM_USER, scrobbling().set_string(LASTFM_USER, u));
+    }
 }
 
 /// Calls `cb` immediately and again every time `key` changes (main thread only).
