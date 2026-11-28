@@ -1,0 +1,32 @@
+sdat-desktop/src/ui/window.rs
+  s_627f605f113e66::t_570ae5a85e3580 1073-1078,1084,1089,1185-1189
+sdat-desktop/internal/settings/com.nichokas.SDAT.Desktop.gschema.xml
+  s_627f605f113e66::t_570ae5a85e3580 149-152
+  s_627f605f113e66::t_07dd2068e5c3b2 148
+sdat-core/tonearm-core/src/scrobbling.rs
+  s_627f605f113e66::t_570ae5a85e3580 247-260,262,269-270,294-299
+  s_627f605f113e66::t_ce210067340309 300
+sdat-desktop/src/scrobbling.rs
+  s_627f605f113e66::t_570ae5a85e3580 20,30,51,65
+  s_627f605f113e66::t_f9614ec1e84c81 35,40-41
+sdat-core/tonearm-ffi/src/scrobbling.rs
+  s_627f605f113e66::t_570ae5a85e3580 49
+sdat-desktop/src/settings.rs
+  s_627f605f113e66::t_570ae5a85e3580 280-285
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "51543f89b686188649abe143355f0a6d7d7671a9",
+  "prompts": {},
+  "sessions": {
+    "s_627f605f113e66": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f551615a-0a52-4e57-b9db-6719b5189941",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Nicolas Rodriguez-Alvarez <me@nichokas.eu>"
+    }
+  }
+}
