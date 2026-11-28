@@ -181,14 +181,16 @@ pub fn fetch_country_code() -> Result<String> {
     Ok(resp.json::<R>()?.country_code)
 }
 
-/// The account's own country from its session (authenticated, read-only).
-fn session_country_code() -> Result<String> {
-    #[derive(Deserialize)]
-    struct R {
-        #[serde(rename = "countryCode")]
-        country_code: String,
-    }
-    let Some(token) = user_access_token()? else { return Err(CoreError::NotSignedIn) };
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Session {
+    #[serde(default)]
+    user_id: u64,
+    country_code: String,
+}
+
+/// The session behind `token` (authenticated, read-only).
+fn session(token: &str) -> Result<Session> {
     let resp = send(
         http()
             .get(format!("{}/v1/sessions", crate::config::get().api_base_url()))
@@ -198,7 +200,13 @@ fn session_country_code() -> Result<String> {
     if resp.status() != StatusCode::OK {
         bail_http!(resp.status().as_u16(), "unexpected status code: {}", resp.status().as_u16());
     }
-    Ok(resp.json::<R>()?.country_code)
+    Ok(resp.json()?)
+}
+
+/// The account's own country from its session.
+fn session_country_code() -> Result<String> {
+    let Some(token) = user_access_token()? else { return Err(CoreError::NotSignedIn) };
+    Ok(session(&token)?.country_code)
 }
 
 /// Country used for requests: the user's preference, else [`automatic_country_code`].
@@ -267,6 +275,16 @@ fn locale() -> String {
 
 /// Builds a request with the same middleware as Go's `MiddlewareRoundTripper`.
 fn request(method: Method, path: &str, query: &[(&str, String)]) -> Result<RequestBuilder> {
+    let url = api_url(path, query, &country_code())?;
+    let mut auth = user_access_token()?;
+    if auth.is_none() && url.as_str().contains(&crate::config::get().openapi_base_url()) {
+        auth = Some(openapi_access_token()?);
+    }
+    Ok(with_client_headers(http().request(method, url), auth.as_deref()))
+}
+
+/// `path` on the v1 host, or a full URL, with the middleware's query parameters.
+fn api_url(path: &str, query: &[(&str, String)], country: &str) -> Result<reqwest::Url> {
     let url = if path.starts_with("http://") || path.starts_with("https://") {
         path.to_string()
     } else {
@@ -289,23 +307,21 @@ fn request(method: Method, path: &str, query: &[(&str, String)]) -> Result<Reque
         }
         q.append_pair("deviceType", "BROWSER");
         q.append_pair("platform", "WEB");
-        q.append_pair("countryCode", &country_code());
+        q.append_pair("countryCode", country);
         q.append_pair("timeOffset", &utc_offset());
         q.append_pair("locale", &locale())
     };
-    let mut auth = user_access_token()?;
-    if auth.is_none() && url.as_str().contains(&crate::config::get().openapi_base_url()) {
-        auth = Some(openapi_access_token()?);
-    }
-    let mut rb = http()
-        .request(method, url)
+    Ok(url)
+}
+
+fn with_client_headers(rb: RequestBuilder, bearer: Option<&str>) -> RequestBuilder {
+    let rb = rb
         .header("x-tidal-client-version", CLIENT_VERSION)
         .header("User-Agent", format!("Tonearm/{CLIENT_VERSION} Mozilla/5.0 (Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0"));
-    match auth {
-        Some(t) => rb = rb.header("x-tidal-token", client_id()).header("Authorization", format!("Bearer {t}")),
-        None => rb = rb.header("x-tidal-token", UNAUTHENTICATED_CLIENT_ID),
+    match bearer {
+        Some(t) => rb.header("x-tidal-token", client_id()).header("Authorization", format!("Bearer {t}")),
+        None => rb.header("x-tidal-token", UNAUTHENTICATED_CLIENT_ID),
     }
-    Ok(rb)
 }
 
 fn get_json<T: DeserializeOwned>(path: &str, query: &[(&str, String)]) -> Result<T> {
@@ -387,10 +403,14 @@ pub(crate) fn openapi_call(method: Method, path: &str, body: Option<&serde_json:
 
 /// [`openapi_call`] with a token the caller took (and checked) itself.
 pub(crate) fn openapi_call_with(token: &str, method: Method, path: &str, body: Option<&serde_json::Value>) -> Result<serde_json::Value> {
+    openapi_call_in(token, &country_code(), method, path, body)
+}
+
+fn openapi_call_in(token: &str, country: &str, method: Method, path: &str, body: Option<&serde_json::Value>) -> Result<serde_json::Value> {
     openapi_path(path)?;
     let label = method.to_string();
     let sep = if path.contains('?') { '&' } else { '?' };
-    let rb = authed(method, &format!("{path}{sep}countryCode={}", country_code()), token);
+    let rb = authed(method, &format!("{path}{sep}countryCode={country}"), token);
     jsonapi(rb, &label, path, body)
 }
 
@@ -600,7 +620,7 @@ fn invalidate_favourites(kind: &str) {
     }
 }
 
-pub fn favourite_add(user_id: &str, kind: &str, id: &str) -> Result<()> {
+pub fn favourite_add(account: &Account, kind: &str, id: &str) -> Result<()> {
     invalidate_favourites(kind);
     let field = match kind {
         "tracks" => "trackIds",
@@ -609,7 +629,8 @@ pub fn favourite_add(user_id: &str, kind: &str, id: &str) -> Result<()> {
         _ => "artistIds",
     };
     let resp = send(
-        request(Method::POST, &format!("/v1/users/{user_id}/favorites/{kind}"), &[])?
+        account
+            .request(Method::POST, &format!("/v1/users/{}/favorites/{kind}", account.user_id), &[])?
             .form(&[(field, id), ("onArtifactNotFound", "FAIL")]),
     )?;
     if resp.status() != StatusCode::OK {
@@ -636,43 +657,89 @@ pub struct OwnPlaylist {
     pub number_of_items: i64,
 }
 
+/// A page of items and the cursor of the next one.
+pub type CursorPage<T> = (Vec<T>, Option<String>);
+
+/// Every item of a cursor-paginated list; `page` fetches the page at a cursor (`None` first).
+pub fn all_pages<T>(mut page: impl FnMut(Option<String>) -> Result<CursorPage<T>>) -> Result<Vec<T>> {
+    const MAX_PAGES: usize = 1000;
+    let mut out = Vec::new();
+    let mut cursor = None;
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..MAX_PAGES {
+        let (items, next) = page(cursor.take())?;
+        out.extend(items);
+        match next {
+            Some(c) if seen.insert(c.clone()) => cursor = Some(c),
+            Some(_) => bail!("pagination returned a repeated cursor"),
+            None => return Ok(out),
+        }
+    }
+    bail!("pagination exceeded {MAX_PAGES} pages")
+}
+
+fn cursor_query(cursor: Option<String>) -> Vec<(&'static str, String)> {
+    cursor.map(|c| ("page[cursor]", c)).into_iter().collect()
+}
+
+fn next_cursor<D>(r: &openapi::Response<D>) -> Option<String> {
+    r.links.meta.as_ref().and_then(|m| m.next_cursor.clone()).filter(|c| !c.is_empty())
+}
+
 /// Turns a `GET /v2/playlists?filter[owners.id]=me` page into playlists plus the next cursor.
-pub fn parse_own_playlists(bytes: &[u8]) -> Result<(Vec<OwnPlaylist>, Option<String>)> {
+pub fn parse_own_playlists(bytes: &[u8]) -> Result<CursorPage<openapi::PlaylistData>> {
     let r: openapi::Response<Vec<openapi::PlaylistData>> = openapi::from_slice_lenient(bytes).context("decoding playlists")?;
-    let list = r
-        .data
-        .into_iter()
-        .filter(|p| p.type_ == "playlists" && !p.id.is_empty())
-        .map(|p| OwnPlaylist { id: p.id, name: p.attributes.name, number_of_items: p.attributes.number_of_items })
-        .collect();
-    let next = r.links.meta.and_then(|m| m.next_cursor).filter(|c| !c.is_empty());
-    Ok((list, next))
+    let next = next_cursor(&r);
+    Ok((r.data.into_iter().filter(|p| p.type_ == "playlists" && !p.id.is_empty()).collect(), next))
+}
+
+/// One page of the playlists the account owns (read-only).
+pub fn owned_playlists_page(account: &Account, cursor: Option<String>) -> Result<CursorPage<openapi::PlaylistData>> {
+    let mut q = vec![("filter[owners.id]", "me".to_owned())];
+    q.extend(cursor_query(cursor));
+    let resp = send(account.request(Method::GET, &openapi("/v2/playlists"), &q)?)?;
+    if resp.status() != StatusCode::OK {
+        bail_http!(resp.status().as_u16(), "unexpected status code: {}", resp.status().as_u16());
+    }
+    parse_own_playlists(&resp.bytes()?)
 }
 
 /// Lists the playlists owned by the signed-in user (read-only).
 pub fn own_playlists() -> Result<Vec<OwnPlaylist>> {
-    const MAX_PAGES: usize = 1000;
-    let mut out = Vec::new();
-    let mut cursor: Option<String> = None;
-    let mut seen = std::collections::HashSet::new();
-    for _ in 0..MAX_PAGES {
-        let mut q = vec![("filter[owners.id]", "me".to_owned())];
-        if let Some(c) = cursor.take() {
-            q.push(("page[cursor]", c));
-        }
-        let resp = send(request(Method::GET, &openapi("/v2/playlists"), &q)?)?;
-        if resp.status() != StatusCode::OK {
-            bail_http!(resp.status().as_u16(), "unexpected status code: {}", resp.status().as_u16());
-        }
-        let (page, next) = parse_own_playlists(&resp.bytes()?)?;
-        out.extend(page);
-        match next {
-            Some(c) if seen.insert(c.clone()) => cursor = Some(c),
-            Some(_) => bail!("playlist pagination returned a repeated cursor"),
-            None => return Ok(out),
-        }
-    }
-    bail!("owned playlist pagination exceeded {MAX_PAGES} pages")
+    let account = account()?;
+    let playlists = all_pages(|cursor| owned_playlists_page(&account, cursor))?;
+    Ok(playlists.into_iter().map(|p| OwnPlaylist { id: p.id, name: p.attributes.name, number_of_items: p.attributes.number_of_items }).collect())
+}
+
+/// One page of the IDs of the tracks in a playlist, in playlist order; videos are left out.
+pub fn playlist_track_ids_page(account: &Account, playlist_id: &str, cursor: Option<String>) -> Result<CursorPage<String>> {
+    let r: openapi::Relationships = account.get_json(&openapi(&format!("/v2/playlists/{playlist_id}/relationships/items")), &cursor_query(cursor))?;
+    let next = next_cursor(&r);
+    Ok((r.data.into_iter().filter(|item| item.type_ == "tracks").map(|item| item.id).collect(), next))
+}
+
+/// A v1 favourite and when it was added (UTC, so its text sorts by time).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Favourited {
+    pub created: String,
+    pub item: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FavouritesPage {
+    pub items: Vec<Favourited>,
+    pub total_number_of_items: usize,
+}
+
+/// Most favourites one [`favourites_page`] returns.
+pub const FAVOURITES_PER_PAGE: usize = 100;
+
+/// The account's favourites of `kind` (tracks | albums | playlists | artists) from `offset`.
+pub fn favourites_page(account: &Account, kind: &str, offset: usize) -> Result<FavouritesPage> {
+    let query = [("limit", FAVOURITES_PER_PAGE.to_string()), ("offset", offset.to_string())];
+    account.get_json(&format!("/v1/users/{}/favorites/{kind}", account.user_id), &query)
 }
 
 /// JSON:API body for adding tracks to a playlist.
@@ -694,14 +761,59 @@ pub fn playlist_add_track(playlist_id: &str, track_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// The signed-in account, held for a run of writes that must all reach the same account
-/// even if the user signs out or switches account meanwhile.
-#[derive(Debug)]
-pub struct Account(String);
+/// An account a run reads from or writes to, held so that every request of the run reaches
+/// it even if the user signs out or switches account meanwhile.
+pub struct Account {
+    token: String,
+    user_id: String,
+    country: String,
+}
+
+impl std::fmt::Debug for Account {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Account").field("user_id", &self.user_id).field("country", &self.country).finish_non_exhaustive()
+    }
+}
+
+impl Account {
+    pub fn user_id(&self) -> &str {
+        &self.user_id
+    }
+
+    /// Like [`request`], for this account in its country.
+    fn request(&self, method: Method, path: &str, query: &[(&str, String)]) -> Result<RequestBuilder> {
+        Ok(with_client_headers(http().request(method, api_url(path, query, &self.country)?), Some(&self.token)))
+    }
+
+    fn get_json<T: DeserializeOwned>(&self, path: &str, query: &[(&str, String)]) -> Result<T> {
+        decode_json(send(self.request(Method::GET, path, query)?)?, path)
+    }
+
+    /// Like [`openapi_call`], for this account in its country.
+    fn openapi_call(&self, method: Method, path: &str, body: Option<&serde_json::Value>) -> Result<serde_json::Value> {
+        openapi_call_in(&self.token, &self.country, method, path, body)
+    }
+}
 
 /// The account signed in now.
 pub fn account() -> Result<Account> {
-    user_bearer().map(Account)
+    let token = user_bearer()?;
+    Ok(Account { token, user_id: crate::auth::tokens().user_id(), country: country_code() })
+}
+
+/// Another TIDAL account, signed in with its refresh token for this run only: neither
+/// the token nor its access token is stored.
+pub fn linked_account(refresh_token: &str) -> Result<Account> {
+    let resp = token_request(&[("client_id", client_id()), ("client_secret", client_secret()), ("grant_type", "refresh_token"), ("refresh_token", refresh_token)])?;
+    if resp.status() != StatusCode::OK {
+        bail_http!(resp.status().as_u16(), "TIDAL did not sign in the other account: {}", resp.status());
+    }
+    let token = resp.json::<AccessToken>()?.access_token;
+    let session = session(&token)?;
+    if session.user_id == 0 {
+        return Err(CoreError::Decode("TIDAL returned no user for the other account".into()));
+    }
+    Ok(Account { token, user_id: session.user_id.to_string(), country: session.country_code })
 }
 
 /// Most tracks TIDAL takes in one [`playlist_add_tracks`] request.
@@ -712,8 +824,9 @@ pub const PLAYLIST_TRACKS_PER_REQUEST: usize = 50;
 pub fn playlist_add_tracks(account: &Account, playlist_id: &str, track_ids: &[&str]) -> Result<()> {
     let mut body = add_items_body(track_ids);
     body["meta"] = serde_json::json!({ "onDuplicates": "ADD" });
-    openapi_call_with(&account.0, Method::POST, &format!("/v2/playlists/{playlist_id}/relationships/items"), Some(&body))?;
-    Ok(())
+    let added = account.openapi_call(Method::POST, &format!("/v2/playlists/{playlist_id}/relationships/items"), Some(&body));
+    crate::cache::invalidate(&crate::cache::playlist_key(playlist_id));
+    added.map(drop)
 }
 
 /// JSON:API body for creating a private playlist.
@@ -723,7 +836,7 @@ pub fn create_playlist_body(name: &str, description: &str) -> serde_json::Value 
 
 /// Creates an empty private playlist owned by the account and returns its ID.
 pub fn playlist_create(account: &Account, name: &str, description: &str) -> Result<String> {
-    let created = openapi_call_with(&account.0, Method::POST, "/v2/playlists", Some(&create_playlist_body(name, description)))?;
+    let created = account.openapi_call(Method::POST, "/v2/playlists", Some(&create_playlist_body(name, description)))?;
     match created["data"]["id"].as_str() {
         Some(id) if !id.is_empty() => Ok(id.to_owned()),
         _ => Err(CoreError::Decode("TIDAL returned no ID for the new playlist".into())),
@@ -792,8 +905,8 @@ mod playlist_tests {
             "links":{"self":"/playlists?filter[owners.id]=me","next":"/playlists?page[cursor]=xyz","meta":{"nextCursor":"xyz"}}}"#;
         let (list, next) = parse_own_playlists(json).unwrap();
         assert_eq!(list.len(), 2);
-        assert_eq!(list[0], OwnPlaylist { id: "aaaa-1".into(), name: "Road trip".into(), number_of_items: 12 });
-        assert_eq!(list[1].number_of_items, 0);
+        assert_eq!((list[0].id.as_str(), list[0].attributes.name.as_str(), list[0].attributes.number_of_items), ("aaaa-1", "Road trip", 12));
+        assert_eq!(list[1].attributes.number_of_items, 0);
         assert_eq!(next.as_deref(), Some("xyz"));
     }
 
