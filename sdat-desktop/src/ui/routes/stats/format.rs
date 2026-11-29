@@ -39,16 +39,17 @@ pub fn unit(kind: PeriodKind) -> &'static str {
     }
 }
 
-/// "Last week": the period every comparison on the page is with.
-pub fn previous(kind: PeriodKind) -> String {
-    format!("Last {}", unit(kind))
+/// The period the page compares with: "Last week" from this week, else "Previous week", since the core compares
+/// each period with the one before it.
+pub fn previous(kind: PeriodKind, offset: u32) -> String {
+    format!("{} {}", if offset == 0 { "Last" } else { "Previous" }, unit(kind))
 }
 
 /// The header's title: "This week", "Last month", "3 weeks ago", "September", "2024".
 pub fn title(kind: PeriodKind, offset: u32, today: NaiveDate) -> String {
     match (offset, kind) {
         (0, _) => format!("This {}", unit(kind)),
-        (1, _) => previous(kind),
+        (1, _) => format!("Last {}", unit(kind)),
         (n, PeriodKind::Week) => format!("{n} weeks ago"),
         (n, PeriodKind::Month) => today
             .with_day(1)
@@ -168,9 +169,9 @@ pub fn fingerprint_note(kind: FingerprintKind, period: PeriodKind) -> String {
 }
 
 /// "Same as last week", "Up 5 from last week"; `None` with nothing to compare with.
-pub fn score_change(score: f32, previous: Option<f32>, kind: PeriodKind) -> Option<String> {
+pub fn score_change(score: f32, previous: Option<f32>, kind: PeriodKind, offset: u32) -> Option<String> {
     let delta = score.round() as i32 - previous?.round() as i32;
-    let last = self::previous(kind).to_lowercase();
+    let last = self::previous(kind, offset).to_lowercase();
     Some(match delta {
         d if d > 0 => format!("Up {d} from {last}"),
         d if d < 0 => format!("Down {} from {last}", -d),
@@ -261,11 +262,11 @@ pub struct Standing {
     pub detail: String,
 }
 
-pub fn standing(rows: &[RankedFriend<'_>], by: RankBy, kind: PeriodKind) -> Option<Standing> {
+pub fn standing(rows: &[RankedFriend<'_>], by: RankBy, kind: PeriodKind, offset: u32) -> Option<Standing> {
     let i = rows.iter().position(|r| r.friend.is_you)?;
     let you = &rows[i];
     let place = ordinal(you.rank);
-    let since = previous(kind).to_lowercase();
+    let since = previous(kind, offset).to_lowercase();
     let movement = you.moved.map(|m| match m {
         m if m > 0 => format!("Up {} since {since}", places(m)),
         m if m < 0 => format!("Down {} since {since}", places(-m)),
@@ -395,10 +396,10 @@ mod tests {
     fn notes() {
         assert_eq!(genre_span(PeriodKind::Week, 8), "Last 8 weeks");
         assert_eq!(fingerprint_note(FingerprintKind::Consistency, PeriodKind::Month), "How evenly you listen across the month");
-        assert_eq!(score_change(47.4, Some(46.6), PeriodKind::Week), Some("Same as last week".into()));
-        assert_eq!(score_change(50.0, Some(45.0), PeriodKind::Year), Some("Up 5 from last year".into()));
-        assert_eq!(score_change(40.0, Some(45.0), PeriodKind::Week), Some("Down 5 from last week".into()));
-        assert_eq!(score_change(40.0, None, PeriodKind::Week), None);
+        assert_eq!(score_change(47.4, Some(46.6), PeriodKind::Week, 0), Some("Same as last week".into()));
+        assert_eq!(score_change(50.0, Some(45.0), PeriodKind::Year, 0), Some("Up 5 from last year".into()));
+        assert_eq!(score_change(40.0, Some(45.0), PeriodKind::Week, 2), Some("Down 5 from previous week".into()));
+        assert_eq!(score_change(40.0, None, PeriodKind::Week, 0), None);
         assert_eq!(ago(1000, 1030), "just now");
         assert_eq!(ago(0, 5 * 60), "5 min ago");
         assert_eq!(ago(0, 23 * 3600 + 59 * 60), "23 h ago");
@@ -415,7 +416,7 @@ mod tests {
         ];
         let rows = ranking(&entries, RankBy::Scrobbles);
         assert_eq!(rows.iter().map(|r| r.friend.name.as_str()).collect::<Vec<_>>(), ["Sam", "Maya", "rj", "Leo"]);
-        let s = standing(&rows, RankBy::Scrobbles, PeriodKind::Week).unwrap();
+        let s = standing(&rows, RankBy::Scrobbles, PeriodKind::Week, 0).unwrap();
         assert_eq!(s.place, "3rd");
         assert_eq!(s.headline, "You’re 3rd of 4");
         assert_eq!(s.detail, "Up 2 places since last week · 149 scrobbles behind Maya");
@@ -426,7 +427,7 @@ mod tests {
         let entries = [friend("Maya", false, 1433, 200, 2, 1), friend("rj", true, 1284, 312, 3, 5), friend("Ana", false, 10, 200, 4, 4)];
         let rows = ranking(&entries, RankBy::Artists);
         assert_eq!(rows.iter().map(|r| (r.friend.name.as_str(), r.rank)).collect::<Vec<_>>(), [("rj", 1), ("Ana", 2), ("Maya", 3)]);
-        let s = standing(&rows, RankBy::Artists, PeriodKind::Week).unwrap();
+        let s = standing(&rows, RankBy::Artists, PeriodKind::Week, 0).unwrap();
         assert_eq!(s.detail, "Ahead of Ana by 112 artists");
     }
 
@@ -434,10 +435,10 @@ mod tests {
     fn standing_alone_or_tied() {
         let alone = [friend("rj", true, 10, 1, 1, 1)];
         let rows = ranking(&alone, RankBy::Scrobbles);
-        assert_eq!(standing(&rows, RankBy::Scrobbles, PeriodKind::Month).unwrap().detail, "Same place as last month");
+        assert_eq!(standing(&rows, RankBy::Scrobbles, PeriodKind::Month, 0).unwrap().detail, "Same place as last month");
         let tied = [friend("Sam", false, 10, 1, 1, 1), friend("rj", true, 10, 1, 2, 2)];
         let rows = ranking(&tied, RankBy::Scrobbles);
-        assert_eq!(standing(&rows, RankBy::Scrobbles, PeriodKind::Week).unwrap().detail, "Same place as last week · Tied with Sam");
-        assert_eq!(standing(&ranking(&[], RankBy::Scrobbles), RankBy::Scrobbles, PeriodKind::Week), None);
+        assert_eq!(standing(&rows, RankBy::Scrobbles, PeriodKind::Week, 0).unwrap().detail, "Same place as last week · Tied with Sam");
+        assert_eq!(standing(&ranking(&[], RankBy::Scrobbles), RankBy::Scrobbles, PeriodKind::Week, 0), None);
     }
 }

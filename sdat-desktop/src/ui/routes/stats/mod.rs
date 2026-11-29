@@ -216,8 +216,7 @@ impl PeriodStats {
                 emit(Part::Overview);
                 return;
             }
-            Some(Outcome::Fetched) => self.sections.borrow_mut().updated_at = Some(Utc::now().timestamp()),
-            Some(Outcome::Kept) => {}
+            Some(Outcome::Fetched | Outcome::Kept) => {}
         }
         macro_rules! steps {
             ($($part:ident $field:ident $fetch:path),*) => {$(
@@ -261,7 +260,12 @@ impl PeriodStats {
         }
         let outcome = match result {
             Ok(v) => {
-                *slot(&mut self.sections.borrow_mut()) = Load::Ready(v);
+                let mut sections = self.sections.borrow_mut();
+                *slot(&mut sections) = Load::Ready(v);
+                // The footer is drawn with the overview.
+                if part == Part::Overview {
+                    sections.updated_at = Some(Utc::now().timestamp());
+                }
                 Outcome::Fetched
             }
             Err(e) => {
@@ -292,7 +296,7 @@ fn message(e: &anyhow::Error) -> String {
 
 fn ctx(stats: &PeriodStats) -> Ctx {
     let zone = zone(stats.period.utc_offset_secs);
-    Ctx { kind: stats.period.kind, zone, today: today(zone), now: Utc::now().timestamp(), is24: is_24_hour() }
+    Ctx { kind: stats.period.kind, offset: stats.period.offset, zone, today: today(zone), now: Utc::now().timestamp(), is24: is_24_hour() }
 }
 
 fn utc_offset() -> i32 {
@@ -581,8 +585,12 @@ impl Page {
     }
 
     fn changed(self: &Rc<Self>, stats: &Rc<PeriodStats>, part: Part) {
-        if Rc::ptr_eq(stats, &self.current()) {
+        let current = self.current();
+        if Rc::ptr_eq(stats, &current) {
             self.render(stats, Some(part));
+        } else if current.generation.get() == 0 {
+            // The selected period rolled over (midnight, a new week, a time zone change) while this one loaded.
+            self.show();
         }
     }
 

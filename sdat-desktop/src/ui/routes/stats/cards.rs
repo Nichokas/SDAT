@@ -16,6 +16,8 @@ use crate::{imgutil, settings};
 #[derive(Debug, Clone, Copy)]
 pub struct Ctx {
     pub kind: PeriodKind,
+    /// Periods back from the current one.
+    pub offset: u32,
     pub zone: FixedOffset,
     pub today: NaiveDate,
     /// Unix seconds.
@@ -169,7 +171,7 @@ pub fn summary(c: Ctx, o: &Overview) -> gtk::Widget {
     let top = spacing(hstack(&[total.upcast_ref()]), 14);
     if let Some(p) = fmt::change(o.scrobbles.value, o.scrobbles.previous) {
         let trend = if p >= 0 { "stats-up-symbolic" } else { "stats-down-symbolic" };
-        let pill = spacing(hstack(&[icon(trend).upcast_ref(), label(&format!("{}% vs {}", p.abs(), fmt::previous(c.kind).to_lowercase())).upcast_ref()]), 6)
+        let pill = spacing(hstack(&[icon(trend).upcast_ref(), label(&format!("{}% vs {}", p.abs(), fmt::previous(c.kind, c.offset).to_lowercase())).upcast_ref()]), 6)
             .class("stats-pill")
             .valign(gtk::Align::End)
             .mbottom(20);
@@ -222,7 +224,7 @@ fn fact(symbol: &str, name: &str, value: Option<String>, sub: &str) -> gtk::Widg
 
 /// The four tiles under the summary, in two pairs that stack on narrow windows.
 pub fn facts(c: Ctx, o: &Overview, listening: &Load<Listening>) -> gtk::Widget {
-    let last = fmt::previous(c.kind);
+    let last = fmt::previous(c.kind, c.offset);
     // Waiting for the listening shows spinners; a failed load leaves dashes, the clock card says why.
     let shown = |f: &dyn Fn(&Listening) -> String| match listening {
         Load::Loading => None,
@@ -405,7 +407,7 @@ fn swatch(w: i32, h: i32, class: &str, text: &str) -> gtk::Box {
 }
 
 pub fn fingerprint(c: Ctx, d: &Discovery) -> gtk::Widget {
-    let keys = [swatch(14, 6, "stats-key-you", "You"), swatch(3, 13, "stats-key-previous", &fmt::previous(c.kind))];
+    let keys = [swatch(14, 6, "stats-key-you", "You"), swatch(3, 13, "stats-key-previous", &fmt::previous(c.kind, c.offset))];
     let body = card_with(Some("Listening fingerprint"), &[keys[0].upcast_ref(), keys[1].upcast_ref()]);
     body.set_spacing(16);
     for m in &d.fingerprint {
@@ -444,7 +446,7 @@ pub fn mainstream(c: Ctx, m: &Mainstream) -> gtk::Widget {
     let body = card_with(Some("Mainstream score"), &[label(&format!("{}%", m.score.round())).class("title-3").upcast_ref()]);
     body.set_spacing(10);
     body.append(&charts::meter(m.score / 100.0, None, 8));
-    let change = caption(&fmt::score_change(m.score, m.previous, c.kind).unwrap_or_default()).hexp(true).halign(gtk::Align::Center);
+    let change = caption(&fmt::score_change(m.score, m.previous, c.kind, c.offset).unwrap_or_default()).hexp(true).halign(gtk::Align::Center);
     body.append(&hstack(&[caption("Obscure").upcast_ref(), change.upcast_ref(), caption("Mainstream").upcast_ref()]));
     if let Some(a) = &m.most_obscure_artist {
         let l = wrapped(label(&format!("<span alpha=\"60%\">Most obscure artist:</span> {}", glib::markup_escape_text(a))));
@@ -462,7 +464,7 @@ pub fn friends(c: Ctx, user: &str, board: &Leaderboard, by: RankBy, on_rank_by: 
     let body = card_with(Some("Friends"), &[picker.upcast_ref()]).class("stats-list");
     body.set_spacing(8);
     let rows = fmt::ranking(&board.entries, by);
-    if let Some(s) = fmt::standing(&rows, by, c.kind) {
+    if let Some(s) = fmt::standing(&rows, by, c.kind, c.offset) {
         let place = label(&s.place).class("stats-place").valign(gtk::Align::Center);
         let text = vstack(&[label(&s.headline).class("heading").halign(gtk::Align::Start).upcast_ref(), wrapped(caption(&s.detail)).upcast_ref()]).valign(gtk::Align::Center);
         body.append(&spacing(hstack(&[place.upcast_ref(), text.upcast_ref()]), 14).class("stats-inset"));
