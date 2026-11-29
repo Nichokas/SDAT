@@ -91,14 +91,24 @@ impl View {
         }
     }
 
-    fn render(&self, state: &State) {
+    fn render(self: &Rc<Self>, state: &State) {
         while let Some(child) = self.status.first_child() {
             self.status.remove(&child);
         }
         match state {
             State::Empty => {}
             State::Invalid => self.status.append(&problem(&tr("This isn't a TIDAL invitation link."))),
-            State::Failed(message) => self.status.append(&problem(message)),
+            State::Failed(message) => {
+                let retry = gtk::Button::with_label(&tr("Try Again")).class("pill").halign(gtk::Align::Center);
+                let view = Rc::downgrade(self);
+                retry.connect_clicked(move |_| {
+                    if let Some(view) = view.upgrade() {
+                        view.set_state(state_for_text(&view.entry.text()));
+                    }
+                });
+                self.status.append(&problem(message));
+                self.status.append(&retry);
+            }
             State::Loading(_) => self.status.append(&adw::Spinner::new().size(32, 32).halign(gtk::Align::Center).vmargin(8)),
             State::Preview(found) | State::Joining(found) => {
                 self.status.append(&card(found));
