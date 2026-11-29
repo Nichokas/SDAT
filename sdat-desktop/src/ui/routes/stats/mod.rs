@@ -533,6 +533,11 @@ impl Page {
                 }
             }
         };
+        // The router keeps this page, so the period may have rolled over while another page was shown.
+        let revisit = with(|p| {
+            p.loaded_current();
+        });
+        self.widget.connect_map(move |_| revisit());
         let refresh = with(|p| p.current().load(p, true, true));
         self.header.refresh.connect_clicked(move |_| refresh());
         let later = with(|p| {
