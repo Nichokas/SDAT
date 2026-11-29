@@ -30,6 +30,8 @@ enum Cache {
 thread_local! {
     static CACHE: RefCell<Cache> = RefCell::default();
     static WAITING: RefCell<Vec<(glib::WeakRef<gio::Menu>, String)>> = const { RefCell::new(Vec::new()) };
+    /// Callers waiting to learn whether a playlist is in the loaded list.
+    static CHECKS: RefCell<Vec<(String, Box<dyn FnOnce(bool)>)>> = const { RefCell::new(Vec::new()) };
     /// Bumped on sign in/out; a load started before it fetched the previous account's list.
     static ACCOUNT_EPOCH: Cell<u64> = const { Cell::new(0) };
     /// The playlists changed while a load was in flight: its list may lack the change.
@@ -51,15 +53,20 @@ pub fn end_account_change() {
 
 fn end_account_change_for(signed_in: bool) {
     if !signed_in {
-        WAITING.with_borrow_mut(Vec::clear);
+        drop_waiters();
         CACHE.with_borrow_mut(|c| *c = Cache::Empty);
         return;
     }
-    let waiting = WAITING.with_borrow(|w| !w.is_empty());
+    let waiting = WAITING.with_borrow(|w| !w.is_empty()) || CHECKS.with_borrow(|c| !c.is_empty());
     CACHE.with_borrow_mut(|c| *c = if waiting { Cache::Loading } else { Cache::Empty });
     if waiting {
         start_load();
     }
+}
+
+fn drop_waiters() {
+    WAITING.with_borrow_mut(Vec::clear);
+    CHECKS.with_borrow_mut(Vec::clear);
 }
 
 /// The user's playlists changed outside the menu: the next menu loads them again.
@@ -130,20 +137,48 @@ fn ensure_loaded_for(menu: &gio::Menu, track_id: &str, signed_in: bool) {
     if !signed_in {
         return;
     }
+    load_or_wait(|| WAITING.with_borrow_mut(|w| w.push((menu.downgrade(), track_id.to_owned()))));
+}
+
+/// Registers a waiter while a load runs and starts one when none does; a loaded list needs neither.
+fn load_or_wait(wait: impl FnOnce()) {
     let start = CACHE.with_borrow_mut(|c| match c {
         Cache::Ready(_) => false,
         Cache::Loading | Cache::Switching => {
-            WAITING.with_borrow_mut(|w| w.push((menu.downgrade(), track_id.to_owned())));
+            wait();
             false
         }
         Cache::Empty => {
             *c = Cache::Loading;
-            WAITING.with_borrow_mut(|w| w.push((menu.downgrade(), track_id.to_owned())));
+            wait();
             true
         }
     });
     if start {
         start_load();
+    }
+}
+
+fn editable_in_cache(playlist_id: &str) -> Option<bool> {
+    CACHE.with_borrow(|c| match c {
+        Cache::Ready(list) => Some(list.iter().any(|p| p.id == playlist_id)),
+        _ => None,
+    })
+}
+
+/// Calls `then` with whether the signed-in user owns or collaborates on the playlist, once their
+/// playlists are loaded. It never runs when signed out or when the load fails.
+pub fn when_editable(playlist_id: &str, then: impl FnOnce(bool) + 'static) {
+    when_editable_for(playlist_id, then, crate::state::signed_in_changed().get());
+}
+
+fn when_editable_for(playlist_id: &str, then: impl FnOnce(bool) + 'static, signed_in: bool) {
+    if !signed_in {
+        return;
+    }
+    match editable_in_cache(playlist_id) {
+        Some(editable) => then(editable),
+        None => load_or_wait(|| CHECKS.with_borrow_mut(|c| c.push((playlist_id.to_owned(), Box::new(then))))),
     }
 }
 
@@ -171,7 +206,7 @@ fn finish_load_for(epoch: u64, result: anyhow::Result<Vec<OwnPlaylist>>, signed_
         if signed_in {
             start_load();
         } else {
-            WAITING.with_borrow_mut(Vec::clear);
+            drop_waiters();
             CACHE.with_borrow_mut(|c| *c = Cache::Empty);
         }
         return;
@@ -188,6 +223,11 @@ fn finish_load_for(epoch: u64, result: anyhow::Result<Vec<OwnPlaylist>>, signed_
     for (m, track) in WAITING.with_borrow_mut(std::mem::take) {
         if let Some(m) = m.upgrade() {
             fill(&m, &track);
+        }
+    }
+    for (playlist_id, then) in CHECKS.with_borrow_mut(std::mem::take) {
+        if let Some(editable) = editable_in_cache(&playlist_id) {
+            then(editable);
         }
     }
 }
@@ -225,6 +265,8 @@ pub fn add(playlist_id: String, track_id: String) {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use super::*;
 
     fn pl(id: &str, name: &str) -> OwnPlaylist {
@@ -322,6 +364,44 @@ mod tests {
             assert!(!ctx.pending());
         })
         .expect("thread-default context");
+    }
+
+    #[test]
+    fn a_playlist_is_editable_when_the_loaded_list_has_it() {
+        // The spawned loads are never polled, so they stay off the network.
+        glib::MainContext::new()
+            .with_thread_default(|| {
+                let seen = Rc::new(RefCell::new(Vec::new()));
+                let record = |id: &str, signed_in: bool| {
+                    let seen = Rc::clone(&seen);
+                    let id_owned = id.to_owned();
+                    when_editable_for(id, move |editable| seen.borrow_mut().push((id_owned, editable)), signed_in);
+                };
+                record("joined", true);
+                record("public", true);
+                assert!(seen.borrow().is_empty());
+                finish_load_for(ACCOUNT_EPOCH.get(), Ok(vec![pl("joined", "Shared"), pl("mine", "Mine")]), true);
+                assert_eq!(*seen.borrow(), [("joined".to_owned(), true), ("public".to_owned(), false)]);
+                record("mine", true);
+                assert_eq!(seen.borrow().last(), Some(&("mine".to_owned(), true)));
+            })
+            .expect("thread default context");
+    }
+
+    #[test]
+    fn signing_out_drops_the_callers_waiting_for_the_list() {
+        glib::MainContext::new()
+            .with_thread_default(|| {
+                let called = Rc::new(Cell::new(false));
+                let c = Rc::clone(&called);
+                when_editable_for("p", move |_| c.set(true), true);
+                begin_account_change();
+                end_account_change_for(false);
+                finish_load_for(ACCOUNT_EPOCH.get(), Ok(vec![pl("p", "Shared")]), true);
+                assert!(!called.get());
+                when_editable_for("p", |_| panic!("signed out"), false);
+            })
+            .expect("thread default context");
     }
 
     #[test]
