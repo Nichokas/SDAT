@@ -155,10 +155,11 @@ pub fn join(invite_id: &str, playlist_id: &str) -> Result<()> {
     // One account for both requests: a sign-in to another one meanwhile must not get the playlist in its collection.
     let account = api::account()?;
     account.openapi_call(&Method::POST, "/v2/collaborationInviteRedemptions", Some(&body))?;
-    api::favourite_add(&account, "playlists", playlist_id)?;
+    // A failed answer may still have added it, so the caches go either way, as with the favourite toggle.
+    let added = api::favourite_add(&account, "playlists", playlist_id);
     state::PLAYLISTS.bust();
     cache::invalidate(&cache::playlist_key(playlist_id));
-    Ok(())
+    added
 }
 
 /// The owners of the playlist, then its other collaborators.
