@@ -35,12 +35,26 @@ final class StatsStore {
     private(set) var pages: [Key: StatsPage] = [:]
     @ObservationIgnored private var generation = 0
 
+    /// `start` is when the current period began: an offset names a different week, month or year once
+    /// a new one begins.
     struct Key: Hashable {
         var user: String
         var selection: StatsSelection
+        var start: Date
     }
 
-    func key(for user: String) -> Key { Key(user: user, selection: selection) }
+    func key(for user: String) -> Key {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        calendar.firstWeekday = 2
+        let unit: Calendar.Component = switch selection.kind {
+        case .week: .weekOfYear
+        case .month: .month
+        case .year: .year
+        }
+        let start = calendar.dateInterval(of: unit, for: Date())?.start ?? .distantPast
+        return Key(user: user, selection: selection, start: start)
+    }
 
     func page(_ user: String) -> StatsPage { pages[key(for: user)] ?? StatsPage() }
 
