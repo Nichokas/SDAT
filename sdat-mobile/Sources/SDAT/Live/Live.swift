@@ -245,8 +245,8 @@ final class Live {
             while epoch == enqueueEpoch, !Task.isCancelled, !hostEnqueue.isEmpty {
                 let (e, id, next) = hostEnqueue.removeFirst()
                 guard guestRequestValid(e) else { continue }
-                let track = try? await liveTrack(id: id)
-                guard let track, !Task.isCancelled, guestRequestValid(e), let host else { continue }
+                let found = try? await track(id: id)
+                guard let track = found, !Task.isCancelled, guestRequestValid(e), let host else { continue }
                 if next {
                     // Publish before asking (playback may have moved on since
                     // the last tick) and after inserting, so the core's Play
@@ -540,7 +540,7 @@ final class Live {
 
     private func resolve(_ id: String) async -> Track? {
         if let t = cache[id] { return t }
-        guard let t = try? await liveTrack(id: id) else { return nil }
+        guard let t = try? await track(id: id) else { return nil }
         cache[id] = t
         return t
     }

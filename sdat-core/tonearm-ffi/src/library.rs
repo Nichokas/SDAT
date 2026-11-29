@@ -130,6 +130,12 @@ pub struct AlbumDetail {
 }
 
 #[uniffi::export]
+pub async fn track(id: String) -> Result<Track, FfiError> {
+    let t = run(move || service::get_track(&id)).await?;
+    Ok(tracks(std::slice::from_ref(&t)).remove(0))
+}
+
+#[uniffi::export]
 pub async fn album(id: String) -> Result<AlbumDetail, FfiError> {
     run(move || {
         let a = service::get_album(&id)?;

@@ -11,6 +11,29 @@ struct SDATApp: App {
     @State private var handoff = HandoffHub.shared
     @Environment(\.scenePhase) private var phase
 
+    private func open(_ text: String) {
+        let chrome = Chrome.shared
+        func show(_ route: Route) { chrome.showPlayer = false; chrome.push(route) }
+        let link: SdatLink
+        do { link = try parseLink(text: text) } catch {
+            chrome.flash(error as? LinkError == .NeedsUpdate ? "Update SDAT to open this link" : "This link isn't valid")
+            return
+        }
+        switch link {
+        case .join(let invite): live.open(invite)
+        case .album(let id): show(.album(id))
+        case .artist(let id): show(.artist(id))
+        case .playlist(let id): show(.playlist(id))
+        case .track(let id):
+            Task {
+                do {
+                    let t = try await track(id: id)
+                    if t.streamable { Player.shared.play([t]) } else { chrome.flash("This track isn't available") }
+                } catch { chrome.flash(friendlyMessage(error)) }
+            }
+        }
+    }
+
     var body: some Scene {
         // Read in body so Observation re-renders the scene when either flag changes.
         let showLive = live.showSheet && !Chrome.shared.showPlayer
@@ -39,7 +62,7 @@ struct SDATApp: App {
             // LiveSheet itself then. Exactly one of the two bindings is true at a time.
             .sheet(isPresented: Binding(get: { showLive },
                                         set: { if !$0 { live.showSheet = false } })) { LiveSheet() }
-            .onOpenURL { url in if session.signedIn { live.open(url.absoluteString) } }
+            .onOpenURL { url in if session.signedIn { open(url.absoluteString) } }
             // On the root, so a fresh install is asked before sign-in too.
             .alert("Send crash reports?", isPresented: Binding(get: { diagnostics.needsPrompt }, set: { _ in })) {
                 Button("Send reports") { diagnostics.setConsent(.allowed) }

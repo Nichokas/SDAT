@@ -11,6 +11,7 @@ mod cache;
 mod diagnostics;
 mod handoff;
 mod imgutil;
+mod link;
 mod live;
 mod player;
 mod router;
@@ -123,20 +124,30 @@ fn main() -> glib::ExitCode {
         app.activate();
         if args.len() == 2 {
             let url = args[1].to_string_lossy().to_string();
-            match live::link::classify(&url) {
-                live::link::Arg::Join(link) => live::join(&link),
-                live::link::Arg::BadInvitation(e) => {
-                    log::warn!("ignoring invalid Listen Together link error={e}");
-                    player::toasts().notify(&i18n::tr("This invitation link is not valid"));
+            match link::classify(&url) {
+                link::Arg::Join(link) => live::join(&link),
+                link::Arg::BadLink(e) => {
+                    log::warn!("ignoring link error={e}");
+                    let text = if e.needs_update() {
+                        "Update SDAT to open this link"
+                    } else if matches!(e, tonearm_core::link::LinkError::Invitation(_)) {
+                        "This invitation link is not valid"
+                    } else {
+                        "This link is not valid"
+                    };
+                    player::toasts().notify(&i18n::tr(text));
                 }
-                live::link::Arg::TidalTrack(id) => {
-                    glib::spawn_future_local(async move {
-                        if let Err(e) = player::play_track_id(&id).await {
-                            log::error!("failed to play track error={e:#}");
-                        }
-                    });
+                link::Arg::Play(id) => {
+                    if !live::guest_refuses() {
+                        glib::spawn_future_local(async move {
+                            if let Err(e) = player::play_track_id(&id).await {
+                                log::error!("failed to play track error={e:#}");
+                                player::toasts().notify(&i18n::tr("This track could not be played"));
+                            }
+                        });
+                    }
                 }
-                live::link::Arg::Route(route) => router::navigate(&route),
+                link::Arg::Route(route) => router::navigate(&route),
             }
         }
         glib::ExitCode::SUCCESS

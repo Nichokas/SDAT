@@ -1328,14 +1328,19 @@ uint64_t uniffi_tonearm_ffi_fn_func_search_tracks(RustBuffer query, RustCallStat
 uint64_t uniffi_tonearm_ffi_fn_func_set_favourite(RustBuffer kind, RustBuffer id, int8_t favourite
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_TRACK
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_TRACK
+uint64_t uniffi_tonearm_ffi_fn_func_track(RustBuffer id
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_PARSE_LINK
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_PARSE_LINK
+RustBuffer uniffi_tonearm_ffi_fn_func_parse_link(RustBuffer text, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LIVE_IS_INVITE
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LIVE_IS_INVITE
 int8_t uniffi_tonearm_ffi_fn_func_live_is_invite(RustBuffer text, RustCallStatus *_Nonnull out_status
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LIVE_TRACK
-#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LIVE_TRACK
-uint64_t uniffi_tonearm_ffi_fn_func_live_track(RustBuffer id
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LYRICS
@@ -2061,15 +2066,21 @@ uint16_t uniffi_tonearm_ffi_checksum_func_set_favourite(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LIVE_IS_INVITE
-#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LIVE_IS_INVITE
-uint16_t uniffi_tonearm_ffi_checksum_func_live_is_invite(void
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_TRACK
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_TRACK
+uint16_t uniffi_tonearm_ffi_checksum_func_track(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LIVE_TRACK
-#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LIVE_TRACK
-uint16_t uniffi_tonearm_ffi_checksum_func_live_track(void
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_PARSE_LINK
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_PARSE_LINK
+uint16_t uniffi_tonearm_ffi_checksum_func_parse_link(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LIVE_IS_INVITE
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LIVE_IS_INVITE
+uint16_t uniffi_tonearm_ffi_checksum_func_live_is_invite(void
     
 );
 #endif

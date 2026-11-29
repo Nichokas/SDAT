@@ -26,7 +26,7 @@ import uniffi.tonearm_ffi.LivePlayNextObserver
 import uniffi.tonearm_ffi.LiveUpdate
 import uniffi.tonearm_ffi.Track
 import uniffi.tonearm_ffi.liveIsInvite
-import uniffi.tonearm_ffi.liveTrack
+import uniffi.tonearm_ffi.track
 
 /** A guest's upcoming entry, keyed by the shared queue item id so the same song queued twice gets two rows. */
 data class LiveRow(val id: String, val track: Track)
@@ -425,7 +425,7 @@ object Live {
     private suspend fun resolve(id: String): Track? {
         cache[id]?.let { return it }
         val t = try {
-            liveTrack(id)
+            track(id)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

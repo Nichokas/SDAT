@@ -45,12 +45,12 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Listen Together invitations, also opened by the system camera. -->
+            <!-- sdat:// links; invitations are also opened by the system camera. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="sdat" android:host="join" />
+                <data android:scheme="sdat" />
             </intent-filter>
         </activity>
         <!-- Exported so system UI, Bluetooth and other controllers can bind to the session. -->

@@ -6,7 +6,6 @@
 //! core's drift policy with seeks only: the playback rate is never changed.
 //! Only metadata travels.
 
-pub mod link;
 pub mod state;
 
 use std::cell::{Cell, RefCell};

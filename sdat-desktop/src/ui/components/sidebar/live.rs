@@ -59,7 +59,7 @@ fn join_entry() -> gtk::Box {
         let (entry, error) = (entry.downgrade(), error.downgrade());
         move || {
             let (Some(entry), Some(error)) = (entry.upgrade(), error.upgrade()) else { return };
-            match live::link::parse_invitation(&entry.text()) {
+            match crate::link::parse_invitation(&entry.text()) {
                 Ok(url) => live::join(&url),
                 Err(e) => {
                     log::info!("invalid invitation pasted error={e}");

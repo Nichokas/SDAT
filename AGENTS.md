@@ -5,6 +5,7 @@ Notes for coding agents working on SDAT, a TIDAL player for Fedora (GTK), iPhone
 ## Layout
 
 - `sdat-core/tonearm-core` – Rust core: TIDAL API, playback queue, Listen Together (`src/live/`).
+- `sdat-core/tonearm-core/src/link.rs` – parses opened `sdat://` links (`track`, `album`, `artist`, `playlist`, `join`) for every app; a new kind of link is a new `Link` variant there, then a case in each app's handler (desktop `src/link.rs`, Android `MainActivity.openLink`, iOS `SDATApp.open`).
 - `sdat-core/tonearm-ffi` – UniFFI bindings of the core for Swift (iOS) and Kotlin (Android).
 - `sdat-desktop` – GTK4/libadwaita desktop app (Rust), packaged for Fedora (`packaging/fedora/`, COPR); it also builds on Windows (MSYS2 UCRT64), where sign-ins go to the Credential Manager and media keys and the overlay come from MPRIS on Unix and from the System Media Transport Controls (`player/smtc.rs`) on Windows.
 - `sdat-mobile` – iOS app (SwiftUI, built with xtool).

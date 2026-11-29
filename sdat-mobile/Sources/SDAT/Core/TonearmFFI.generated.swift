@@ -10148,6 +10148,83 @@ public func FfiConverterTypeImportStage_lower(_ value: ImportStage) -> RustBuffe
 
 
 
+public 
+enum LinkError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
+
+    
+    
+    case Damaged
+    case NeedsUpdate
+
+    
+
+    
+
+    
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+    
+}
+
+#if compiler(>=6)
+extension LinkError: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLinkError: FfiConverterRustBuffer {
+    typealias SwiftType = LinkError
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LinkError {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        
+
+        
+        case 1: return .Damaged
+        case 2: return .NeedsUpdate
+
+         default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LinkError, into buf: inout [UInt8]) {
+        switch value {
+
+        
+
+        
+        
+        case .Damaged:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .NeedsUpdate:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLinkError_lift(_ buf: RustBuffer) throws -> LinkError {
+    return try FfiConverterTypeLinkError.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLinkError_lower(_ value: LinkError) -> RustBuffer {
+    return FfiConverterTypeLinkError.lower(value)
+}
+
+
 /**
  * Playback request from a guest (host side) or to the host (guest side).
  */
@@ -10847,6 +10924,114 @@ public func FfiConverterTypeRecentKind_lift(_ buf: RustBuffer) throws -> RecentK
 #endif
 public func FfiConverterTypeRecentKind_lower(_ value: RecentKind) -> RustBuffer {
     return FfiConverterTypeRecentKind.lower(value)
+}
+
+
+
+/**
+ * Not `Link`: Swift code would lose `SwiftUI.Link`.
+ */
+
+public enum SdatLink: Equatable, Hashable {
+    
+    case track(id: String
+    )
+    case album(id: String
+    )
+    case artist(id: String
+    )
+    case playlist(id: String
+    )
+    /**
+     * The canonical invitation, for `LiveGuest.join`.
+     */
+    case join(invite: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SdatLink: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSdatLink: FfiConverterRustBuffer {
+    typealias SwiftType = SdatLink
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SdatLink {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .track(id: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 2: return .album(id: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 3: return .artist(id: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 4: return .playlist(id: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 5: return .join(invite: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SdatLink, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .track(id):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(id, into: &buf)
+            
+        
+        case let .album(id):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(id, into: &buf)
+            
+        
+        case let .artist(id):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(id, into: &buf)
+            
+        
+        case let .playlist(id):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(id, into: &buf)
+            
+        
+        case let .join(invite):
+            writeInt(&buf, Int32(5))
+            FfiConverterString.write(invite, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSdatLink_lift(_ buf: RustBuffer) throws -> SdatLink {
+    return try FfiConverterTypeSdatLink.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSdatLink_lower(_ value: SdatLink) -> RustBuffer {
+    return FfiConverterTypeSdatLink.lower(value)
 }
 
 
@@ -13189,6 +13374,31 @@ public func setFavourite(kind: FavouriteKind, id: String, favourite: Bool)async 
             errorHandler: FfiConverterTypeFfiError_lift
         )
 }
+public func track(id: String)async throws  -> Track  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_func_track(FfiConverterString.lower(id)
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeTrack_lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+/**
+ * An opened `sdat://` link.
+ */
+public func parseLink(text: String)throws  -> SdatLink  {
+    return try  FfiConverterTypeSdatLink_lift(try rustCallWithError(FfiConverterTypeLinkError_lift) {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_func_parse_link(
+        FfiConverterString.lower(text),uniffiCallStatus
+    )
+})
+}
 /**
  * Validates an invitation without joining (QR scanner feedback).
  */
@@ -13199,23 +13409,6 @@ public func liveIsInvite(text: String) -> Bool  {
         FfiConverterString.lower(text),uniffiCallStatus
     )
 })
-}
-/**
- * One track by id (guests resolve the shared queue's ids with their own account).
- */
-public func liveTrack(id: String)async throws  -> Track  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_tonearm_ffi_fn_func_live_track(FfiConverterString.lower(id)
-                )
-            },
-            pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
-            completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
-            freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterTypeTrack_lift,
-            errorHandler: FfiConverterTypeFfiError_lift
-        )
 }
 public func lyrics(trackId: String)async throws  -> Lyrics?  {
     return
@@ -13695,10 +13888,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_func_set_favourite() != 31746) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_func_live_is_invite() != 42431) {
+    if (uniffi_tonearm_ffi_checksum_func_track() != 25541) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_func_live_track() != 11805) {
+    if (uniffi_tonearm_ffi_checksum_func_parse_link() != 9222) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_live_is_invite() != 42431) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_lyrics() != 64374) {
