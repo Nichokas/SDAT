@@ -1,7 +1,6 @@
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 
 use super::{Event, Level};
@@ -36,10 +35,7 @@ impl LogFile {
     fn open(dir: PathBuf) -> Option<Self> {
         let _ = fs::create_dir_all(&dir);
         let lock = OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(LOCK)).ok()?;
-        // SAFETY: `lock` is an open file, so its descriptor stays valid for the call.
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            return None;
-        }
+        lock.try_lock().ok()?;
         // A `diag.log.1` can only come from the last run, because each start moves it aside.
         let _ = fs::remove_file(dir.join(PREVIOUS_ROTATED));
         let _ = fs::rename(dir.join(ROTATED), dir.join(PREVIOUS_ROTATED));

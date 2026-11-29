@@ -68,3 +68,36 @@ jobs:
       # `cargo test` builds the whole crate, so a separate `cargo check` only compiled it twice.
       - name: Test desktop app (migration and other unit tests)
         run: cargo test -p sdat-desktop --locked
+  desktop-windows:
+    needs: review-gate
+    runs-on: windows-latest
+    env:
+      # Outside the MSYS2 home, so rust-cache finds the registry.
+      CARGO_HOME: ${{ github.workspace }}\..\cargo-home
+    steps:
+      # UCRT64 packages GTK, libadwaita and GStreamer for Windows; its own Rust matches their C runtime.
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-rust
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-libadwaita
+            mingw-w64-ucrt-x86_64-gstreamer
+            mingw-w64-ucrt-x86_64-gst-plugins-base
+            mingw-w64-ucrt-x86_64-gst-plugins-good
+      - name: Put the UCRT64 toolchain on PATH
+        run: Add-Content $env:GITHUB_PATH "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: desktop-windows
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Test core and desktop app
+        run: cargo test -p tonearm-core -p sdat-desktop --locked

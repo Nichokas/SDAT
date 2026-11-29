@@ -3,6 +3,9 @@
 //! Rust port of the Go application; the UI, features and TIDAL integration
 //! mirror the original one-to-one.
 
+// Without it a release build opens a console window next to the app.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod api;
 mod cache;
 mod diagnostics;
@@ -100,6 +103,7 @@ fn main() -> glib::ExitCode {
         if let Err(e) = player::init() {
             log::error!("failed to initialise the player error={e:#}");
         }
+        #[cfg(unix)]
         player::mpris::init();
         scrobbling::init();
         handoff::init();

@@ -1,14 +1,20 @@
-//! Secret storage through libsecret (Secret Service / XDG portal), schema
-//! `com.nichokas.SDAT.Desktop`, attribute `key`. Sign-ins stored under the legacy
-//! `dev.dergs.Tonearm` schema are copied over by `migrate` on first start.
+//! Secret storage under the service `com.nichokas.SDAT.Desktop`: libsecret (Secret Service / XDG portal)
+//! on Unix, the Credential Manager on Windows. Sign-ins stored under the legacy `dev.dergs.Tonearm`
+//! schema are copied over by `migrate` on first start.
 
-use std::collections::HashMap;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::Engine;
 
-use crate::i18n::{tr, trf};
+#[cfg(windows)]
+#[path = "secrets/credential_manager.rs"]
+mod store;
+#[cfg(unix)]
+#[path = "secrets/secret_service.rs"]
+mod store;
+
+pub(crate) use store::{lookup as lookup_in, store as store_in};
 
 pub(crate) const REFRESH_TOKEN_KEY: &str = "refresh_token";
 
@@ -74,59 +80,12 @@ pub struct ServiceError {
     pub fatal: bool,
 }
 
-fn schema() -> libsecret::Schema {
-    schema_named(crate::settings::APP_ID)
-}
-
-pub(crate) fn schema_named(name: &str) -> libsecret::Schema {
-    let mut attrs = HashMap::new();
-    attrs.insert("key", libsecret::SchemaAttributeType::String);
-    libsecret::Schema::new(name, libsecret::SchemaFlags::NONE, attrs)
-}
-
-/// Raw lookup/store against a named schema, used by `migrate` for the legacy keyring entry.
-pub(crate) fn lookup_in(schema_name: &str, key: &str) -> Result<Option<String>, gtk::glib::Error> {
-    libsecret::password_lookup_sync(Some(&schema_named(schema_name)), attrs(key), gtk::gio::Cancellable::NONE).map(|o| o.map(|s| s.to_string()))
-}
-
-pub(crate) fn store_in(schema_name: &str, key: &str, label: &str, value: &str) -> Result<(), gtk::glib::Error> {
-    libsecret::password_store_sync(Some(&schema_named(schema_name)), attrs(key), Some("default"), label, value, gtk::gio::Cancellable::NONE)
-}
-
-fn attrs(key: &str) -> HashMap<&str, &str> {
-    let mut a = HashMap::new();
-    a.insert("key", key);
-    a
-}
-
-fn lookup(key: &str) -> Result<Option<String>, gtk::glib::Error> {
-    libsecret::password_lookup_sync(Some(&schema()), attrs(key), gtk::gio::Cancellable::NONE).map(|o| o.map(|s| s.to_string()))
+fn lookup(key: &str) -> Result<Option<String>, store::Error> {
+    store::lookup(crate::settings::APP_ID, key)
 }
 
 pub fn healthcheck() -> Option<ServiceError> {
-    let err = match lookup("dummy_key") {
-        Ok(_) => return None,
-        Err(e) => e.to_string(),
-    };
-    if err.contains("name is not activatable") || err.contains("ServiceUnknown") || err.contains("was not provided by any .service files") {
-        return Some(ServiceError {
-            title: tr("Secret Service Unavailable"),
-            body: tr("No secret service provider is available.\n\nSDAT will not be able to store any authentication-related data and you will not be able to sign in.\n\nPlease install a secret service provider such as GNOME Keyring or KDE Wallet."),
-            fatal: false,
-        });
-    }
-    if err.contains("user interaction failed") {
-        return Some(ServiceError {
-            title: tr("Secret Service Issue"),
-            body: tr("Your secret service provider was found, but refused to interact with SDAT.\n\nThis could because you cancelled a prompt or, if you are using a Flatpak, the provider not implementing the XDG Secret Portal service.\n\nSDAT will not be able to store any authentication-related data and you will not be able to sign in."),
-            fatal: false,
-        });
-    }
-    Some(ServiceError {
-        title: tr("Secret Service Error"),
-        body: trf("An unknown error occurred when checking for a secret service provider.\n\nSigning in may or may not work. Please see the raw error message for more details:\n\n%s", &[&err]),
-        fatal: false,
-    })
+    store::healthcheck()
 }
 
 pub fn has_refresh_token() -> bool {
@@ -151,19 +110,12 @@ pub fn get_refresh_token() -> String {
 }
 
 fn set_refresh_token(token: &str) -> anyhow::Result<()> {
-    libsecret::password_store_sync(
-        Some(&schema()),
-        attrs(REFRESH_TOKEN_KEY),
-        Some("default"),
-        "SDAT TIDAL Refresh Token",
-        token,
-        gtk::gio::Cancellable::NONE,
-    )?;
+    store::store(crate::settings::APP_ID, REFRESH_TOKEN_KEY, "SDAT TIDAL Refresh Token", token)?;
     Ok(())
 }
 
 fn delete_refresh_token() -> anyhow::Result<()> {
-    libsecret::password_clear_sync(Some(&schema()), attrs(REFRESH_TOKEN_KEY), gtk::gio::Cancellable::NONE).map_err(|e| {
+    store::clear(crate::settings::APP_ID, REFRESH_TOKEN_KEY).map_err(|e| {
         log::error!("error deleting refresh token from keyring: {e}");
         anyhow::anyhow!(e)
     })

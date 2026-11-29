@@ -537,12 +537,14 @@ pub fn user_play_pause() {
     }
 }
 
+#[cfg(unix)]
 pub fn user_play() {
     if !run(route(is_guest(), guest_control().get(), GuestCommand::Play)) {
         player::play();
     }
 }
 
+#[cfg(unix)]
 pub fn user_pause() {
     if !run(route(is_guest(), guest_control().get(), GuestCommand::Pause)) {
         player::pause();
@@ -575,6 +577,7 @@ pub fn host_track() -> Option<(u64, String)> {
 
 /// UI relative seek (`offset_ms`). For guests it is relative to the host's
 /// position, not the local one (which may differ by the accepted drift).
+#[cfg(unix)]
 pub fn user_seek_by(offset_ms: i64) -> bool {
     if !is_guest() {
         return false;
