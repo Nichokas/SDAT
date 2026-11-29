@@ -196,7 +196,8 @@ fun PlaylistView(id: String) {
     LaunchedEffect(model) { model.load() }
     LoadedPage(model.state, onRetry = model::load) { page ->
         val pl = page.playlist
-        val own = OwnPlaylists.contains(pl.id)
+        val editable = OwnPlaylists.contains(pl.id)
+        val own = OwnPlaylists.owns(pl.id)
         var showCollaborators by remember { mutableStateOf(false) }
         LaunchedEffect(pl.id) {
             Recents.add(LocalRecent(if (pl.isMix) LocalRecent.Kind.Mix else LocalRecent.Kind.Playlist, pl.id, pl.title, pl.creator.orEmpty(), pl.coverUrl))
@@ -212,11 +213,11 @@ fun PlaylistView(id: String) {
             footer = listOfNotNull(Fmt.summary(pl.trackCount, pl.durationSecs), Fmt.updated(pl.updatedAt)).joinToString("\n"),
             favourite = playlistFavourite(pl.isMix, own)?.let { it to pl.id },
             numbered = false,
-            ownPlaylistId = if (own) pl.id else null,
+            ownPlaylistId = if (editable) pl.id else null,
             onRemoved = model::removed,
             paginationError = page.paginationError,
             onRetryMore = model::retryMore,
-            onCollaborators = if (own) ({ showCollaborators = true }) else null,
+            onCollaborators = if (editable) ({ showCollaborators = true }) else null,
         )
         if (showCollaborators) CollaboratorsSheet(pl) { showCollaborators = false }
     }

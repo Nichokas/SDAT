@@ -669,6 +669,8 @@ pub struct OwnPlaylist {
     pub id: String,
     pub name: String,
     pub number_of_items: i64,
+    /// False for a playlist the user joined: it is someone else's, though the user may edit it.
+    pub owned: bool,
 }
 
 /// A page of items and the cursor of the next one.
@@ -732,9 +734,10 @@ fn editable_playlists(owned: Vec<openapi::PlaylistData>, joined: Vec<openapi::Pl
     let mut seen = std::collections::HashSet::new();
     owned
         .into_iter()
-        .chain(joined)
-        .filter(|p| seen.insert(p.id.clone()))
-        .map(|p| OwnPlaylist { id: p.id, name: p.attributes.name, number_of_items: p.attributes.number_of_items })
+        .map(|p| (p, true))
+        .chain(joined.into_iter().map(|p| (p, false)))
+        .filter(|(p, _)| seen.insert(p.id.clone()))
+        .map(|(p, owned)| OwnPlaylist { id: p.id, name: p.attributes.name, number_of_items: p.attributes.number_of_items, owned })
         .collect()
 }
 
@@ -1004,7 +1007,7 @@ mod playlist_tests {
     fn editable_playlists_list_owned_first_without_repeats() {
         let playlist = |id: &str, name: &str| openapi::PlaylistData { id: id.into(), attributes: openapi::PlaylistAttributes { name: name.into(), ..Default::default() }, ..Default::default() };
         let all = editable_playlists(vec![playlist("a", "Mine"), playlist("b", "Also mine")], vec![playlist("c", "Joined"), playlist("a", "Mine, as collaborator")]);
-        assert_eq!(all.iter().map(|p| (p.id.as_str(), p.name.as_str())).collect::<Vec<_>>(), [("a", "Mine"), ("b", "Also mine"), ("c", "Joined")]);
+        assert_eq!(all.iter().map(|p| (p.id.as_str(), p.name.as_str(), p.owned)).collect::<Vec<_>>(), [("a", "Mine", true), ("b", "Also mine", true), ("c", "Joined", false)]);
     }
 
     #[test]

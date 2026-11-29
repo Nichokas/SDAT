@@ -270,7 +270,7 @@ mod tests {
     use super::*;
 
     fn pl(id: &str, name: &str) -> OwnPlaylist {
-        OwnPlaylist { id: id.into(), name: name.into(), number_of_items: 3 }
+        OwnPlaylist { id: id.into(), name: name.into(), number_of_items: 3, owned: true }
     }
 
     fn labels(menu: &gio::Menu) -> Vec<String> {

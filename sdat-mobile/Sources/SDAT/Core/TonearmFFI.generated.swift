@@ -7797,13 +7797,21 @@ public struct OwnPlaylist: Equatable, Hashable {
     public var id: String
     public var name: String
     public var trackCount: Int64
+    /**
+     * False for a playlist the user joined as a collaborator.
+     */
+    public var owned: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, name: String, trackCount: Int64) {
+    public init(id: String, name: String, trackCount: Int64, 
+        /**
+         * False for a playlist the user joined as a collaborator.
+         */owned: Bool) {
         self.id = id
         self.name = name
         self.trackCount = trackCount
+        self.owned = owned
     }
 
     
@@ -7824,7 +7832,8 @@ public struct FfiConverterTypeOwnPlaylist: FfiConverterRustBuffer {
             try OwnPlaylist(
                 id: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
-                trackCount: FfiConverterInt64.read(from: &buf)
+                trackCount: FfiConverterInt64.read(from: &buf), 
+                owned: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -7832,6 +7841,7 @@ public struct FfiConverterTypeOwnPlaylist: FfiConverterRustBuffer {
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterInt64.write(value.trackCount, into: &buf)
+        FfiConverterBool.write(value.owned, into: &buf)
     }
 }
 

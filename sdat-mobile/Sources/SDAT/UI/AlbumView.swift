@@ -111,14 +111,14 @@ struct PlaylistView: View {
             if let pl {
                 DetailPage(
                     title: pl.title,
-                    subtitle: own.contains(pl.id) ? "My playlist" : [pl.creator, pl.isMix ? "Mix" : "Playlist"].compactMap { $0 }.joined(separator: " · "),
+                    subtitle: own.owns(pl.id) ? "My playlist" : [pl.creator, pl.isMix ? "Mix" : "Playlist"].compactMap { $0 }.joined(separator: " · "),
                     subtitleRoute: nil,
                     cover: pl.coverUrlLarge ?? pl.coverUrl,
                     mosaic: mosaicCovers,
                     tracks: tracks,
                     loadingMore: loadingMore,
                     footer: [Fmt.summary(count: pl.trackCount, secs: pl.durationSecs), Fmt.updated(pl.updatedAt)].compactMap { $0 }.joined(separator: "\n"),
-                    favourite: own.contains(pl.id) ? nil : (pl.isMix ? .mix : .playlist, pl.id),
+                    favourite: own.owns(pl.id) ? nil : (pl.isMix ? .mix : .playlist, pl.id),
                     numbered: false,
                     ownPlaylistId: own.contains(pl.id) ? pl.id : nil,
                     onRemoved: { itemId in tracks.removeAll { $0.playlistItemId == itemId } },
