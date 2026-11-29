@@ -17,6 +17,7 @@ struct RootView: View {
     var body: some View {
         @Bindable var chrome = chrome
         @Bindable var lastFm = LastFmAccount.shared
+        @Bindable var importer = SpotifyImporter.shared
         TabView(selection: $chrome.tab) {
             Tab(value: AppTab.discover) {
                 NavigationStack(path: chrome.binding(.discover)) { DiscoverView().routes() }
@@ -43,6 +44,12 @@ struct RootView: View {
         // While the player is up, PlayerSheet presents the picker: a second sheet here would replace it.
         .sheet(item: Binding(get: { chrome.showPlayer ? nil : chrome.playlistPickerTrack },
                              set: { chrome.playlistPickerTrack = $0 })) { t in PlaylistPicker(track: t) }
+        .sheet(item: $importer.sheet) { kind in
+            switch kind {
+            case .playlist: SpotifyImportSheet()
+            case .likedSongs: LikedSongsImportSheet()
+            }
+        }
         .sheet(item: $lastFm.authPage, onDismiss: { LastFmAccount.shared.finish() }) { u in SafariView(url: u.url).ignoresSafeArea() }
         .alert("Playback error", isPresented: Binding(
             get: { player.error != nil },
@@ -86,7 +93,11 @@ private struct BottomChrome: View {
         let on = hasMini && !chrome.inDetail
         let m = MorphProbe(t: on ? chrome.morphT : 0, W: W)
         let banner = HandoffHub.shared.showsBanner && !chrome.inSettings ? HandoffHub.shared.elsewhere : nil
+        let pill = SpotifyImportPill.shows(SpotifyImporter.shared) && !chrome.inSettings
         VStack(spacing: Self.bannerGap) {
+            if pill {
+                SpotifyImportPill().transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             if let banner {
                 HandoffBanner(elsewhere: banner).transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -105,6 +116,7 @@ private struct BottomChrome: View {
         .padding(.bottom, 12)
         .animation(Motion.bar, value: ChromeState(detail: chrome.inDetail, mini: hasMini))
         .animation(Motion.bar, value: banner == nil)
+        .animation(Motion.bar, value: pill)
     }
 
     static let bannerGap: CGFloat = 10
@@ -418,19 +430,22 @@ struct PlaylistPicker: View {
 
 private struct ChromeState: Equatable { var detail, mini: Bool }
 
-/// Bottom inset under the bar, plus the Handoff banner while it shows.
+/// Bottom inset under the bar, plus the Handoff banner and the import pill while they show.
 private struct BottomSpace: View {
     var body: some View {
         Color.clear.frame(height: 78 + BottomSpace.banner)
     }
 
-    /// Height the Handoff banner adds above the bar, 0 while hidden.
+    /// Height the Handoff banner and the import pill add above the bar, 0 while hidden.
     @MainActor static var banner: CGFloat {
-        HandoffHub.shared.showsBanner && !Chrome.shared.inSettings ? HandoffBanner.height + BottomChrome.bannerGap : 0
+        guard !Chrome.shared.inSettings else { return 0 }
+        let handoff = HandoffHub.shared.showsBanner ? HandoffBanner.height + BottomChrome.bannerGap : 0
+        let pill = SpotifyImportPill.shows(SpotifyImporter.shared) ? SpotifyImportPill.height + BottomChrome.bannerGap : 0
+        return handoff + pill
     }
 }
 
-/// Height of the bottom chrome above the safe area: the bar plus the Handoff banner while it shows.
+/// Height of the bottom chrome above the safe area: the bar plus the Handoff banner and import pill while they show.
 @MainActor var bottomChromeHeight: CGFloat { 90 + BottomSpace.banner }
 
 /// Bottom-bar motion: native ease-in/ease-out springs, a little slower through the middle.

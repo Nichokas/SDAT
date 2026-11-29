@@ -126,6 +126,12 @@ struct TrackFavouriteChange {
 global_signal!(fn track_favourite_changed() -> Signal<TrackFavouriteChange> = Signal::default());
 global_signal!(pub(crate) fn track_favourites_available() -> State<bool> = State::new(state::signed_in_changed().get()));
 
+/// Makes every track heart ask again, after favourites changed outside them.
+pub(crate) fn recheck_track_favourites() {
+    let available = track_favourites_available();
+    available.set(available.get());
+}
+
 thread_local! {
     static TRACK_WRITES: RefCell<HashSet<(u64, String)>> = RefCell::default();
 }

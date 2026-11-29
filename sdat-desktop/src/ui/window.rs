@@ -17,6 +17,7 @@ use crate::{api, model, player, router, secrets, settings, state};
 thread_local! {
     static WINDOW: RefCell<Option<adw::ApplicationWindow>> = const { RefCell::new(None) };
     static ACCOUNT_CHANGING: Cell<bool> = const { Cell::new(false) };
+    static TOASTS: RefCell<Option<adw::ToastOverlay>> = const { RefCell::new(None) };
 }
 
 enum AccountChangeStatus {
@@ -51,12 +52,28 @@ impl Drop for AccountChangeGuard {
     }
 }
 
+pub fn account_changing() -> bool {
+    ACCOUNT_CHANGING.get()
+}
+
 pub fn window() -> Option<adw::ApplicationWindow> {
     WINDOW.with(|w| w.borrow().clone())
 }
 
 pub fn toast(msg: &str) {
     player::toasts().notify(&msg.to_string());
+}
+
+/// A toast that stays until dismissed, with a button that runs `on_click`.
+pub fn toast_with_button(msg: &str, button: &str, on_click: impl Fn() + 'static) -> adw::Toast {
+    let t = adw::Toast::builder().title(msg).button_label(button).timeout(0).build();
+    t.connect_button_clicked(move |_| on_click());
+    TOASTS.with_borrow(|overlay| {
+        if let Some(overlay) = overlay {
+            overlay.add_toast(t.clone());
+        }
+    });
+    t
 }
 
 fn accel(app: &adw::Application, action: &str, accels: &[String]) {
@@ -235,6 +252,7 @@ fn build(app: &adw::Application, window: &adw::ApplicationWindow) -> gtk::Widget
         t.set_timeout(3);
         o.add_toast(t);
     });
+    TOASTS.set(Some(toasts.clone()));
     toasts.upcast()
 }
 
@@ -325,6 +343,7 @@ fn build_sidebar_header(app: &adw::Application, window: &adw::ApplicationWindow)
     menu.append(Some(&tr("Sign In…")), Some("win.sign-in"));
     menu.append(Some(&tr("Set as Default Page")), Some("win.set-as-default"));
     menu.append(Some(&tr("Import Spotify Playlist…")), Some("win.import-spotify"));
+    menu.append(Some(&tr("Import Spotify Liked Songs…")), Some("win.import-spotify-liked-songs"));
     menu.append(Some(&tr("Transfer Library…")), Some("win.transfer-library"));
     menu.append(Some(&tr("Keyboard Shortcuts")), Some("app.shortcuts"));
     menu.append(Some(&tr("Preferences")), Some("app.preferences"));
@@ -359,6 +378,7 @@ fn build_sidebar_header(app: &adw::Application, window: &adw::ApplicationWindow)
     accel(app, "win.main-menu", &["F10".into()]);
     header.pack_end(&mb);
     header.pack_end(&RouteButton::new("feed", false).icon("bell-outline-symbolic").tooltip(&tr("Feed")).button);
+    header.pack_end(&crate::ui::components::spotify_import::indicator());
     header.upcast()
 }
 
@@ -508,6 +528,7 @@ async fn update_session(refresh_token: Option<String>) -> anyhow::Result<Account
     // The keyring worker can finish after its caller stops waiting.
     glib::spawn_future_local(async move {
         let was_signed_in = state::signed_in_changed().get();
+        crate::ui::components::spotify_import::forget();
         if was_signed_in {
             // Detach with the old account's credentials before replacing them.
             crate::handoff::stop();
@@ -574,7 +595,13 @@ fn install_actions(app: &adw::Application, window: &adw::ApplicationWindow) {
     let ww = wa.clone();
     window.add_action(&simple("import-spotify", move || {
         if let Some(w) = ww() {
-            crate::ui::components::spotify_import::present(&w);
+            crate::ui::components::spotify_import::present_playlist(&w);
+        }
+    }));
+    let ww = wa.clone();
+    window.add_action(&simple("import-spotify-liked-songs", move || {
+        if let Some(w) = ww() {
+            crate::ui::components::spotify_import::present_liked_songs(&w);
         }
     }));
     let ww = wa.clone();

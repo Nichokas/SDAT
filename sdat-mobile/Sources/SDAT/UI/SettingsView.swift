@@ -7,7 +7,6 @@ struct SettingsView: View {
     @Environment(Player.self) private var player
     @Environment(\.openURL) private var openURL
     @State private var confirmLogout = false
-    @State private var showSpotifyImport = false
     @State private var showTransfer = false
     @State private var listenBrainzToken = ""
     @State private var confirmErase = false
@@ -66,9 +65,12 @@ struct SettingsView: View {
                 if prefs.scrobbleListenBrainz { listenBrainzRow }
             }
 
-            Section("Library") {
-                Button("Import Spotify playlist") { showSpotifyImport = true }
+            Section {
+                Button("Import Spotify playlist") { SpotifyImporter.shared.sheet = .playlist }
+                Button("Import Spotify Liked Songs") { SpotifyImporter.shared.sheet = .likedSongs }
                 Button("Transfer Library") { showTransfer = true }
+            } header: { Text("Library") } footer: {
+                Text("Liked Songs come from the file Spotify sends with your account data.")
             }
 
             Section {
@@ -103,7 +105,6 @@ struct SettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { automatic = await automaticCountry() }
         .onAppear { cache.refresh() }
-        .sheet(isPresented: $showSpotifyImport) { SpotifyImportSheet() }
         .sheet(isPresented: $showTransfer) { TransferLibrarySheet() }
         .confirmationDialog("Erase all app data?", isPresented: $confirmErase, titleVisibility: .visible) {
             Button("Erase everything", role: .destructive) { session.eraseAll() }

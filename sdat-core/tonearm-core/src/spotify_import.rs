@@ -1,26 +1,28 @@
-//! Copies a Spotify playlist into a new TIDAL playlist of the signed-in user.
+//! Copies a Spotify playlist into a new TIDAL playlist of the signed-in user, or the Liked
+//! Songs of a Spotify data export into the user's favourite tracks.
 //!
 //! A track is matched by its ISRC, the recording's identifier on both services. A track
 //! TIDAL does not have under that ISRC is searched by title and artist instead, and taken
 //! only when title, an artist and the length agree.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use crate::api::{self, openapi};
 use crate::error::{bail, CoreError, CoreResult as Result};
 use crate::spotify::{self, SpotifyPlaylist, SpotifyTrack};
+use crate::state;
 
 /// Longest difference in length between the same recording on both services.
 const LENGTH_TOLERANCE: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
-    /// Reading the playlist from Spotify.
+    /// Reading the tracks from Spotify.
     Reading,
-    /// Finding its tracks on TIDAL.
+    /// Finding them on TIDAL.
     Matching,
-    /// Writing the TIDAL playlist.
+    /// Writing the TIDAL playlist or favourites.
     Saving,
 }
 
@@ -44,6 +46,22 @@ pub struct Report {
     pub skipped: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LikedSongsReport {
+    /// Tracks added to the favourites.
+    pub added: usize,
+    /// Matched tracks the favourites already had.
+    pub already: usize,
+    /// `Artist – Title` of each song TIDAL does not have or refused to add.
+    pub missing: Vec<String>,
+    /// Entries that are not catalogue tracks (local files) or that Spotify no longer has.
+    pub skipped: usize,
+}
+
+fn cancelled_error() -> CoreError {
+    CoreError::Cancelled("Spotify import cancelled".into())
+}
+
 /// Imports the public Spotify playlist behind `link` (see [`spotify::playlist_id`]).
 ///
 /// `cancelled` is polled between requests until [`Stage::Saving`], which always finishes:
@@ -62,14 +80,101 @@ pub fn import_playlist(source: &SpotifyPlaylist, progress: &dyn Fn(Progress), ca
     if source.tracks.is_empty() {
         bail!("The Spotify playlist has no tracks.");
     }
-    let stop = || if cancelled() { Err(CoreError::Cancelled("Spotify import cancelled".into())) } else { Ok(()) };
+    let (found, missing) = match_tracks(&source.tracks, progress, cancelled)?;
+    let matched: Vec<&str> = found.iter().flatten().map(String::as_str).collect();
+    if matched.is_empty() {
+        bail!("TIDAL has none of the tracks of this playlist.");
+    }
 
-    let total = source.tracks.len();
+    // The account first: reading it can take a request, and a cancel during it must still count.
+    let account = api::account()?;
+    if cancelled() {
+        return Err(cancelled_error());
+    }
+    let saving = |done| progress(Progress { stage: Stage::Saving, done, total: matched.len() });
+    saving(0);
+    let name = if source.name.trim().is_empty() { "Spotify playlist" } else { source.name.trim() };
+    let playlist_id = api::playlist_create(&account, name, "Imported from Spotify")?;
+    for (i, chunk) in matched.chunks(api::PLAYLIST_TRACKS_PER_REQUEST).enumerate() {
+        api::playlist_add_tracks(&account, &playlist_id, chunk).map_err(|e| CoreError::Other(format!("The playlist \"{name}\" was created on TIDAL but is incomplete: {e}")))?;
+        saving(i * api::PLAYLIST_TRACKS_PER_REQUEST + chunk.len());
+    }
+    Ok(Report { playlist_id, name: name.to_owned(), imported: matched.len(), missing, skipped: source.skipped })
+}
+
+/// Adds the Liked Songs of `library`, the `YourLibrary.json` of a Spotify data export, to the
+/// signed-in user's favourite tracks.
+///
+/// Unlike a playlist import, a cancel stops it at any stage: each favourite is added on its
+/// own, and a later run skips the ones already added.
+pub fn import_spotify_liked_songs(library: &[u8], progress: &(dyn Fn(Progress) + Sync), cancelled: &(dyn Fn() -> bool + Sync)) -> Result<LikedSongsReport> {
+    api::client::user_bearer()?;
+    progress(Progress { stage: Stage::Reading, done: 0, total: 0 });
+    let source = spotify::fetch_liked_songs(library, &|done, total| progress(Progress { stage: Stage::Reading, done, total }), cancelled)?;
+    import_liked_songs(&source, progress, cancelled)
+}
+
+/// Adds the tracks of `source` that TIDAL has to the favourites, in the same order.
+pub fn import_liked_songs(source: &SpotifyPlaylist, progress: &dyn Fn(Progress), cancelled: &dyn Fn() -> bool) -> Result<LikedSongsReport> {
+    if source.tracks.is_empty() {
+        bail!("Spotify no longer has these songs.");
+    }
+    let (found, mut missing) = match_tracks(&source.tracks, progress, cancelled)?;
+    if cancelled() {
+        return Err(cancelled_error());
+    }
+    let account = api::account()?;
+    let Some((favourites, _)) = api::favourite_ids(account.user_id(), "")? else { bail!("TIDAL did not list your favourite tracks.") };
+    let mut seen: HashSet<&str> = favourites.track.iter().map(String::as_str).collect();
+    let mut already = 0;
+    // Two Spotify songs can be one TIDAL track, as a single and on its album.
+    let mut wanted: Vec<(&str, &SpotifyTrack)> = Vec::new();
+    for (id, track) in found.iter().zip(&source.tracks) {
+        let Some(id) = id else { continue };
+        if seen.insert(id) {
+            wanted.push((id, track));
+        } else {
+            already += 1;
+        }
+    }
+
+    let total = wanted.len();
+    progress(Progress { stage: Stage::Saving, done: 0, total });
+    let mut added = 0;
+    let saved = save_favourites(&account, &wanted, &mut added, &mut missing, progress, cancelled);
+    // A stopped import keeps the songs it added before it, so the cache must not hide them either.
+    if added > 0 {
+        state::TRACKS.bust();
+    }
+    saved.map(|()| LikedSongsReport { added, already, missing, skipped: source.skipped })
+}
+
+/// Adds `wanted` one at a time: TIDAL dates a favourite when it is added, and keeps that order.
+fn save_favourites(account: &api::Account, wanted: &[(&str, &SpotifyTrack)], added: &mut usize, missing: &mut Vec<String>, progress: &dyn Fn(Progress), cancelled: &dyn Fn() -> bool) -> Result<()> {
+    for (i, (id, track)) in wanted.iter().enumerate() {
+        if cancelled() {
+            return Err(cancelled_error());
+        }
+        match api::patiently(cancelled, || api::favourite_add(account, "tracks", id)) {
+            Ok(()) => *added += 1,
+            // 401 is the account's token and 429 outlasted `patiently`: the next song would fail the same way.
+            Err(CoreError::Http { status, .. }) if (400..500).contains(&status) && !matches!(status, 401 | 429) => missing.push(label(track)),
+            Err(e) => return Err(e),
+        }
+        progress(Progress { stage: Stage::Saving, done: i + 1, total: wanted.len() });
+    }
+    Ok(())
+}
+
+/// The TIDAL track of each of `tracks`, and the `Artist – Title` of each one TIDAL lacks.
+fn match_tracks(tracks: &[SpotifyTrack], progress: &dyn Fn(Progress), cancelled: &dyn Fn() -> bool) -> Result<(Vec<Option<String>>, Vec<String>)> {
+    let stop = || if cancelled() { Err(cancelled_error()) } else { Ok(()) };
+    let total = tracks.len();
     let matching = |done| progress(Progress { stage: Stage::Matching, done, total });
     matching(0);
     let mut by_isrc: HashMap<String, String> = HashMap::new();
     // In upper case, as `best_by_isrc` keys them.
-    let wanted: Vec<String> = source.tracks.iter().map(|t| t.isrc.to_ascii_uppercase()).collect();
+    let wanted: Vec<String> = tracks.iter().map(|t| t.isrc.to_ascii_uppercase()).collect();
     let mut isrcs: Vec<&str> = wanted.iter().map(String::as_str).filter(|i| !i.is_empty()).collect();
     isrcs.sort_unstable();
     isrcs.dedup();
@@ -83,7 +188,7 @@ pub fn import_playlist(source: &SpotifyPlaylist, progress: &dyn Fn(Progress), ca
     let mut missing = Vec::new();
     // A playlist can repeat a track; each one is searched once.
     let mut searched: HashMap<&SpotifyTrack, Option<String>> = HashMap::new();
-    for (track, id) in source.tracks.iter().zip(&mut found) {
+    for (track, id) in tracks.iter().zip(&mut found) {
         if id.is_some() {
             continue;
         }
@@ -96,28 +201,16 @@ pub fn import_playlist(source: &SpotifyPlaylist, progress: &dyn Fn(Progress), ca
             result
         };
         if id.is_none() {
-            missing.push(format!("{} – {}", track.artists.join(", "), track.title));
+            missing.push(label(track));
         }
         done += 1;
         matching(done);
     }
-    let matched: Vec<&str> = found.iter().flatten().map(String::as_str).collect();
-    if matched.is_empty() {
-        bail!("TIDAL has none of the tracks of this playlist.");
-    }
+    Ok((found, missing))
+}
 
-    // The account first: reading it can take a request, and a cancel during it must still count.
-    let account = api::account()?;
-    stop()?;
-    let saving = |done| progress(Progress { stage: Stage::Saving, done, total: matched.len() });
-    saving(0);
-    let name = if source.name.trim().is_empty() { "Spotify playlist" } else { source.name.trim() };
-    let playlist_id = api::playlist_create(&account, name, "Imported from Spotify")?;
-    for (i, chunk) in matched.chunks(api::PLAYLIST_TRACKS_PER_REQUEST).enumerate() {
-        api::playlist_add_tracks(&account, &playlist_id, chunk).map_err(|e| CoreError::Other(format!("The playlist \"{name}\" was created on TIDAL but is incomplete: {e}")))?;
-        saving(i * api::PLAYLIST_TRACKS_PER_REQUEST + chunk.len());
-    }
-    Ok(Report { playlist_id, name: name.to_owned(), imported: matched.len(), missing, skipped: source.skipped })
+fn label(track: &SpotifyTrack) -> String {
+    format!("{} – {}", track.artists.join(", "), track.title)
 }
 
 fn streamable(t: &openapi::TrackData) -> bool {

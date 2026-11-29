@@ -596,6 +596,26 @@ void uniffi_tonearm_ffi_fn_init_callback_vtable_importlistener(const UniffiVTabl
 void uniffi_tonearm_ffi_fn_method_importlistener_on_progress(uint64_t ptr, RustBuffer progress, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_CLONE_LIKEDSONGSIMPORT
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_CLONE_LIKEDSONGSIMPORT
+uint64_t uniffi_tonearm_ffi_fn_clone_likedsongsimport(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FREE_LIKEDSONGSIMPORT
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FREE_LIKEDSONGSIMPORT
+void uniffi_tonearm_ffi_fn_free_likedsongsimport(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIKEDSONGSIMPORT_CANCEL
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIKEDSONGSIMPORT_CANCEL
+void uniffi_tonearm_ffi_fn_method_likedsongsimport_cancel(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIKEDSONGSIMPORT_RUN
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIKEDSONGSIMPORT_RUN
+uint64_t uniffi_tonearm_ffi_fn_method_likedsongsimport_run(uint64_t ptr, uint64_t listener
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_CLONE_SPOTIFYIMPORT
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_CLONE_SPOTIFYIMPORT
 uint64_t uniffi_tonearm_ffi_fn_clone_spotifyimport(uint64_t handle, RustCallStatus *_Nonnull out_status
@@ -1148,6 +1168,11 @@ int8_t uniffi_tonearm_ffi_fn_func_is_spotify_playlist_link(RustBuffer link, Rust
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_SPOTIFY_IMPORT
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_SPOTIFY_IMPORT
 uint64_t uniffi_tonearm_ffi_fn_func_spotify_import(RustBuffer link, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_SPOTIFY_LIKED_SONGS_IMPORT
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_SPOTIFY_LIKED_SONGS_IMPORT
+uint64_t uniffi_tonearm_ffi_fn_func_spotify_liked_songs_import(RustBuffer library, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_ADD_TO_PLAYLIST
@@ -1831,6 +1856,12 @@ uint16_t uniffi_tonearm_ffi_checksum_func_spotify_import(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_SPOTIFY_LIKED_SONGS_IMPORT
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_SPOTIFY_LIKED_SONGS_IMPORT
+uint16_t uniffi_tonearm_ffi_checksum_func_spotify_liked_songs_import(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_ADD_TO_PLAYLIST
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_ADD_TO_PLAYLIST
 uint16_t uniffi_tonearm_ffi_checksum_func_add_to_playlist(void
@@ -2194,6 +2225,18 @@ uint16_t uniffi_tonearm_ffi_checksum_method_handoffobserver_on_event(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_IMPORTLISTENER_ON_PROGRESS
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_IMPORTLISTENER_ON_PROGRESS
 uint16_t uniffi_tonearm_ffi_checksum_method_importlistener_on_progress(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIKEDSONGSIMPORT_CANCEL
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIKEDSONGSIMPORT_CANCEL
+uint16_t uniffi_tonearm_ffi_checksum_method_likedsongsimport_cancel(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIKEDSONGSIMPORT_RUN
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIKEDSONGSIMPORT_RUN
+uint16_t uniffi_tonearm_ffi_checksum_method_likedsongsimport_run(void
     
 );
 #endif

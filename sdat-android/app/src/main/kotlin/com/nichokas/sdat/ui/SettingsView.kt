@@ -53,6 +53,7 @@ import com.nichokas.sdat.core.Region
 import com.nichokas.sdat.core.Route
 import com.nichokas.sdat.core.Secrets
 import com.nichokas.sdat.core.Session
+import com.nichokas.sdat.core.SpotifyImporter
 import com.nichokas.sdat.core.detail
 import com.nichokas.sdat.core.eraseAll
 import com.nichokas.sdat.core.label
@@ -83,7 +84,6 @@ fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashRe
     var confirmLogout by remember { mutableStateOf(false) }
     var confirmErase by remember { mutableStateOf(false) }
     var confirmClearCache by remember { mutableStateOf(false) }
-    var showSpotifyImport by remember { mutableStateOf(false) }
     var showTransfer by remember { mutableStateOf(false) }
     val lastFm = rememberLastFmConnect(prefs, secrets)
     var listenBrainzToken by remember { mutableStateOf("") }
@@ -185,9 +185,11 @@ fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashRe
         }
         item {
             Section("Library") {
-                ListRow("Import Spotify playlist", showTopSeparator = false, onClick = { showSpotifyImport = true })
+                ListRow("Import Spotify playlist", showTopSeparator = false, onClick = { SpotifyImporter.sheet = SpotifyImporter.Kind.PLAYLIST })
+                ListRow("Import Spotify Liked Songs", onClick = { SpotifyImporter.sheet = SpotifyImporter.Kind.LIKED_SONGS })
                 ListRow("Transfer library", onClick = { showTransfer = true })
             }
+            GroupedFooter("Liked Songs come from the file Spotify sends with your account data.")
         }
         item {
             Section("TIDAL") {
@@ -212,7 +214,6 @@ fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashRe
         item { Spacer(Modifier.navigationBarsPadding().height(86.dp)) }
     }
 
-    if (showSpotifyImport) SpotifyImportSheet(onDismiss = { showSpotifyImport = false })
     if (showTransfer) TransferLibrarySheet(onDismiss = { showTransfer = false })
     if (confirmErase) {
         Confirm("Erase all app data?", "This cannot be undone.", "Erase everything", onDismiss = { confirmErase = false }) {

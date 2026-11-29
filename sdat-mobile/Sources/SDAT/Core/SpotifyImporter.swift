@@ -1,72 +1,104 @@
 import Foundation
 
-/// One Spotify playlist import at a time; it keeps running while its sheet is closed.
+/// One Spotify import at a time, of a playlist or of the Liked Songs; it keeps running while its sheet is
+/// closed, and the pill above the bottom bar follows it and opens the sheet.
 @MainActor @Observable
 final class SpotifyImporter {
+    enum Kind: Identifiable {
+        case playlist, likedSongs
+        var id: Self { self }
+    }
+
+    enum Outcome {
+        case playlist(ImportReport)
+        case likedSongs(LikedSongsReport)
+    }
+
     enum State {
         case idle
-        /// `nil` until the core reports its first step.
-        case running(ImportProgress?)
-        case done(ImportReport)
-        case failed(String)
+        /// `progress` is `nil` until the core reports its first step.
+        case running(Kind, ImportProgress?)
+        case done(Outcome)
+        case failed(Kind, String)
     }
 
     static let shared = SpotifyImporter()
     private(set) var state = State.idle
-    private var running: SpotifyImport?
+    /// The sheet shown over the app, or `nil`.
+    var sheet: Kind?
+    /// Identifies the running import, so a cleared one reports nothing.
+    private var running: AnyObject?
+    private var cancelRunning: (() -> Void)?
 
-    func start(link: String) {
-        if case .running = state { return }
+    func startPlaylist(link: String) {
         let job = spotifyImport(link: link)
+        start(.playlist, job: job, cancel: job.cancel) { .playlist(try await job.run(listener: $0)) }
+    }
+
+    func startLikedSongs(library: Data) {
+        let job = spotifyLikedSongsImport(library: library)
+        start(.likedSongs, job: job, cancel: job.cancel) { .likedSongs(try await job.run(listener: $0)) }
+    }
+
+    private func start(_ kind: Kind, job: AnyObject, cancel: @escaping () -> Void, run: @escaping (ImportListener) async throws -> Outcome) {
+        if case .running = state { return }
         running = job
-        state = .running(nil)
+        cancelRunning = cancel
+        state = .running(kind, nil)
         Task {
             let result: State
             do {
-                result = .done(try await job.run(listener: ImportBridge(job: job)))
+                result = .done(try await run(ImportBridge(job: job, kind: kind)))
             } catch FfiError.Cancelled {
                 result = .idle
             } catch FfiError.Other(let detail) {
-                // The core words the import's own failures (a private playlist, nothing found) for the user.
-                result = .failed(detail)
+                // The core words the import's own failures (a private playlist, the wrong file) for the user.
+                result = .failed(kind, detail)
             } catch {
-                result = .failed(friendlyMessage(error))
+                result = .failed(kind, friendlyMessage(error))
             }
             // An import the account's sign-out cleared reports nothing to the next account.
             guard running === job else { return }
             running = nil
+            cancelRunning = nil
             state = result
-            // A failed import may have created its playlist too.
-            if case .idle = result {} else { await OwnPlaylists.shared.load(force: true) }
+            // A failed or cancelled import may have written part of its result too.
+            switch kind {
+            case .playlist: await OwnPlaylists.shared.load(force: true)
+            case .likedSongs: Favs.shared.forget()
+            }
         }
     }
 
     /// Sign-out: stops the import and forgets its result, which belong to the account.
     func clear() {
-        running?.cancel()
+        cancelRunning?()
         running = nil
+        cancelRunning = nil
         state = .idle
+        sheet = nil
     }
 
-    func cancel() { running?.cancel() }
+    func cancel() { cancelRunning?() }
 
-    /// Forgets a finished import, so the sheet asks for a link again.
+    /// Forgets a finished import, so its sheet asks for a link or a file again.
     func reset() {
         if case .running = state { return }
         state = .idle
     }
 
-    fileprivate func progressed(_ progress: ImportProgress, job: SpotifyImport) {
-        if running === job { state = .running(progress) }
+    fileprivate func progressed(_ progress: ImportProgress, kind: Kind, job: AnyObject) {
+        if running === job { state = .running(kind, progress) }
     }
 }
 
 /// Callbacks arrive on core threads; hop to the main actor.
 private final class ImportBridge: ImportListener, @unchecked Sendable {
-    private let job: SpotifyImport
-    init(job: SpotifyImport) { self.job = job }
+    private let job: AnyObject
+    private let kind: SpotifyImporter.Kind
+    init(job: AnyObject, kind: SpotifyImporter.Kind) { self.job = job; self.kind = kind }
     func onProgress(progress: ImportProgress) {
-        let job = job
-        Task { @MainActor in SpotifyImporter.shared.progressed(progress, job: job) }
+        let (job, kind) = (job, kind)
+        Task { @MainActor in SpotifyImporter.shared.progressed(progress, kind: kind, job: job) }
     }
 }
