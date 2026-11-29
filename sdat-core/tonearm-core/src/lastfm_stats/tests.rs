@@ -136,6 +136,11 @@ fn a_capped_history_checks_all_time_plays() {
     let all_time: BTreeMap<Key, u32> = [("Wren Okafor", 14), ("Saint Ivory", 11), ("Nova Reyes", 6)].iter().map(|&(n, p)| (fetch::key("", n), p)).collect();
     let new: Vec<&str> = compute::new_entries(&candidates, &history, Some(CappedCheck { all_time: &all_time, since: &since })).iter().map(|e| e.name.as_str()).collect();
     assert_eq!(new, ["Wren Okafor", "Nova Reyes", "The Lanterns"]);
+    // A capped chart since the period's start that leaves Wren Okafor out still counts the period's own plays.
+    let mut since = artists(&[]);
+    since.entries = (0..CHART_CAP).map(|i| entry("", &format!("Other Band {i}"), 20)).collect();
+    let new: Vec<&str> = compute::new_entries(&candidates, &history, Some(CappedCheck { all_time: &all_time, since: &since })).iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(new, ["Wren Okafor", "The Lanterns"]);
     // Albums and tracks absent from a capped history count as new.
     assert_eq!(compute::new_entries(&candidates, &history, None).len(), 4);
 }

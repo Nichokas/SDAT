@@ -113,7 +113,10 @@ pub fn new_entries<'a>(candidates: &'a [ChartEntry], history: &Chart, capped: Op
             if !history.is_capped() {
                 return true;
             }
-            capped.and_then(|c| c.all_time.get(&k)).is_none_or(|&all| all <= since.get(&k).copied().unwrap_or(0))
+            // A capped `since` chart can leave the artist out, so its plays in the period are the floor; plays after the
+            // period that the chart cut off can still hide a discovery.
+            let since = since.get(&k).copied().unwrap_or(0).max(c.plays);
+            capped.and_then(|c| c.all_time.get(&k)).is_none_or(|&all| all <= since)
         })
         .collect()
 }
