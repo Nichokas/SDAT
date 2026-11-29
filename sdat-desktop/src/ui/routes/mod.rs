@@ -1,4 +1,6 @@
 //! Port of `internal/ui/routes` and `internal/ui/pages`.
+mod stats;
+
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -34,6 +36,7 @@ pub fn register() {
     router::register("my-collection/artists", |_| my_artists());
     router::register("my-collection/playlists", |_| my_playlists());
     router::register("my-collection/tracks", |_| my_tracks());
+    stats::register();
 }
 
 fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {

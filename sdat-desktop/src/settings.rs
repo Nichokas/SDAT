@@ -271,6 +271,13 @@ pub fn listenbrainz_url() -> String {
 pub fn enable_lastfm() -> bool {
     scrobbling().boolean("enable-lastfm")
 }
+/// Turns scrobbling on unless the user already chose in Preferences.
+pub fn enable_lastfm_unless_chosen() {
+    let s = scrobbling();
+    if s.user_value("enable-lastfm").is_none() {
+        warn_on_err("enable-lastfm", s.set_boolean("enable-lastfm", true));
+    }
+}
 pub fn lastfm_token() -> String {
     scrobbling().string("lastfm-token").into()
 }

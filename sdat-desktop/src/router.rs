@@ -74,7 +74,7 @@ thread_local! {
 
 /// Top-level tabs whose loaded page is kept alive (widgets, data and scroll position).
 pub fn is_kept_route(path: &str) -> bool {
-    matches!(path, "home" | "explore" | "my-collection")
+    matches!(path, "home" | "explore" | "my-collection" | "stats")
 }
 
 /// Drops the kept pages (sign in/out, region change); the next visit reloads them.

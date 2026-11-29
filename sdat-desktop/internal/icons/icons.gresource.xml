@@ -43,6 +43,12 @@
   <file alias="skip-forward-large-symbolic.svg">scalable/actions/skip-forward-large-symbolic.svg</file>
   <file alias="speakers-symbolic.svg">scalable/actions/speakers-symbolic.svg</file>
   <file alias="speedometer5-symbolic.svg">scalable/actions/speedometer5-symbolic.svg</file>
+  <file alias="stats-down-symbolic.svg">scalable/actions/stats-down-symbolic.svg</file>
+  <file alias="stats-flame-symbolic.svg">scalable/actions/stats-flame-symbolic.svg</file>
+  <file alias="stats-night-symbolic.svg">scalable/actions/stats-night-symbolic.svg</file>
+  <file alias="stats-symbolic.svg">scalable/actions/stats-symbolic.svg</file>
+  <file alias="stats-time-symbolic.svg">scalable/actions/stats-time-symbolic.svg</file>
+  <file alias="stats-up-symbolic.svg">scalable/actions/stats-up-symbolic.svg</file>
   <file alias="user-trash-symbolic.svg">scalable/actions/user-trash-symbolic.svg</file>
   </gresource>
   <gresource prefix="/dev/dergs/Tonearm/icons/scalable/state/">

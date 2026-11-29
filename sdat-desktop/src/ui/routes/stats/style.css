@@ -1,0 +1,14 @@
+.stats-card { padding: 18px 20px; }
+.stats-card.stats-list { padding: 16px 10px 8px; }
+.stats-card.stats-list > box:first-child { margin: 0 10px; }
+.stats-fact { padding: 14px 16px; }
+.stats-number { font-size: 46px; font-weight: 800; letter-spacing: -1px; font-feature-settings: "tnum"; }
+.stats-pill { padding: 0 11px 0 9px; min-height: 28px; border-radius: 14px; background: alpha(currentColor, 0.07); font-size: 13px; font-weight: 600; }
+.stats-inset { padding: 10px 12px; border-radius: 10px; background: alpha(currentColor, 0.07); }
+.stats-row { padding: 0 12px 0 10px; border-radius: 10px; }
+.stats-you { background: alpha(currentColor, 0.07); }
+.stats-place { min-width: 48px; min-height: 48px; border-radius: 24px; background: var(--accent-bg-color); color: var(--accent-fg-color); font-size: 17px; font-weight: 800; }
+.stats-cover { border-radius: 6px; background: var(--sidebar-bg-color); }
+.stats-shelf .stats-cover { border-radius: 10px; }
+.stats-key-you { background: var(--accent-bg-color); border-radius: 3px; }
+.stats-key-previous { background: currentColor; border-radius: 2px; }
