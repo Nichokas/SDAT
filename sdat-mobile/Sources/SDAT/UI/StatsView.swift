@@ -60,7 +60,7 @@ struct StatsPageView: View {
             ClockCard(listening: l)
         }
         LoadCard(title: "Genres", state: page.genres, retry: { retry(.genres) }) { g in
-            GenresCard(genres: g, kind: selection.kind, current: selection.offset == 0)
+            GenresCard(genres: g, selection: selection)
         }
         TopArtists(items: o.topArtists)
         TopAlbums(items: o.topAlbums)
@@ -291,38 +291,67 @@ private struct ClockCard: View {
 
 private struct GenresCard: View {
     let genres: StatsGenres
-    let kind: StatsPeriodKind
-    let current: Bool
+    let selection: StatsSelection
+    @State private var periodOnly = false
 
     var body: some View {
         StatsCard(spacing: 10) {
-            CardHeader(title: "Genres", detail: "Last \(genres.points.count) \(kind.noun)s")
+            Text("Genres").font(.headline)
             if genres.series.isEmpty {
                 Text("Last.fm has no tags for these artists yet.").font(.subheadline).foregroundStyle(.secondary)
             } else {
-                GenreChart(points: genres.points, genres: genres.series)
-                HStack {
-                    if let first = genres.points.first { Text(start(first)) }
-                    Spacer()
-                    if current {
-                        Text("This \(kind.noun)")
-                    } else if let last = genres.points.last {
-                        Text(start(last))
-                    }
+                Picker("Genres", selection: $periodOnly) {
+                    Text("Last \(genres.points.count) \(kind.noun)s").tag(false)
+                    Text(selection.title).tag(true)
                 }
-                .font(.caption).foregroundStyle(.secondary)
-                FlowLayout(spacing: 14) {
-                    ForEach(genres.series.indices, id: \.self) { i in
-                        HStack(spacing: 6) {
-                            Circle().fill(StatsPalette.series[i % StatsPalette.series.count]).frame(width: 8, height: 8)
-                            Text(genres.series[i].name)
-                        }
-                        .font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
+                .pickerStyle(.segmented)
+                if periodOnly { shares } else { trend }
             }
         }
     }
+
+    private var kind: StatsPeriodKind { selection.kind }
+
+    @ViewBuilder private var trend: some View {
+        GenreChart(points: genres.points, genres: genres.series)
+        HStack {
+            if let first = genres.points.first { Text(start(first)) }
+            Spacer()
+            if selection.offset == 0 {
+                Text("This \(kind.noun)")
+            } else if let last = genres.points.last {
+                Text(start(last))
+            }
+        }
+        .font(.caption).foregroundStyle(.secondary)
+        FlowLayout(spacing: 14) {
+            ForEach(genres.series.indices, id: \.self) { i in
+                HStack(spacing: 6) {
+                    Circle().fill(color(i)).frame(width: 8, height: 8)
+                    Text(genres.series[i].name)
+                }
+                .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// The series come biggest in the selected period first, so their order and colours match the trend.
+    @ViewBuilder private var shares: some View {
+        let last = genres.series.map { Double($0.shares.last ?? 0) }
+        let most = max(last.max() ?? 1, 0.01)
+        ForEach(genres.series.indices, id: \.self) { i in
+            HStack(spacing: 10) {
+                Text(genres.series[i].name).font(.footnote).lineLimit(1).frame(width: 96, alignment: .leading)
+                ShareBar(value: last[i] / most, height: 14, radius: 4, minWidth: 4, track: false, color: color(i))
+                Text(StatsFmt.share(Float(last[i]))).font(.footnote).monospacedDigit().foregroundStyle(.secondary)
+                    .frame(width: 40, alignment: .trailing)
+            }
+            .accessibilityElement(children: .combine)
+        }
+        Text("Of the genres of \(selection.thisName)'s top artists, weighed by plays.").font(.caption).foregroundStyle(.secondary)
+    }
+
+    private func color(_ i: Int) -> Color { StatsPalette.series[i % StatsPalette.series.count] }
 
     private func start(_ secs: Int64) -> String {
         let d = StatsFmt.date(secs)

@@ -208,13 +208,14 @@ struct ShareBar: View {
     var radius: CGFloat = 3
     var minWidth: CGFloat = 0
     var track = true
+    var color = Color.blue
 
     var body: some View {
         GeometryReader { g in
             let w = g.size.width
             ZStack(alignment: .leading) {
                 if track { RoundedRectangle(cornerRadius: radius).fill(Color(.systemFill)) }
-                RoundedRectangle(cornerRadius: radius).fill(Color.blue)
+                RoundedRectangle(cornerRadius: radius).fill(color)
                     .frame(width: max(minWidth, w * Self.clamp(value)))
                 if let marker {
                     Rectangle().fill(Color.primary)
