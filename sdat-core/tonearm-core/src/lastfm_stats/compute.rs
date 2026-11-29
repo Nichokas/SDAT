@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use super::fetch::{Chart, ChartEntry, Key, Scrobble};
 use super::period::local_hour;
-use super::{Decade, FingerprintKind, FingerprintMetric, FriendStats, GenreSeries};
+use super::{Decade, FingerprintKind, FingerprintMetric, FriendStats, GenreSeries, Range};
 
 pub const MAX_HOUR_PAGES: u32 = 10;
 
@@ -14,6 +14,11 @@ pub fn clock_pages(total_pages: u32) -> (Vec<u32>, bool) {
         return ((1..=total_pages).collect(), false);
     }
     ((0..MAX_HOUR_PAGES).map(|i| 1 + i * (total_pages - 1) / (MAX_HOUR_PAGES - 1)).collect(), true)
+}
+
+/// Scrobbles in each of `bars`, counted from the scrobbles themselves.
+pub fn bar_counts(bars: &[Range], scrobbles: &[Scrobble]) -> Vec<u32> {
+    bars.iter().map(|b| scrobbles.iter().filter(|s| s.at.is_some_and(|t| b.from <= t && t < b.to)).count() as u32).collect()
 }
 
 /// Scrobbles per local hour. A sample is scaled up to `total` so the values stay scrobble counts.

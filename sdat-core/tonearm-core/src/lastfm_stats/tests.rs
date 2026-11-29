@@ -68,6 +68,14 @@ fn clock_buckets_by_local_hour_and_scales_a_sample() {
 }
 
 #[test]
+fn bars_count_the_scrobbles_from_their_start_up_to_their_end() {
+    let days = [Range { from: 0, to: 86_400 }, Range { from: 86_400, to: 172_800 }, Range { from: 172_800, to: 259_200 }];
+    let mut scrobbles = played_at(&[0, 86_399, 86_400, 100_000, 300_000]);
+    scrobbles.push(Scrobble { at: None, ..scrobbles[0].clone() });
+    assert_eq!(compute::bar_counts(&days, &scrobbles), [2, 2, 0]);
+}
+
+#[test]
 fn clock_reads_every_page_or_ten_spread_ones() {
     assert_eq!(compute::clock_pages(0), (vec![], false));
     assert_eq!(compute::clock_pages(4), (vec![1, 2, 3, 4], false));
