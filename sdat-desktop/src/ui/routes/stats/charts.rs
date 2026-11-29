@@ -85,23 +85,25 @@ pub fn bars(values: Vec<u32>, labels: &[String], description: &str) -> gtk::Box 
         }
     });
     chart.update_property(&[gtk::accessible::Property::Label(description)]);
-    // A month's 28 to 31 days each in a label-wide column would not fit a narrow window, so its few labels each
-    // span the days around their own and leave the columns narrow.
-    let row = gtk::Grid::new();
-    row.set_column_homogeneous(true);
-    let n = labels.len() as i32;
-    let reach = if n > 12 { 3 } else { 0 };
-    for (i, l) in (0..).zip(labels) {
-        if l.is_empty() {
-            continue;
-        }
-        let (from, to) = ((i - reach).max(0), (i + reach).min(n - 1));
-        let span = to - from + 1;
+    // Each label is centred under its bar as the row is allocated: a label-wide column per day would not let a
+    // month's 28 to 31 days fit a narrow window.
+    let row = gtk::Overlay::new();
+    row.set_child(Some(&label(" ").class("caption")));
+    let n = labels.len().max(1) as f64;
+    let mut marks = Vec::new();
+    for (i, l) in labels.iter().enumerate().filter(|(_, l)| !l.is_empty()) {
         let text = label(l).class("dimmed").class("caption");
-        text.set_xalign(((i - from) as f32 + 0.5) / span as f32);
-        text.set_hexpand(true);
-        row.attach(&text, from, 0, span, 1);
+        row.add_overlay(&text);
+        marks.push((text.upcast::<gtk::Widget>(), i as f64));
     }
+    row.connect_get_child_position(move |row, child| {
+        let &(_, i) = marks.iter().find(|(w, _)| w == child)?;
+        let (_, width, ..) = child.measure(gtk::Orientation::Horizontal, -1);
+        let (_, height, ..) = child.measure(gtk::Orientation::Vertical, width);
+        let full = f64::from(row.width());
+        let x = (full / n * (i + 0.5) - f64::from(width) / 2.0).clamp(0.0, (full - f64::from(width)).max(0.0));
+        Some(gdk::Rectangle::new(x.round() as i32, 0, width, height))
+    });
     let b = vstack(&[chart.upcast_ref(), row.upcast_ref()]);
     b.set_spacing(6);
     b
@@ -232,3 +234,4 @@ pub fn meter(fraction: f32, marker: Option<f32>, height: i32) -> gtk::DrawingAre
     m.set_valign(gtk::Align::Center);
     m.hexp(true)
 }
+
