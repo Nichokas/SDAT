@@ -530,7 +530,7 @@ fn render_png() {
         let node = snap.to_node().unwrap();
         let renderer = w.native().unwrap().renderer().unwrap();
         let tex = renderer.render_texture(&node, None);
-        tex.save_to_png(std::env::var("PROBE_PNG").unwrap_or_else(|_| "/tmp/tracklist.png".into())).unwrap();
+        tex.save_to_png(std::env::var_os("PROBE_PNG").map_or_else(|| std::env::temp_dir().join("tracklist.png"), std::path::PathBuf::from)).unwrap();
         win.close();
     });
 }

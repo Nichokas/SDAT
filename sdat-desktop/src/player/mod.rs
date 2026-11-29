@@ -3,7 +3,10 @@
 
 
 mod audio_cache;
+#[cfg(unix)]
 pub mod mpris;
+#[cfg(windows)]
+pub mod smtc;
 pub mod play_next;
 pub use tonearm_core::playqueue;
 pub mod quality;

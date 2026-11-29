@@ -575,6 +575,7 @@ pub fn host_track() -> Option<(u64, String)> {
 
 /// UI relative seek (`offset_ms`). For guests it is relative to the host's
 /// position, not the local one (which may differ by the accepted drift).
+#[cfg(unix)]
 pub fn user_seek_by(offset_ms: i64) -> bool {
     if !is_guest() {
         return false;
