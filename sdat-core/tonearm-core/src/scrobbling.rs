@@ -43,8 +43,8 @@ impl TrackMeta {
         TrackMeta {
             title: t.title().to_string(),
             // Only the main artist, as on iOS and Android: a joined credit counts as its own artist on Last.fm.
-            artist: t.artists.first().map(|a| a.name.clone()).unwrap_or_default(),
-            album: t.album.as_ref().map(|a| a.title.clone()).unwrap_or_default(),
+            artist: t.artists.first().map_or_default(|a| a.name.clone()),
+            album: t.album.as_ref().map_or_default(|a| a.title.clone()),
             url: t.url(),
             duration: t.duration(),
         }
@@ -367,12 +367,12 @@ mod tests {
 
     #[test]
     fn listenbrainz_payload() {
-        let v: serde_json::Value = serde_json::from_str(&listenbrainz_request(&meta(), None)).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&listenbrainz_request(&meta(), None)).expect("JSON");
         assert_eq!(v["listen_type"], "playing_now");
         assert!(v["payload"][0].get("listened_at").is_none());
         assert_eq!(v["payload"][0]["track_metadata"]["artist_name"], "A, B");
         assert_eq!(v["payload"][0]["track_metadata"]["additional_info"]["duration_ms"], 200_000);
-        let v: serde_json::Value = serde_json::from_str(&listenbrainz_request(&meta(), Some(5))).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&listenbrainz_request(&meta(), Some(5))).expect("JSON");
         assert_eq!(v["listen_type"], "single");
         assert_eq!(v["payload"][0]["listened_at"], 5);
     }

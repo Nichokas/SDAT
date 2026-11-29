@@ -256,8 +256,7 @@ fn optional<T>(r: Result<Option<T>>) -> Option<T> {
 fn with_images(chart: &Chart, known: &BTreeMap<fetch::Key, String>, lookup: impl Fn(&ChartEntry) -> Result<Option<String>> + Sync) -> Vec<Item> {
     let entries = top(chart, TOP_ITEMS);
     let looked_up = par_map(&entries[..entries.len().min(IMAGE_LOOKUPS)], |e| if known.contains_key(&e.key()) { None } else { optional(lookup(e)) });
-    let mut looked_up = looked_up.into_iter();
-    entries.iter().map(|e| item(e, known.get(&e.key()).cloned().or(looked_up.next().flatten()), None)).collect()
+    entries.iter().enumerate().map(|(i, e)| item(e, known.get(&e.key()).cloned().or_else(|| looked_up.get(i).cloned().flatten()), None)).collect()
 }
 
 /// The overview of `period`: totals, the period chart and the top lists, in about two rounds of requests.
@@ -347,10 +346,7 @@ fn discoveries(user: &str, range: Range, now: i64, charts: [&Chart; 3]) -> Resul
         (new_artists(user, artists, range.from, now), join(new_albums), join(new_tracks))
     });
     let new = new?;
-    let top_new_artist = match new.first() {
-        Some(a) => Some(item(a, optional(fetch::artist(&a.name)).and_then(|i| i.image), None)),
-        None => None,
-    };
+    let top_new_artist = new.first().map(|a| item(a, optional(fetch::artist(&a.name)).and_then(|i| i.image), None));
     let d = Discoveries {
         new_artists: compute::share(new.len(), artists.len()),
         new_albums: compute::share(new_albums?, albums.len()),
