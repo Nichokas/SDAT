@@ -18,6 +18,15 @@
       "category": "entertainment",
       "versions": [
         {
+          "version": "3.2.0",
+          "buildVersion": "28",
+          "date": "2026-11-29T21:28:48Z",
+          "localizedDescription": "## What's Changed\n* Desktop: replace the Tonearm turntable icon with the SDAT logo by @Nichokas in https://github.com/Nichokas/SDAT/pull/298\n* Add the Stats page to the desktop app by @Nichokas in https://github.com/Nichokas/SDAT/pull/297\n* Stats: name the previous period in comparisons on mobile by @Nichokas in https://github.com/Nichokas/SDAT/pull/299\n* Import Spotify Liked Songs and run Spotify imports in the background by @Nichokas in https://github.com/Nichokas/SDAT/pull/300\n* Run the desktop app on Windows by @Nichokas in https://github.com/Nichokas/SDAT/pull/301\n* Share and join TIDAL collaborative playlists by @Nichokas in https://github.com/Nichokas/SDAT/pull/303\n* Open sdat:// links for tracks, albums, artists and playlists by @Nichokas in https://github.com/Nichokas/SDAT/pull/302\n* Open collaborative playlist invitations from sdat:// links and show them as QR codes by @Nichokas in https://github.com/Nichokas/SDAT/pull/304\n\n\n**Full Changelog**: https://github.com/Nichokas/SDAT/compare/v3.1.0...v3.2.0",
+          "downloadURL": "https://github.com/Nichokas/SDAT/releases/download/v3.2.0/SDAT-v3.2.0-unsigned.ipa",
+          "size": 12996323,
+          "minOSVersion": "26.0"
+        },
+        {
           "version": "3.1.0",
           "buildVersion": "27",
           "date": "2026-11-29T10:47:56Z",
@@ -234,11 +243,11 @@
           "minOSVersion": "26.0"
         }
       ],
-      "version": "3.1.0",
-      "versionDate": "2026-11-29T10:47:56Z",
-      "versionDescription": "## What's Changed\n* Stats: load the cards top to bottom and start with the app by @Nichokas in https://github.com/Nichokas/SDAT/pull/296\n\n\n**Full Changelog**: https://github.com/Nichokas/SDAT/compare/v3.0.0...v3.1.0",
-      "downloadURL": "https://github.com/Nichokas/SDAT/releases/download/v3.1.0/SDAT-v3.1.0-unsigned.ipa",
-      "size": 12778975
+      "version": "3.2.0",
+      "versionDate": "2026-11-29T21:28:48Z",
+      "versionDescription": "## What's Changed\n* Desktop: replace the Tonearm turntable icon with the SDAT logo by @Nichokas in https://github.com/Nichokas/SDAT/pull/298\n* Add the Stats page to the desktop app by @Nichokas in https://github.com/Nichokas/SDAT/pull/297\n* Stats: name the previous period in comparisons on mobile by @Nichokas in https://github.com/Nichokas/SDAT/pull/299\n* Import Spotify Liked Songs and run Spotify imports in the background by @Nichokas in https://github.com/Nichokas/SDAT/pull/300\n* Run the desktop app on Windows by @Nichokas in https://github.com/Nichokas/SDAT/pull/301\n* Share and join TIDAL collaborative playlists by @Nichokas in https://github.com/Nichokas/SDAT/pull/303\n* Open sdat:// links for tracks, albums, artists and playlists by @Nichokas in https://github.com/Nichokas/SDAT/pull/302\n* Open collaborative playlist invitations from sdat:// links and show them as QR codes by @Nichokas in https://github.com/Nichokas/SDAT/pull/304\n\n\n**Full Changelog**: https://github.com/Nichokas/SDAT/compare/v3.1.0...v3.2.0",
+      "downloadURL": "https://github.com/Nichokas/SDAT/releases/download/v3.2.0/SDAT-v3.2.0-unsigned.ipa",
+      "size": 12996323
     }
   ],
   "news": []
