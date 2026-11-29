@@ -81,7 +81,6 @@ import uniffi.tonearm_ffi.Quality
 import uniffi.tonearm_ffi.audioCacheLimitPresets
 import uniffi.tonearm_ffi.lastfmBeginAuth
 import uniffi.tonearm_ffi.lastfmFinishAuth
-import uniffi.tonearm_ffi.lastfmUsername
 
 /** iOS SettingsView: same sections, rows and confirmations. */
 @Composable
@@ -111,14 +110,13 @@ fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashRe
             browserOpened = false
             scope.launch {
                 try {
-                    val sk = lastfmFinishAuth(pending)
-                    if (sk == null) {
+                    val session = lastfmFinishAuth(pending)
+                    if (session == null) {
                         lastFmError = "Last.fm access wasn't approved."
                     } else {
-                        secrets.set(Secrets.LASTFM_SESSION, sk)
-                        val name = runCatching { lastfmUsername(sk) }.getOrNull() ?: "Last.fm"
-                        secrets.set(Secrets.LASTFM_USER, name)
-                        lastFmUser = name
+                        secrets.set(Secrets.LASTFM_SESSION, session.sessionKey)
+                        secrets.set(Secrets.LASTFM_USER, session.name)
+                        lastFmUser = session.name
                         lastFmError = null
                     }
                 } catch (e: CancellationException) {
