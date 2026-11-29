@@ -9,10 +9,6 @@ struct SettingsView: View {
     @State private var confirmLogout = false
     @State private var showSpotifyImport = false
     @State private var showTransfer = false
-    @State private var lastFmUser = Keychain.get("lastfm.user")
-    @State private var lastFmPending: LastFmAuth?
-    @State private var safariURL: IdentURL?
-    @State private var lastFmError: String?
     @State private var listenBrainzToken = ""
     @State private var confirmErase = false
     @State private var confirmClearCache = false
@@ -107,7 +103,6 @@ struct SettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { automatic = await automaticCountry() }
         .onAppear { cache.refresh() }
-        .sheet(item: $safariURL, onDismiss: finishLastFm) { u in SafariView(url: u.url).ignoresSafeArea() }
         .sheet(isPresented: $showSpotifyImport) { SpotifyImportSheet() }
         .sheet(isPresented: $showTransfer) { TransferLibrarySheet() }
         .confirmationDialog("Erase all app data?", isPresented: $confirmErase, titleVisibility: .visible) {
@@ -137,44 +132,18 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var lastFmRow: some View {
-        if let user = lastFmUser {
+        let lastFm = LastFmAccount.shared
+        if let user = lastFm.name {
             LabeledContent("Connected as", value: user)
-            Button("Disconnect Last.fm", role: .destructive) {
-                Keychain.set("lastfm.session", nil)
-                Keychain.set("lastfm.user", nil)
-                lastFmUser = nil
-            }
         } else {
-            Button(lastFmPending == nil ? "Connect Last.fm" : "Connecting…") {
-                Task {
-                    do {
-                        let auth = try await lastfmBeginAuth()
-                        guard let url = URL(string: auth.url) else { return }
-                        lastFmPending = auth
-                        safariURL = IdentURL(url: url)
-                    } catch { lastFmError = friendlyMessage(error) }
-                }
+            Button(lastFm.connecting ? "Connecting…" : (lastFm.hasSession ? "Reconnect Last.fm" : "Connect Last.fm")) {
+                lastFm.connect()
             }
-            .disabled(lastFmPending != nil)
-            if let lastFmError { ErrorBanner(text: lastFmError) }
+            .disabled(lastFm.connecting)
+            if let error = lastFm.error { ErrorBanner(text: error) }
         }
-    }
-
-    /// Called when the in-app Safari sheet closes: finish the Last.fm handshake.
-    private func finishLastFm() {
-        guard let pending = lastFmPending else { return }
-        Task {
-            defer { lastFmPending = nil }
-            do {
-                guard let session = try await lastfmFinishAuth(token: pending.token) else {
-                    lastFmError = "Last.fm access wasn't approved."
-                    return
-                }
-                Keychain.set("lastfm.session", session.sessionKey)
-                Keychain.set("lastfm.user", session.name)
-                lastFmUser = session.name
-                lastFmError = nil
-            } catch { lastFmError = friendlyMessage(error) }
+        if lastFm.hasSession {
+            Button("Disconnect Last.fm", role: .destructive) { lastFm.disconnect() }
         }
     }
 

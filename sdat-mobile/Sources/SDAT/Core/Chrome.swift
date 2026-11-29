@@ -9,11 +9,12 @@ enum Route: Hashable {
     case settings
     case diagnostics
     case downloads
+    case leaderboard
     case collectionTracks, collectionAlbums, collectionArtists, collectionPlaylists
     case explore(path: String, title: String)
 }
 
-enum AppTab: Hashable { case discover, search, collection }
+enum AppTab: Hashable { case discover, search, stats, collection }
 
 /// Navigation + bottom-chrome state shared by the tabs, the custom tab bar and the miniplayer.
 @MainActor @Observable
@@ -21,7 +22,7 @@ final class Chrome {
     static let shared = Chrome()
 
     var tab: AppTab = .discover
-    var paths: [AppTab: [Route]] = [.discover: [], .search: [], .collection: []]
+    var paths: [AppTab: [Route]] = [.discover: [], .search: [], .stats: [], .collection: []]
     /// Root list scrolled down: tab bar shrinks to a circle, miniplayer grows to a capsule.
     private(set) var collapsed = false
     /// Animated morph progress (0 expanded ... 1 collapsed); `Morph` derives the layout from it.

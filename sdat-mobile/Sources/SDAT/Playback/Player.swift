@@ -1415,6 +1415,7 @@ final class Player: LivePlaybackPort {
         if case FfiError.LastFm(code: 9, _) = error, Keychain.get("lastfm.session") == sk {
             Keychain.set("lastfm.session", nil)
             Keychain.set("lastfm.user", nil)
+            Task { @MainActor in LastFmAccount.shared.reload() }
         }
     }
 
