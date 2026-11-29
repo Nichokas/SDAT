@@ -4,9 +4,9 @@
 //! Blocking; the front end decides when to send (its listening clock) and runs
 //! these on a worker thread.
 
-use std::collections::BTreeMap;
-use std::sync::OnceLock;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::diag::net::send;
 use crate::error::{CoreError, CoreResult as Result};
@@ -225,6 +225,7 @@ pub fn lastfm_call(method: &str, extra: &[(&str, String)], post: bool, sign: boo
     p.insert("format".into(), "json".into());
     retrying(
         || {
+            lastfm_turn();
             let resp = if post {
                 send(http().post(LASTFM_API).form(&p))?
             } else {
@@ -237,22 +238,48 @@ pub fn lastfm_call(method: &str, extra: &[(&str, String)], post: bool, sign: boo
             }
             Ok(v)
         },
-        std::thread::sleep,
+        lastfm_hold,
     )
 }
 
-/// Last.fm errors that ask to try again: operation failed (8), temporarily unavailable (16), rate limit exceeded (29).
-const LASTFM_RETRY_CODES: [i64; 3] = [8, 16, 29];
+/// Last.fm allows five requests a second per IP, averaged over five minutes.
+const LASTFM_PER_SECOND: usize = 5;
+/// When the latest Last.fm requests went out or may go out, oldest first, at most `LASTFM_PER_SECOND` of them.
+static LASTFM_SENT: Mutex<VecDeque<Instant>> = Mutex::new(VecDeque::new());
 
-/// Runs `call`, and twice more with backoff when Last.fm asks to try again.
-fn retrying<T>(mut call: impl FnMut() -> Result<T>, sleep: impl Fn(Duration)) -> Result<T> {
-    let mut delay = Duration::from_secs(1);
-    for _ in 0..2 {
+/// Waits until this request is no more than the fifth in any second, across all threads.
+fn lastfm_turn() {
+    let at = {
+        let mut sent = LASTFM_SENT.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        let at = if sent.len() < LASTFM_PER_SECOND { now } else { sent.pop_front().map_or(now, |t| now.max(t + Duration::from_secs(1))) };
+        sent.push_back(at);
+        at
+    };
+    std::thread::sleep(at.saturating_duration_since(Instant::now()));
+}
+
+/// Holds every Last.fm request back for `delay`, not just the one that is retried.
+fn lastfm_hold(delay: Duration) {
+    let mut sent = LASTFM_SENT.lock().unwrap_or_else(PoisonError::into_inner);
+    let until = Instant::now() + delay.saturating_sub(Duration::from_secs(1));
+    sent.iter_mut().for_each(|t| *t = (*t).max(until));
+    sent.resize(LASTFM_PER_SECOND, until);
+}
+
+const LASTFM_RATE_LIMITED: i64 = 29;
+/// Last.fm errors that ask to try again: operation failed (8), temporarily unavailable (16), rate limit exceeded (29).
+const LASTFM_RETRY_CODES: [i64; 3] = [8, 16, LASTFM_RATE_LIMITED];
+
+/// Runs `call`, and twice more after `hold` when Last.fm asks to try again. A rate limit waits longer, since Last.fm
+/// averages it over minutes.
+fn retrying<T>(mut call: impl FnMut() -> Result<T>, hold: impl Fn(Duration)) -> Result<T> {
+    for attempt in 0..2 {
         match call() {
             Err(CoreError::LastFm { code, .. }) if LASTFM_RETRY_CODES.contains(&code) => {
+                let delay = Duration::from_secs(if code == LASTFM_RATE_LIMITED { 10 } else { 1 } << attempt);
                 log::warn!("Last.fm error {code}, retrying in {}s", delay.as_secs());
-                sleep(delay);
-                delay *= 2;
+                hold(delay);
             }
             r => return r,
         }
@@ -380,7 +407,7 @@ mod tests {
     #[test]
     fn lastfm_retries_only_transient_errors_twice() {
         let lastfm = |code| Err::<(), _>(CoreError::LastFm { code, message: String::new() });
-        for code in LASTFM_RETRY_CODES {
+        for (code, waits) in [(8, [1, 2]), (16, [1, 2]), (29, [10, 20])] {
             let mut calls = 0;
             let slept = std::cell::RefCell::new(vec![]);
             let r = retrying(
@@ -391,7 +418,7 @@ mod tests {
                 |d| slept.borrow_mut().push(d.as_secs()),
             );
             assert_eq!(r, lastfm(code));
-            assert_eq!((calls, slept.into_inner()), (3, vec![1, 2]));
+            assert_eq!((calls, slept.into_inner()), (3, waits.to_vec()));
         }
         let mut calls = 0;
         let r = retrying(
@@ -411,6 +438,23 @@ mod tests {
             drop,
         );
         assert_eq!((r, calls), (lastfm(6), 1));
+    }
+
+    #[test]
+    fn lastfm_sends_at_most_five_requests_a_second() {
+        let started = Instant::now();
+        for _ in 0..=LASTFM_PER_SECOND {
+            lastfm_turn();
+        }
+        assert!(started.elapsed() >= Duration::from_millis(990), "the sixth waited {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_hold_keeps_the_next_lastfm_request_back() {
+        let started = Instant::now();
+        lastfm_hold(Duration::from_millis(1500));
+        lastfm_turn();
+        assert!(started.elapsed() >= Duration::from_millis(1490), "waited {:?}", started.elapsed());
     }
 
     #[test]
