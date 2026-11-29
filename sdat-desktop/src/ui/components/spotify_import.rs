@@ -194,9 +194,10 @@ fn playlist_done(result: anyhow::Result<Report>) {
 }
 
 fn liked_songs_done(result: anyhow::Result<LikedSongsReport>) {
-    // Even a stopped import has added the songs before it: the open page may list them.
+    // Even a stopped import has added the songs before it: the open page and the hearts may show them.
     router::invalidate_kept_pages();
     router::refresh();
+    super::favourite_button::recheck_track_favourites();
     match result {
         Ok(report) => toast_with_button(&liked_songs_summary(&report), &tr("Details"), move || present_liked_songs_report(&report)),
         Err(e) => failed(&e, &tr("Could not import the Liked Songs")),

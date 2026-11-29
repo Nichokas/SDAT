@@ -88,8 +88,7 @@ object SpotifyImporter {
             close()
             if (!current) return@launch
             state = result
-            if (result is State.Idle) return@launch
-            // A failed import may have written part of its result too.
+            // A failed or cancelled import may have written part of its result too.
             when (kind) {
                 Kind.PLAYLIST -> OwnPlaylists.load(force = true)
                 Kind.LIKED_SONGS -> Favs.forget()

@@ -62,8 +62,7 @@ final class SpotifyImporter {
             running = nil
             cancelRunning = nil
             state = result
-            if case .idle = result { return }
-            // A failed import may have written part of its result too.
+            // A failed or cancelled import may have written part of its result too.
             switch kind {
             case .playlist: await OwnPlaylists.shared.load(force: true)
             case .likedSongs: Favs.shared.forget()

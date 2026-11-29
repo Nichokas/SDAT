@@ -138,21 +138,29 @@ pub fn import_liked_songs(source: &SpotifyPlaylist, progress: &dyn Fn(Progress),
     let total = wanted.len();
     progress(Progress { stage: Stage::Saving, done: 0, total });
     let mut added = 0;
-    // One at a time: TIDAL dates a favourite when it is added, and keeps that order.
-    for (i, (id, track)) in wanted.into_iter().enumerate() {
+    let saved = save_favourites(&account, &wanted, &mut added, &mut missing, progress, cancelled);
+    // A stopped import keeps the songs it added before it, so the cache must not hide them either.
+    if added > 0 {
+        state::TRACKS.bust();
+    }
+    saved.map(|()| LikedSongsReport { added, already, missing, skipped: source.skipped })
+}
+
+/// Adds `wanted` one at a time: TIDAL dates a favourite when it is added, and keeps that order.
+fn save_favourites(account: &api::Account, wanted: &[(&str, &SpotifyTrack)], added: &mut usize, missing: &mut Vec<String>, progress: &dyn Fn(Progress), cancelled: &dyn Fn() -> bool) -> Result<()> {
+    for (i, (id, track)) in wanted.iter().enumerate() {
         if cancelled() {
             return Err(cancelled_error());
         }
-        match api::patiently(cancelled, || api::favourite_add(&account, "tracks", id)) {
-            Ok(()) => added += 1,
+        match api::patiently(cancelled, || api::favourite_add(account, "tracks", id)) {
+            Ok(()) => *added += 1,
             // 401 is the account's token and 429 outlasted `patiently`: the next song would fail the same way.
             Err(CoreError::Http { status, .. }) if (400..500).contains(&status) && !matches!(status, 401 | 429) => missing.push(label(track)),
             Err(e) => return Err(e),
         }
-        progress(Progress { stage: Stage::Saving, done: i + 1, total });
+        progress(Progress { stage: Stage::Saving, done: i + 1, total: wanted.len() });
     }
-    state::TRACKS.bust();
-    Ok(LikedSongsReport { added, already, missing, skipped: source.skipped })
+    Ok(())
 }
 
 /// The TIDAL track of each of `tracks`, and the `Artist – Title` of each one TIDAL lacks.

@@ -10,6 +10,7 @@ use tonearm_core::auth::{self, TokenStore};
 use tonearm_core::config::{self, Config};
 use tonearm_core::spotify::{SpotifyPlaylist, SpotifyTrack};
 use tonearm_core::spotify_import::{import_liked_songs, LikedSongsReport, Stage};
+use tonearm_core::{CoreError, state};
 
 struct Local(String);
 
@@ -51,8 +52,6 @@ fn answer(request_line: &str, body: &str, writes: &Mutex<Vec<String>>) -> (&'sta
             {"id":"a","type":"artists","attributes":{"name":"Band"}}]}"#)
     } else if path.starts_with("/v2/searchResults?") {
         ("200 OK", r#"{"data":[{"id":"r"}]}"#)
-    } else if path.starts_with("/v1/users/7/favorites/ids?") {
-        ("200 OK", r#"{"ARTIST":[],"ALBUM":[],"PLAYLIST":[],"TRACK":["10"],"VIDEO":[]}"#)
     } else if request_line.starts_with("POST /v1/users/7/favorites/tracks?") {
         writes.lock().expect("writes").push(body.to_owned());
         // TIDAL refuses a track it does not offer in the account's country.
@@ -62,8 +61,18 @@ fn answer(request_line: &str, body: &str, writes: &Mutex<Vec<String>>) -> (&'sta
     }
 }
 
+/// The favourite tracks: 10, and each one the import added.
+fn favourite_ids(request_line: &str, writes: &Mutex<Vec<String>>) -> Option<String> {
+    request_line.starts_with("GET /v1/users/7/favorites/ids?").then(|| {
+        let writes = writes.lock().expect("writes");
+        let added = writes.iter().filter_map(|w| w.strip_prefix("trackIds=")?.split('&').next()).filter(|id| *id != "40");
+        let ids: Vec<String> = std::iter::once("10").chain(added).map(|id| format!(r#""{id}""#)).collect();
+        format!(r#"{{"ARTIST":[],"ALBUM":[],"PLAYLIST":[],"TRACK":[{}],"VIDEO":[]}}"#, ids.join(","))
+    })
+}
+
 #[test]
-fn adds_new_matches_in_order_and_reports_the_rest() {
+fn adds_new_matches_in_order_and_keeps_what_a_cancel_added() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock TIDAL");
     assert!(config::install(Box::new(Local(format!("http://{}", listener.local_addr().expect("mock address"))))));
     assert!(auth::install(Box::new(SignedIn)));
@@ -90,7 +99,12 @@ fn adds_new_matches_in_order_and_reports_the_rest() {
             }
             let mut body = vec![0; content_length];
             request.read_exact(&mut body).expect("read request body");
-            let (status, answer) = answer(&request_line, &String::from_utf8_lossy(&body), &recorded);
+            let (status, answer) = if let Some(ids) = favourite_ids(&request_line, &recorded) {
+                ("200 OK", ids)
+            } else {
+                let (status, answer) = answer(&request_line, &String::from_utf8_lossy(&body), &recorded);
+                (status, answer.to_owned())
+            };
             write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len())
                 .expect("write mock response");
         }
@@ -108,15 +122,20 @@ fn adds_new_matches_in_order_and_reports_the_rest() {
         ],
         skipped: 2,
     };
+    assert!(!state::TRACKS.contains("20").expect("favourites before the import"));
+    let stopped = import_liked_songs(&source, &|_| {}, &|| !writes.lock().expect("writes").is_empty());
+    assert!(matches!(stopped, Err(CoreError::Cancelled(_))), "a cancel stops the import: {stopped:?}");
+    assert!(state::TRACKS.contains("20").expect("favourites after the cancel"), "a song added before the cancel shows as a favourite");
+
     let stages = Mutex::new(Vec::new());
     let report = import_liked_songs(&source, &|p| stages.lock().expect("stages").push((p.stage, p.done, p.total)), &|| false).expect("import");
 
-    assert_eq!(report, LikedSongsReport { added: 2, already: 2, missing: vec!["Band – Third Song".into(), "Band – Fourth Song".into()], skipped: 2 });
+    assert_eq!(report, LikedSongsReport { added: 1, already: 3, missing: vec!["Band – Third Song".into(), "Band – Fourth Song".into()], skipped: 2 });
     assert_eq!(
         *writes.lock().expect("writes"),
         ["trackIds=20&onArtifactNotFound=FAIL", "trackIds=40&onArtifactNotFound=FAIL", "trackIds=50&onArtifactNotFound=FAIL"]
     );
     let stages = stages.into_inner().expect("stages");
     assert_eq!(stages.first(), Some(&(Stage::Matching, 0, 6)));
-    assert_eq!(stages.last(), Some(&(Stage::Saving, 3, 3)));
+    assert_eq!(stages.last(), Some(&(Stage::Saving, 2, 2)));
 }

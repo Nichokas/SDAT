@@ -23,8 +23,6 @@ const SPCLIENT: &str = "https://spclient.wg.spotify.com";
 const WORKERS: usize = 6;
 const ATTEMPTS: usize = 4;
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
-/// Liked songs whose embed pages are tried for a token: Spotify no longer has some of them.
-const TOKEN_TRACKS: usize = 10;
 
 /// A track of a Spotify playlist.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -83,8 +81,12 @@ pub(crate) fn fetch_playlist(id: &str, progress: &(dyn Fn(usize, usize) + Sync),
 pub(crate) fn fetch_liked_songs(library: &[u8], progress: &(dyn Fn(usize, usize) + Sync), cancelled: &(dyn Fn() -> bool + Sync)) -> Result<SpotifyPlaylist> {
     let entries = parse_library(library)?;
     let ids: Vec<&str> = entries.iter().filter_map(|uri| uri.strip_prefix("spotify:track:")).collect();
+    // Spotify has no embed page for a song it no longer has, so the token comes from the first it still has.
     let mut token = None;
-    for id in ids.iter().take(TOKEN_TRACKS) {
+    for id in &ids {
+        if cancelled() {
+            return Err(CoreError::Cancelled("Spotify import cancelled".into()));
+        }
         let embed = format!("track/{id}");
         if let Some(t) = fetch_token(&embed)? {
             token = Some((embed, t));
