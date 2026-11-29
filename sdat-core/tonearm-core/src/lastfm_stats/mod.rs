@@ -480,11 +480,13 @@ const ERR_LOGIN_REQUIRED: i64 = 17;
 fn person_stats(p: &Person, range: Range, previous: Range) -> Result<Option<(FriendStats, u32)>> {
     let stats = || -> Result<(FriendStats, u32)> {
         let artists = fetch::chart(&p.name, ChartKind::Artist, range)?;
+        // The chart's plays add up to the recent-tracks total unless Last.fm cut the chart off.
+        let scrobbles = if artists.is_capped() { fetch::total(&p.name, range)? } else { artists.entries.iter().map(|a| a.plays).sum() };
         let stats = FriendStats {
             name: p.name.clone(),
             image_url: p.image_url.clone(),
             is_you: p.is_you,
-            scrobbles: fetch::total(&p.name, range)?,
+            scrobbles,
             artists: len(&artists),
             rank: 0,
             previous_rank: 0,
