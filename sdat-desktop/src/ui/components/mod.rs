@@ -4,6 +4,7 @@ pub mod add_to_playlist;
 pub mod collaborators;
 pub mod favourite_button;
 pub mod horizontal_list;
+pub mod join_playlist;
 pub mod library_transfer;
 pub mod linking;
 pub mod media_card;
