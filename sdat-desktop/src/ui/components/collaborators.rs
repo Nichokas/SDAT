@@ -147,9 +147,9 @@ fn show(container: &gtk::Box, people: &People, playlist_id: &str) {
         People::Failed => {
             let message = label(&tr("Could not load the collaborators")).class("dimmed");
             let retry = gtk::Button::with_label(&tr("Try Again")).class("pill").halign(gtk::Align::Center);
-            let (id, container) = (playlist_id.to_owned(), container.downgrade());
+            let (id, weak) = (playlist_id.to_owned(), container.downgrade());
             retry.connect_clicked(move |_| {
-                if let Some(container) = container.upgrade() {
+                if let Some(container) = weak.upgrade() {
                     load_people(&id, &container);
                 }
             });
