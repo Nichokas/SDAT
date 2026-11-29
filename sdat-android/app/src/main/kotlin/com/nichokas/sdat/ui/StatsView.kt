@@ -113,8 +113,8 @@ fun StatsView(prefs: Preferences, secrets: Secrets) {
         clock = rememberStatsClock(stats.period.utcOffsetSecs),
         refreshing = stats.refreshing,
         onSelect = { Stats.selection = it },
-        onRetry = { stats.load() },
-        onRefresh = { stats.load(refresh = true) },
+        onRetry = { stats.reload() },
+        onRefresh = { stats.reload(refresh = true) },
         onLeaderboard = { Chrome.push(Route.Leaderboard) },
     )
 }

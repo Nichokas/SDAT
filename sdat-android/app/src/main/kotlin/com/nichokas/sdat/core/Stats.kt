@@ -14,6 +14,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import uniffi.tonearm_ffi.Decade
 import uniffi.tonearm_ffi.FfiException
@@ -106,8 +107,15 @@ class PeriodStats(
     private var job: Job? = null
 
     /** Does nothing while a load runs. */
-    fun load(refresh: Boolean = false): Job? {
-        if (job?.isActive == true) return null
+    fun load(): Job? = if (job?.isActive == true) null else start(refresh = false)
+
+    /** Replaces a running load: the sections load one after the other, so a retry or refresh would wait for all of them. */
+    fun reload(refresh: Boolean = false): Job {
+        job?.cancel()
+        return start(refresh)
+    }
+
+    private fun start(refresh: Boolean): Job {
         refreshing = refresh
         return scope.launch {
             try {
@@ -134,7 +142,8 @@ class PeriodStats(
                 section(sections.mainstream, refresh, { sections = sections.copy(mainstream = it) }) { source.mainstream(user, period) }
                 section(sections.leaderboard, refresh, { sections = sections.copy(leaderboard = it) }) { source.leaderboard(user, period) }
             } finally {
-                refreshing = false
+                // A replaced load ends after its successor started, and must not end that one's refresh.
+                if (job === coroutineContext.job) refreshing = false
             }
         }.also { job = it }
     }

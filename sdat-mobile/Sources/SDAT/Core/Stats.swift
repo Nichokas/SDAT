@@ -103,8 +103,9 @@ final class StatsStore {
     private func run(_ key: Key) async {
         requests &+= 1
         let id = requests
-        runs[key] = id
         guard await load(.overview, key) else { return }
+        // Claimed only now, so that a refresh whose overview fails leaves the run it interrupted going.
+        runs[key] = id
         pages[key]?.updatedAt = Date()
         for section in StatsSection.allCases.dropFirst() {
             guard runs[key] == id else { return }

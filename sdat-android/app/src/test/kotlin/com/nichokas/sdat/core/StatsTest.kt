@@ -40,11 +40,13 @@ private class FakeSource : StatsSource {
     val overviews = ArrayDeque<Any>()
     val failures = mutableMapOf<String, ArrayDeque<Exception>>()
     var overviewGate: CompletableDeferred<Unit>? = null
+    val gates = mutableMapOf<String, CompletableDeferred<Unit>>()
 
     fun fail(section: String, e: Exception = IllegalStateException()) = failures.getOrPut(section) { ArrayDeque() }.add(e)
 
-    private fun <T> answer(section: String, value: T): T {
+    private suspend fun <T> answer(section: String, value: T): T {
         calls += section
+        gates[section]?.await()
         failures[section]?.removeFirstOrNull()?.let { throw it }
         return value
     }
@@ -121,8 +123,26 @@ class StatsTest {
         assertTrue(stats.sections.leaderboard is Load.Failed)
         assertEquals(Load.Ready(mainstream), stats.sections.mainstream)
         source.calls.clear()
-        stats.load()?.join()
+        stats.reload().join()
         assertEquals(listOf("leaderboard"), source.calls)
+        assertEquals(Load.Ready(board), stats.sections.leaderboard)
+    }
+
+    @Test fun aRetryDoesNotWaitForTheSectionsStillLoading() = runBlocking {
+        source.fail("genres")
+        val decadesGate = CompletableDeferred<Unit>().also { source.gates["decades"] = it }
+        val stats = store().period("rj", 0)
+        val first = stats.load()!!
+        while ("decades" !in source.calls) yield()
+        assertTrue(stats.sections.genres is Load.Failed)
+        source.calls.clear()
+        val retry = stats.reload()
+        while ("decades" !in source.calls) yield()
+        decadesGate.complete(Unit)
+        retry.join()
+        assertTrue(first.isCancelled)
+        assertEquals(listOf("genres", "decades", "mainstream", "leaderboard"), source.calls)
+        assertEquals(Load.Ready(genres), stats.sections.genres)
         assertEquals(Load.Ready(board), stats.sections.leaderboard)
     }
 
@@ -131,7 +151,7 @@ class StatsTest {
         stats.load()?.join()
         source.calls.clear()
         source.fail("listening")
-        stats.load(refresh = true)?.join()
+        stats.reload(refresh = true).join()
         assertEquals(listOf("overview rj WEEK 0") + belowTheOverview, source.calls)
         assertEquals(Load.Ready(listening), stats.sections.listening)
         assertEquals(listOf("Something went wrong. Please try again."), flashes)
@@ -144,11 +164,11 @@ class StatsTest {
         now = 5_000L
         source.overviews += IllegalStateException()
         source.calls.clear()
-        stats.load(refresh = true)?.join()
+        stats.reload(refresh = true).join()
         assertEquals(1_000L, stats.sections.updatedAt)
         assertEquals(listOf("overview rj WEEK 0"), source.calls)
         assertEquals(listOf("Something went wrong. Please try again."), flashes)
-        stats.load(refresh = true)?.join()
+        stats.reload(refresh = true).join()
         assertEquals(5_000L, stats.sections.updatedAt)
     }
 
