@@ -85,10 +85,22 @@ pub fn bars(values: Vec<u32>, labels: &[String], description: &str) -> gtk::Box 
         }
     });
     chart.update_property(&[gtk::accessible::Property::Label(description)]);
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    row.set_homogeneous(true);
-    for l in labels {
-        row.append(&label(l).class("dimmed").class("caption"));
+    // A month's 28 to 31 days each in a label-wide column would not fit a narrow window, so its few labels each
+    // span the days around their own and leave the columns narrow.
+    let row = gtk::Grid::new();
+    row.set_column_homogeneous(true);
+    let n = labels.len() as i32;
+    let reach = if n > 12 { 3 } else { 0 };
+    for (i, l) in (0..).zip(labels) {
+        if l.is_empty() {
+            continue;
+        }
+        let (from, to) = ((i - reach).max(0), (i + reach).min(n - 1));
+        let span = to - from + 1;
+        let text = label(l).class("dimmed").class("caption");
+        text.set_xalign(((i - from) as f32 + 0.5) / span as f32);
+        text.set_hexpand(true);
+        row.attach(&text, from, 0, span, 1);
     }
     let b = vstack(&[chart.upcast_ref(), row.upcast_ref()]);
     b.set_spacing(6);

@@ -197,6 +197,7 @@ impl PeriodStats {
         self.generation.set(generation);
         self.running.set(true);
         self.refreshing.set(refresh);
+        page.sync_header();
         let (this, page) = (Rc::clone(self), Rc::downgrade(page));
         glib::spawn_future_local(async move {
             this.run(generation, refresh, &page).await;
@@ -592,13 +593,20 @@ impl Page {
     }
 
     fn changed(self: &Rc<Self>, stats: &Rc<PeriodStats>, part: Part) {
-        let current = self.current();
-        if Rc::ptr_eq(stats, &current) {
+        if self.loaded_current().is_some_and(|c| Rc::ptr_eq(stats, &c)) {
             self.render(stats, Some(part));
-        } else if current.generation.get() == 0 {
-            // The selected period rolled over (midnight, a new week, a time zone change) while this one loaded.
-            self.show();
         }
+    }
+
+    /// The selected period once it has started loading. A period never loaded means the selection rolled over
+    /// (midnight, a new week, a time zone change) since the page last showed it, so this shows the new one instead.
+    fn loaded_current(self: &Rc<Self>) -> Option<Rc<PeriodStats>> {
+        let current = self.current();
+        if current.generation.get() == 0 {
+            self.show();
+            return None;
+        }
+        Some(current)
     }
 
     fn sync_header(&self) {
@@ -701,7 +709,11 @@ impl Page {
                 if by != p.rank_by.get() {
                     p.rank_by.set(by);
                     // Rebuilt after the drop-down's signal returns, since this replaces the drop-down.
-                    glib::idle_add_local_once(move || p.render_friends(&p.current()));
+                    glib::idle_add_local_once(move || {
+                        if let Some(c) = p.loaded_current() {
+                            p.render_friends(&c);
+                        }
+                    });
                 }
             });
             cards::friends(ctx(stats), &self.user, board, self.rank_by.get(), on_rank_by)
