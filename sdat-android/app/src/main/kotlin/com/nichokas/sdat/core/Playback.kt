@@ -164,6 +164,8 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         private set
     /** The current item's stream, for its normalization. */
     private var loaded: Source? = null
+    /** Decided when the stream loads, not on later queue edits, so a track's level never jumps while it plays. */
+    private var loadedInAlbum = false
     /** What controllers set; ExoPlayer plays it times the normalization. */
     private var controllerVolume = 1f
     private var unmuteVolume = 1f
@@ -478,8 +480,14 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         normalize()
     }
 
+    private fun useStream(src: Source) {
+        loaded = src
+        loadedInAlbum = inAlbum()
+        normalize()
+    }
+
     private fun normalize() {
-        val gain = loaded?.let { normalizedVolume(it.trackGain, it.albumGain, prefs.volumeNormalization, inAlbum()).toFloat() } ?: 1f
+        val gain = loaded?.let { normalizedVolume(it.trackGain, it.albumGain, prefs.volumeNormalization, loadedInAlbum).toFloat() } ?: 1f
         player.volume = controllerVolume * gain
     }
 
@@ -731,8 +739,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
                 val src = source(t, online)
                 shownQuality = src.quality
                 origin = src.origin
-                loaded = src
-                normalize()
+                useStream(src)
                 player.setMediaItem(mediaItem(t, src), (resumeAt * 1000).toLong())
                 player.prepare()
                 fetching = false
@@ -776,8 +783,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         duration = t.durationSecs.toDouble()
         shownQuality = src.quality
         origin = src.origin
-        loaded = src
-        normalize()
+        useStream(src)
         listen = newListen(t)
         persist()
         started(t)

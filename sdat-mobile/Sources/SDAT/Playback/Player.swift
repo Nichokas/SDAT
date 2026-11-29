@@ -41,10 +41,13 @@ final class Player: LivePlaybackPort {
     private(set) var loaded: Source? {
         didSet {
             if let q = loaded?.stream.actualQuality, q != shownQuality { shownQuality = q }
+            loadedInAlbum = inAlbum
             normalize()
         }
     }
     var origin: Origin { loaded?.origin ?? .network }
+    /// Decided when the stream loads, not on later queue edits, so a track's level never jumps while it plays.
+    @ObservationIgnored private var loadedInAlbum = false
     /// Badge quality: keeps the previous value until the new stream's real quality is known.
     private(set) var shownQuality: Quality?
     private(set) var sourceTitle: String?
@@ -505,7 +508,7 @@ final class Player: LivePlaybackPort {
     func normalize() {
         avPlayer.volume = loaded.map {
             Float(normalizedVolume(trackGain: $0.stream.trackGain, albumGain: $0.stream.albumGain,
-                                   mode: Preferences.shared.volumeNormalization, inAlbum: inAlbum))
+                                   mode: Preferences.shared.volumeNormalization, inAlbum: loadedInAlbum))
         } ?? 1
     }
 
