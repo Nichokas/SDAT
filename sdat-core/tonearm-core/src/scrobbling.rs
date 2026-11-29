@@ -244,27 +244,45 @@ pub fn lastfm_call(method: &str, extra: &[(&str, String)], post: bool, sign: boo
 
 /// Last.fm allows five requests a second per IP, averaged over five minutes.
 const LASTFM_PER_SECOND: usize = 5;
-/// When the latest Last.fm requests went out or may go out, oldest first, at most `LASTFM_PER_SECOND` of them.
-static LASTFM_SENT: Mutex<VecDeque<Instant>> = Mutex::new(VecDeque::new());
+struct LastFmPace {
+    /// When the latest requests went out or may go out, oldest first, at most `LASTFM_PER_SECOND` of them.
+    sent: VecDeque<Instant>,
+    /// The end of the latest hold.
+    held_until: Option<Instant>,
+}
 
-/// Waits until this request is no more than the fifth in any second, across all threads.
+static LASTFM_PACE: Mutex<LastFmPace> = Mutex::new(LastFmPace { sent: VecDeque::new(), held_until: None });
+
+fn lastfm_pace() -> std::sync::MutexGuard<'static, LastFmPace> {
+    LASTFM_PACE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Waits until this request is no more than the fifth in any second, across all threads, and past any hold.
 fn lastfm_turn() {
-    let at = {
-        let mut sent = LASTFM_SENT.lock().unwrap_or_else(PoisonError::into_inner);
-        let now = Instant::now();
-        let at = if sent.len() < LASTFM_PER_SECOND { now } else { sent.pop_front().map_or(now, |t| now.max(t + Duration::from_secs(1))) };
-        sent.push_back(at);
-        at
-    };
-    std::thread::sleep(at.saturating_duration_since(Instant::now()));
+    loop {
+        let at = {
+            let sent = &mut lastfm_pace().sent;
+            let now = Instant::now();
+            let at = if sent.len() < LASTFM_PER_SECOND { now } else { sent.pop_front().map_or(now, |t| now.max(t + Duration::from_secs(1))) };
+            sent.push_back(at);
+            at
+        };
+        std::thread::sleep(at.saturating_duration_since(Instant::now()));
+        // A hold that began while this request waited postpones it too, to a new turn after the hold.
+        if lastfm_pace().held_until.is_none_or(|h| h <= at) {
+            return;
+        }
+    }
 }
 
 /// Holds every Last.fm request back for `delay`, not just the one that is retried.
 fn lastfm_hold(delay: Duration) {
-    let mut sent = LASTFM_SENT.lock().unwrap_or_else(PoisonError::into_inner);
-    let until = Instant::now() + delay.saturating_sub(Duration::from_secs(1));
-    sent.iter_mut().for_each(|t| *t = (*t).max(until));
-    sent.resize(LASTFM_PER_SECOND, until);
+    let mut pace = lastfm_pace();
+    let now = Instant::now();
+    pace.held_until = pace.held_until.max(Some(now + delay));
+    let until = now + delay.saturating_sub(Duration::from_secs(1));
+    pace.sent.iter_mut().for_each(|t| *t = (*t).max(until));
+    pace.sent.resize(LASTFM_PER_SECOND, until);
 }
 
 const LASTFM_RATE_LIMITED: i64 = 29;
@@ -447,6 +465,19 @@ mod tests {
             lastfm_turn();
         }
         assert!(started.elapsed() >= Duration::from_millis(990), "the sixth waited {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_hold_also_postpones_a_request_already_waiting_for_its_turn() {
+        let started = Instant::now();
+        for _ in 0..LASTFM_PER_SECOND {
+            lastfm_turn();
+        }
+        let waiting = std::thread::spawn(lastfm_turn);
+        std::thread::sleep(Duration::from_millis(200));
+        lastfm_hold(Duration::from_secs(2));
+        waiting.join().expect("turn");
+        assert!(started.elapsed() >= Duration::from_millis(2190), "waited {:?}", started.elapsed());
     }
 
     #[test]
