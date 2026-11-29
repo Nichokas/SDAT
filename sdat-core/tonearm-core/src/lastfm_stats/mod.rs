@@ -288,7 +288,7 @@ pub fn overview(user: &str, period: Period) -> Result<Overview> {
     let now = now_unix();
     let range = range_of(period, now)?;
     let previous_range = range_of(period.previous(), now)?;
-    cached(&OVERVIEWS, user, range, now, || {
+    let mut overview = cached(&OVERVIEWS, user, range, now, || {
         let (recent, previous_total, charts, previous_charts) = thread::scope(|s| {
             let previous_total = s.spawn(|| fetch::total(user, previous_range));
             let charts = ChartKind::ALL.map(|k| s.spawn(move || fetch::chart(user, k, range)));
@@ -302,23 +302,11 @@ pub fn overview(user: &str, period: Period) -> Result<Overview> {
         let [previous_artists, previous_albums, previous_tracks] = previous_charts;
         let count = |c: &Chart, p: Result<Arc<Chart>>| -> Result<Count> { Ok(Count { value: len(c), previous: len(p?.as_ref()) }) };
         let (album_images, track_images) = scrobble_images(&recent.scrobbles);
-        let (buckets, top_artists, top_albums, top_tracks) = thread::scope(|s| {
+        let (buckets, top_albums, top_tracks) = thread::scope(|s| {
             let buckets = s.spawn(|| bars(user, period, now, recent.total, Some(&recent.scrobbles)));
-            let top_artists = s.spawn(|| {
-                let entries = top(&artists, TOP_ITEMS);
-                let infos = par_map(&entries[..entries.len().min(ALL_TIME_ARTISTS)], |e| optional(fetch::artist_plays(user, &e.name)));
-                let mut infos = infos.into_iter();
-                entries
-                    .iter()
-                    .map(|e| {
-                        let info = infos.next().flatten();
-                        item(e, info.as_ref().and_then(|(i, _)| i.image.clone()), info.map(|(_, plays)| plays))
-                    })
-                    .collect::<Vec<_>>()
-            });
             let top_albums = s.spawn(|| with_images(&albums, &album_images, |e| Ok(fetch::album(&e.artist, &e.name)?.and_then(|a| a.image))));
             let top_tracks = with_images(&tracks, &track_images, |e| Ok(fetch::track(&e.artist, &e.name)?.and_then(|t| t.image)));
-            (join(buckets), join(top_artists), join(top_albums), top_tracks)
+            (join(buckets), join(top_albums), top_tracks)
         });
         Ok(Overview {
             range,
@@ -328,11 +316,20 @@ pub fn overview(user: &str, period: Period) -> Result<Overview> {
             albums: count(&albums, previous_albums)?,
             tracks: count(&tracks, previous_tracks)?,
             buckets: buckets?,
-            top_artists,
+            top_artists: top(&artists, TOP_ITEMS).iter().map(|e| item(e, None, None)).collect(),
             top_albums,
             top_tracks,
         })
-    })
+    })?;
+    // Outside the cache: all-time plays grow with every scrobble, even for a period that is over.
+    let n = overview.top_artists.len().min(ALL_TIME_ARTISTS);
+    let infos = par_map(&overview.top_artists[..n], |a| optional(fetch::artist_plays(user, &a.name)));
+    for (a, info) in overview.top_artists.iter_mut().zip(infos) {
+        if let Some((info, plays)) = info {
+            (a.image_url, a.all_time_plays) = (info.image, Some(plays));
+        }
+    }
+    Ok(overview)
 }
 
 struct Clock {
