@@ -183,7 +183,9 @@ const ALL_TIME_ARTISTS: usize = 5;
 const IMAGE_LOOKUPS: usize = 10;
 const DURATION_TRACKS: usize = 30;
 const GENRE_ARTISTS: usize = 20;
-const DISCOVERY_CANDIDATES: usize = 100;
+/// Most played artists checked with `artist.getInfo` when the history chart is capped; the rest count as new, like
+/// absent albums and tracks.
+const DISCOVERY_LOOKUPS: usize = 100;
 const DECADE_ALBUMS: usize = 30;
 const MAINSTREAM_ARTISTS: usize = 20;
 const MATCHED_FRIENDS: usize = 5;
@@ -357,10 +359,10 @@ fn clock(user: &str, range: Range, utc_offset_secs: i32) -> Result<Clock> {
     Ok(Clock { hours, all: (!sampled).then_some(scrobbles), total: first.total })
 }
 
-/// The top artists of `chart`, the artist chart of `range`, that are new to the user before it, checking a capped
+/// The artists of `chart`, the artist chart of `range`, that are new to the user before it, checking a capped
 /// history with `artist.getInfo`.
 fn new_artists<'a>(user: &str, chart: &'a Chart, range: Range, now: i64) -> Result<Vec<&'a ChartEntry>> {
-    let (candidates, from) = (top(chart, DISCOVERY_CANDIDATES), range.from);
+    let (candidates, from) = (chart.entries.as_slice(), range.from);
     let history = fetch::history_chart(user, ChartKind::Artist, from)?;
     if !history.is_capped() {
         return Ok(compute::new_entries(candidates, &history, None));
@@ -373,7 +375,8 @@ fn new_artists<'a>(user: &str, chart: &'a Chart, range: Range, now: i64) -> Resu
         fresh = fetch::fresh_chart(user, ChartKind::Artist, Range { from, to: now })?;
         &fresh
     };
-    let absent = compute::new_entries(candidates, &history, Some(CappedCheck { all_time: &BTreeMap::new(), since }));
+    let mut absent = compute::new_entries(candidates, &history, Some(CappedCheck { all_time: &BTreeMap::new(), since }));
+    absent.truncate(DISCOVERY_LOOKUPS);
     let all_time = par_map(&absent, |a| Ok(fetch::artist_plays(user, &a.name)?.map(|(_, plays)| (a.key(), plays))))
         .into_iter()
         .filter_map(Result::transpose)
@@ -383,7 +386,7 @@ fn new_artists<'a>(user: &str, chart: &'a Chart, range: Range, now: i64) -> Resu
 
 fn discoveries(user: &str, range: Range, now: i64, charts: [&Chart; 3]) -> Result<(Discoveries, u32)> {
     let artist_chart = charts[0];
-    let [artists, albums, tracks] = charts.map(|c| top(c, DISCOVERY_CANDIDATES));
+    let [artists, albums, tracks] = charts.map(|c| c.entries.as_slice());
     let (new, new_albums, new_tracks) = thread::scope(|s| {
         let new_albums = s.spawn(|| fetch::history_chart(user, ChartKind::Album, range.from).map(|h| compute::new_entries(albums, &h, None).len()));
         let new_tracks = s.spawn(|| fetch::history_chart(user, ChartKind::Track, range.from).map(|h| compute::new_entries(tracks, &h, None).len()));
