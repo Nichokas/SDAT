@@ -52,6 +52,10 @@ impl Drop for AccountChangeGuard {
     }
 }
 
+pub fn account_changing() -> bool {
+    ACCOUNT_CHANGING.get()
+}
+
 pub fn window() -> Option<adw::ApplicationWindow> {
     WINDOW.with(|w| w.borrow().clone())
 }

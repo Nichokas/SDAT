@@ -18,7 +18,7 @@ use tonearm_core::spotify_import::{self, LikedSongsReport, Progress, Report, Sta
 use tonearm_core::{CoreError, CoreResult, spotify};
 
 use crate::i18n::{tr, trf};
-use crate::ui::window::{toast, toast_with_button, window};
+use crate::ui::window::{account_changing, toast, toast_with_button, window};
 use crate::{api, router};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,7 +59,7 @@ fn running() -> bool {
 
 /// Asks for the playlist link, then imports it.
 pub fn present_playlist(window: &adw::ApplicationWindow) {
-    if refuse_second_run() {
+    if refuse_start() {
         return;
     }
     let ad = adw::AlertDialog::new(
@@ -91,7 +91,7 @@ pub fn present_playlist(window: &adw::ApplicationWindow) {
 
 /// Explains where the file comes from, then imports the one the user picks.
 pub fn present_liked_songs(window: &adw::ApplicationWindow) {
-    if refuse_second_run() {
+    if refuse_start() {
         return;
     }
     let ad = adw::AlertDialog::new(
@@ -154,7 +154,13 @@ async fn choose_library(window: &adw::ApplicationWindow) -> Option<Vec<u8>> {
     }
 }
 
-fn refuse_second_run() -> bool {
+/// Also refuses while the account changes: `forget` ran before the change, so an import started
+/// now would outlive it.
+fn refuse_start() -> bool {
+    if account_changing() {
+        toast(&tr("An account change is in progress"));
+        return true;
+    }
     if running() {
         toast(&tr("A Spotify import is already running"));
     }
@@ -164,7 +170,7 @@ fn refuse_second_run() -> bool {
 /// Runs `job` in the background and passes its result to `done` on the main loop, unless the
 /// account changed meanwhile.
 fn start<R: Send + 'static>(kind: Kind, job: impl FnOnce(&(dyn Fn(Progress) + Sync), &(dyn Fn() -> bool + Sync)) -> CoreResult<R> + Send + 'static, done: fn(anyhow::Result<R>)) {
-    if refuse_second_run() {
+    if refuse_start() {
         return;
     }
     let cancelled = Arc::new(AtomicBool::new(false));
