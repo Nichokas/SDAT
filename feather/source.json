@@ -18,6 +18,15 @@
       "category": "entertainment",
       "versions": [
         {
+          "version": "3.1.0",
+          "buildVersion": "27",
+          "date": "2026-11-29T10:47:56Z",
+          "localizedDescription": "## What's Changed\n* Stats: load the cards top to bottom and start with the app by @Nichokas in https://github.com/Nichokas/SDAT/pull/296\n\n\n**Full Changelog**: https://github.com/Nichokas/SDAT/compare/v3.0.0...v3.1.0",
+          "downloadURL": "https://github.com/Nichokas/SDAT/releases/download/v3.1.0/SDAT-v3.1.0-unsigned.ipa",
+          "size": 12778975,
+          "minOSVersion": "26.0"
+        },
+        {
           "version": "3.0.0",
           "buildVersion": "26",
           "date": "2026-11-29T08:38:21Z",
@@ -225,11 +234,11 @@
           "minOSVersion": "26.0"
         }
       ],
-      "version": "3.0.0",
-      "versionDate": "2026-11-29T08:38:21Z",
-      "versionDescription": "## What's Changed\n* Rework README with logo, screenshots and install buttons by @Nichokas in https://github.com/Nichokas/SDAT/pull/294\n* Credit the tonearm-rs foundation in the README by @Nichokas in https://github.com/Nichokas/SDAT/pull/295\n* Core: Last.fm stats and friends leaderboard by @Nichokas in https://github.com/Nichokas/SDAT/pull/293\n* iOS: Stats tab with Last.fm stats and friends leaderboard by @Nichokas in https://github.com/Nichokas/SDAT/pull/292\n* Android: Stats tab with Last.fm stats and friends leaderboard by @Nichokas in https://github.com/Nichokas/SDAT/pull/291\n\n\n**Full Changelog**: https://github.com/Nichokas/SDAT/compare/v2.8.0...v3.0.0",
-      "downloadURL": "https://github.com/Nichokas/SDAT/releases/download/v3.0.0/SDAT-v3.0.0-unsigned.ipa",
-      "size": 12751256
+      "version": "3.1.0",
+      "versionDate": "2026-11-29T10:47:56Z",
+      "versionDescription": "## What's Changed\n* Stats: load the cards top to bottom and start with the app by @Nichokas in https://github.com/Nichokas/SDAT/pull/296\n\n\n**Full Changelog**: https://github.com/Nichokas/SDAT/compare/v3.0.0...v3.1.0",
+      "downloadURL": "https://github.com/Nichokas/SDAT/releases/download/v3.1.0/SDAT-v3.1.0-unsigned.ipa",
+      "size": 12778975
     }
   ],
   "news": []
