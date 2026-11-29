@@ -43,7 +43,9 @@ import com.nichokas.sdat.core.Route
 import com.nichokas.sdat.core.avatarInitial
 import com.nichokas.sdat.core.avatarTone
 import com.nichokas.sdat.core.collabMessage
+import com.nichokas.sdat.core.collaboratorName
 import com.nichokas.sdat.core.collaboratorSubtitle
+import com.nichokas.sdat.core.friendlyMessage
 import com.nichokas.sdat.core.joinInput
 import com.nichokas.sdat.core.playlistSummary
 import com.nichokas.sdat.core.previewFooter
@@ -88,7 +90,7 @@ fun CollaboratorsSheet(playlist: Playlist, onDismiss: () -> Unit) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            PageLoad.Failed(collabMessage(e))
+            PageLoad.Failed(friendlyMessage(e))
         }
     }
     val share = {
@@ -102,7 +104,7 @@ fun CollaboratorsSheet(playlist: Playlist, onDismiss: () -> Unit) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                invite = InviteAction.Failed(collabMessage(e))
+                invite = InviteAction.Failed(friendlyMessage(e))
             }
         }
         Unit
@@ -140,7 +142,7 @@ fun CollaboratorsSheet(playlist: Playlist, onDismiss: () -> Unit) {
                     }
                     is PageLoad.Ready -> state.value.forEachIndexed { i, person ->
                         ListRow(
-                            person.name,
+                            collaboratorName(person),
                             subtitle = collaboratorSubtitle(person),
                             showTopSeparator = i > 0,
                             leading = { CollaboratorAvatar(person) },
@@ -279,7 +281,7 @@ private fun Spinner(color: Color = SdatTheme.colors.secondaryContent) {
 @Composable
 private fun CollaboratorAvatar(person: PlaylistCollaborator) {
     Box(Modifier.size(40.dp).clip(CircleShape).background(Color(avatarTone(person.id))), contentAlignment = Alignment.Center) {
-        Text(avatarInitial(person.name), style = SdatType.headline, color = Color.White)
+        Text(avatarInitial(collaboratorName(person)), style = SdatType.headline, color = Color.White)
     }
 }
 

@@ -104,16 +104,19 @@ private struct CollaboratorRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Text(person.name.first.map { String($0).uppercased() } ?? "?")
+            Text(name.first.map { String($0).uppercased() } ?? "?")
                 .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                 .frame(width: 36, height: 36)
                 .background(colour, in: .circle)
             VStack(alignment: .leading, spacing: 2) {
-                Text(person.name)
+                Text(name)
                 if let role { Text(role).font(.footnote).foregroundStyle(.secondary) }
             }
         }
     }
+
+    /// TIDAL leaves some accounts without a name.
+    private var name: String { person.name.isEmpty ? "TIDAL user" : person.name }
 
     /// Not `hashValue`, which differs on every launch.
     private var colour: Color {
@@ -169,7 +172,7 @@ struct JoinPlaylistSheet: View {
             .navigationTitle("Join Playlist")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(joinInFlight) }
             }
             .safeAreaInset(edge: .bottom) {
                 Button { if let invite = joinable { Task { await join(invite) } } } label: {
@@ -187,6 +190,7 @@ struct JoinPlaylistSheet: View {
             .task(id: Lookup(text: text, attempt: attempt)) { await resolve() }
         }
         .presentationDetents([.medium, .large])
+        .interactiveDismissDisabled(joinInFlight)
     }
 
     @ViewBuilder private var status: some View {

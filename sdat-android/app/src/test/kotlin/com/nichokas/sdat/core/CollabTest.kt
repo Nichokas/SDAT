@@ -23,6 +23,11 @@ class CollabTest {
         assertNull(collaboratorSubtitle(person()))
     }
 
+    @Test fun aNamelessAccountGetsAStandIn() {
+        assertEquals("Sam", collaboratorName(person()))
+        assertEquals("TIDAL user", collaboratorName(PlaylistCollaborator("2", " ", false, false)))
+    }
+
     @Test fun blankTextIsEmptyAndTextWithoutALinkIsInvalid() {
         assertEquals(JoinState.Empty, joinInput("  ", null, JoinState.Invalid("x")))
         assertEquals(JoinState.Invalid("hello"), joinInput("hello", null, JoinState.Empty))

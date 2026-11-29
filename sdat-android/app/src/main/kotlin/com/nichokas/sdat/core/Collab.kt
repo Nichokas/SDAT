@@ -53,6 +53,9 @@ fun previewFooter(p: PlaylistInvitePreview): String =
 /** "osu! beatmaps · 285 tracks" under the collaborators sheet's title. */
 fun playlistSummary(name: String, trackCount: UInt): String = joinDot(name, tracks(trackCount.toLong()))
 
+/** TIDAL leaves some accounts without a name. */
+fun collaboratorName(c: PlaylistCollaborator): String = c.name.ifBlank { "TIDAL user" }
+
 /** "You · Owner", "Owner" or "You"; nothing for the others. */
 fun collaboratorSubtitle(c: PlaylistCollaborator): String? =
     joinDot("You".takeIf { c.isYou }, "Owner".takeIf { c.isOwner }).ifEmpty { null }
