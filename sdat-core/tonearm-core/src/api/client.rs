@@ -745,11 +745,8 @@ fn editable_playlists(owned: Vec<openapi::PlaylistData>, joined: Vec<openapi::Pl
 pub fn own_playlists() -> Result<Vec<OwnPlaylist>> {
     let account = account()?;
     let owned = all_pages(|cursor| owned_playlists_page(&account, cursor))?;
-    // Without the joined playlists the owned ones still are valid "Add to playlist" targets.
-    let joined = all_pages(|cursor| collaborator_playlists_page(&account, cursor)).unwrap_or_else(|e| {
-        log::warn!("listing collaborator playlists: {e}");
-        Vec::new()
-    });
+    // No owned-only fallback: the apps cache only a complete list, and retry after a failure.
+    let joined = all_pages(|cursor| collaborator_playlists_page(&account, cursor))?;
     Ok(editable_playlists(owned, joined))
 }
 
