@@ -279,21 +279,17 @@ fn live() {
                     names(&o.top_tracks)
                 )
             });
-            timed("details", &|| {
-                let d = details(&user, period).expect("details");
-                format!(
-                    "hours {:?} sampled {}, listening {} / {} s, genres {:?}, discoveries {:?}, fingerprint {:?}, decades {:?}, mainstream {:?}",
-                    d.hours,
-                    d.hours_sampled,
-                    d.listening_secs,
-                    d.previous_listening_secs,
-                    d.genres.iter().map(|g| (g.name.as_str(), g.shares.iter().map(|s| (s * 100.0).round()).collect::<Vec<_>>())).collect::<Vec<_>>(),
-                    d.discoveries,
-                    d.fingerprint.iter().map(|f| (f.kind, f.value.round(), f.previous.round())).collect::<Vec<_>>(),
-                    d.decades,
-                    d.mainstream
-                )
+            timed("listening", &|| format!("{:?}", listening(&user, period).expect("listening")));
+            timed("genres", &|| {
+                let g = genres(&user, period).expect("genres");
+                format!("{:?}", g.series.iter().map(|g| (g.name.as_str(), g.shares.iter().map(|s| (s * 100.0).round()).collect::<Vec<_>>())).collect::<Vec<_>>())
             });
+            timed("discovery", &|| {
+                let d = discovery(&user, period).expect("discovery");
+                format!("{:?}, fingerprint {:?}", d.discoveries, d.fingerprint.iter().map(|f| (f.kind, f.value.round(), f.previous.round())).collect::<Vec<_>>())
+            });
+            timed("decades", &|| format!("{:?}", decades(&user, period).expect("decades")));
+            timed("mainstream", &|| format!("{:?}", mainstream(&user, period).expect("mainstream")));
             timed("leaderboard", &|| {
                 let l = leaderboard(&user, period).expect("leaderboard");
                 format!(
