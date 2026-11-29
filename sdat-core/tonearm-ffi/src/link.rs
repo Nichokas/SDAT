@@ -11,14 +11,24 @@ pub enum SdatLink {
     Join { invite: String },
 }
 
-/// An opened `sdat://` link, or `None` when it is damaged or from a newer SDAT.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+pub enum LinkError {
+    #[error("damaged link")]
+    Damaged,
+    #[error("link from a newer SDAT")]
+    NeedsUpdate,
+}
+
+/// An opened `sdat://` link.
 #[uniffi::export]
-pub fn parse_link(text: String) -> Option<SdatLink> {
-    Some(match Link::parse(&text).ok()? {
-        Link::Track(id) => SdatLink::Track { id },
-        Link::Album(id) => SdatLink::Album { id },
-        Link::Artist(id) => SdatLink::Artist { id },
-        Link::Playlist(id) => SdatLink::Playlist { id },
-        Link::Join(t) => SdatLink::Join { invite: t.to_url() },
+pub fn parse_link(text: String) -> Result<SdatLink, LinkError> {
+    Ok(match Link::parse(&text) {
+        Ok(Link::Track(id)) => SdatLink::Track { id },
+        Ok(Link::Album(id)) => SdatLink::Album { id },
+        Ok(Link::Artist(id)) => SdatLink::Artist { id },
+        Ok(Link::Playlist(id)) => SdatLink::Playlist { id },
+        Ok(Link::Join(t)) => SdatLink::Join { invite: t.to_url() },
+        Err(e) if e.needs_update() => return Err(LinkError::NeedsUpdate),
+        Err(_) => return Err(LinkError::Damaged),
     })
 }

@@ -9878,6 +9878,83 @@ public func FfiConverterTypeImportStage_lower(_ value: ImportStage) -> RustBuffe
 
 
 
+public 
+enum LinkError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
+
+    
+    
+    case Damaged
+    case NeedsUpdate
+
+    
+
+    
+
+    
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+    
+}
+
+#if compiler(>=6)
+extension LinkError: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLinkError: FfiConverterRustBuffer {
+    typealias SwiftType = LinkError
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LinkError {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        
+
+        
+        case 1: return .Damaged
+        case 2: return .NeedsUpdate
+
+         default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LinkError, into buf: inout [UInt8]) {
+        switch value {
+
+        
+
+        
+        
+        case .Damaged:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .NeedsUpdate:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLinkError_lift(_ buf: RustBuffer) throws -> LinkError {
+    return try FfiConverterTypeLinkError.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLinkError_lower(_ value: LinkError) -> RustBuffer {
+    return FfiConverterTypeLinkError.lower(value)
+}
+
+
 /**
  * Playback request from a guest (host side) or to the host (guest side).
  */
@@ -11389,30 +11466,6 @@ fileprivate struct FfiConverterOptionTypeStatsItem: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeStatsItem.read(from: &buf)
-        default: throw UniffiInternalError.unexpectedOptionalTag
-        }
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-fileprivate struct FfiConverterOptionTypeSdatLink: FfiConverterRustBuffer {
-    typealias SwiftType = SdatLink?
-
-    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
-        guard let value = value else {
-            writeInt(&buf, Int8(0))
-            return
-        }
-        writeInt(&buf, Int8(1))
-        FfiConverterTypeSdatLink.write(value, into: &buf)
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
-        switch try readInt(&buf) as Int8 {
-        case 0: return nil
-        case 1: return try FfiConverterTypeSdatLink.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -12938,10 +12991,10 @@ public func track(id: String)async throws  -> Track  {
         )
 }
 /**
- * An opened `sdat://` link, or `None` when it is damaged or from a newer SDAT.
+ * An opened `sdat://` link.
  */
-public func parseLink(text: String) -> SdatLink?  {
-    return try!  FfiConverterOptionTypeSdatLink.lift(try! rustCall() {
+public func parseLink(text: String)throws  -> SdatLink  {
+    return try  FfiConverterTypeSdatLink_lift(try rustCallWithError(FfiConverterTypeLinkError_lift) {
         uniffiCallStatus in
     uniffi_tonearm_ffi_fn_func_parse_link(
         FfiConverterString.lower(text),uniffiCallStatus
@@ -13425,7 +13478,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_func_track() != 25541) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_func_parse_link() != 32596) {
+    if (uniffi_tonearm_ffi_checksum_func_parse_link() != 9222) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_live_is_invite() != 42431) {

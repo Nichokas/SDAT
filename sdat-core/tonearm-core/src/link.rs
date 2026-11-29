@@ -25,6 +25,13 @@ pub enum LinkError {
     Invitation(#[from] TicketError),
 }
 
+impl LinkError {
+    /// The link comes from a newer SDAT: updating, not a new link, fixes it.
+    pub fn needs_update(&self) -> bool {
+        matches!(self, Self::Unsupported | Self::Invitation(TicketError::TooNew))
+    }
+}
+
 impl Link {
     pub fn parse(s: &str) -> Result<Self, LinkError> {
         let s = s.trim();
@@ -102,5 +109,15 @@ mod tests {
         assert_eq!(Link::parse("sdat://join/!!!"), Err(LinkError::Invitation(TicketError::Malformed)));
         let newer = Ticket { v: crate::live::PROTO_VERSION + 1, ..ticket() }.to_url();
         assert_eq!(Link::parse(&newer), Err(LinkError::Invitation(TicketError::TooNew)));
+    }
+
+    #[test]
+    fn only_newer_links_ask_for_an_update() {
+        let newer = Ticket { v: crate::live::PROTO_VERSION + 1, ..ticket() }.to_url();
+        let needs_update = |s: &str| Link::parse(s).is_err_and(|e| e.needs_update());
+        assert!(needs_update("sdat://collab/abc"));
+        assert!(needs_update(&newer));
+        assert!(!needs_update("sdat://track/x"));
+        assert!(!needs_update("sdat://join/!!!"));
     }
 }
