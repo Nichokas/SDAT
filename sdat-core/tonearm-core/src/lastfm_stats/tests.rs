@@ -68,6 +68,14 @@ fn clock_buckets_by_local_hour_and_scales_a_sample() {
 }
 
 #[test]
+fn bars_count_the_scrobbles_from_their_start_up_to_their_end() {
+    let days = [Range { from: 0, to: 86_400 }, Range { from: 86_400, to: 172_800 }, Range { from: 172_800, to: 259_200 }];
+    let mut scrobbles = played_at(&[0, 86_399, 86_400, 100_000, 300_000]);
+    scrobbles.push(Scrobble { at: None, ..scrobbles[0].clone() });
+    assert_eq!(compute::bar_counts(&days, &scrobbles), [2, 2, 0]);
+}
+
+#[test]
 fn clock_reads_every_page_or_ten_spread_ones() {
     assert_eq!(compute::clock_pages(0), (vec![], false));
     assert_eq!(compute::clock_pages(4), (vec![1, 2, 3, 4], false));
@@ -78,11 +86,13 @@ fn clock_reads_every_page_or_ten_spread_ones() {
 }
 
 #[test]
-fn listening_time_uses_the_mean_known_length() {
-    let mean = compute::mean_duration(&[200, 0, 400]);
-    assert_eq!(mean, Some(300.0));
-    assert_eq!((compute::listening_secs(10, mean), compute::listening_secs(3, mean)), (3000, 900));
-    assert_eq!(compute::listening_secs(10, compute::mean_duration(&[0])), 0);
+fn listening_time_uses_the_mean_known_length_of_a_play() {
+    // Three plays of a 200 s track and one of a 400 s one; the track of unknown length is left out.
+    let mean = compute::mean_duration(&[(3, 200), (5, 0), (1, 400)]);
+    assert_eq!(mean, Some(250.0));
+    assert_eq!((compute::listening_secs(10, mean), compute::listening_secs(3, mean)), (2500, 750));
+    assert_eq!(compute::listening_secs(10, compute::mean_duration(&[(4, 0)])), 0);
+    assert_eq!(compute::mean_duration(&[]), None);
 }
 
 fn tags(t: &[&str]) -> Vec<String> {
@@ -126,6 +136,11 @@ fn a_capped_history_checks_all_time_plays() {
     let all_time: BTreeMap<Key, u32> = [("Wren Okafor", 14), ("Saint Ivory", 11), ("Nova Reyes", 6)].iter().map(|&(n, p)| (fetch::key("", n), p)).collect();
     let new: Vec<&str> = compute::new_entries(&candidates, &history, Some(CappedCheck { all_time: &all_time, since: &since })).iter().map(|e| e.name.as_str()).collect();
     assert_eq!(new, ["Wren Okafor", "Nova Reyes", "The Lanterns"]);
+    // A capped chart since the period's start that leaves Wren Okafor out still counts the period's own plays.
+    let mut since = artists(&[]);
+    since.entries = (0..CHART_CAP).map(|i| entry("", &format!("Other Band {i}"), 20)).collect();
+    let new: Vec<&str> = compute::new_entries(&candidates, &history, Some(CappedCheck { all_time: &all_time, since: &since })).iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(new, ["Wren Okafor", "The Lanterns"]);
     // Albums and tracks absent from a capped history count as new.
     assert_eq!(compute::new_entries(&candidates, &history, None).len(), 4);
 }
@@ -191,6 +206,25 @@ fn decade_tags_and_buckets() {
     ]);
 }
 
+#[test]
+fn release_year_needs_the_album_title_not_just_the_artist() {
+    let album = |artist: &str, title: &str, year: i32| crate::model::Album {
+        info: crate::model::AlbumInfo { title: title.into(), released_at: chrono::NaiveDate::from_ymd_opt(year, 5, 1), ..Default::default() },
+        artists: vec![crate::model::ArtistInfo { name: artist.into(), ..Default::default() }],
+        count: 10,
+    };
+    let hits = [album("Mira Lane", "Glass Hours", 2024), album("Saint Ivory", "Harbour Lights", 2001), album("Mira Lane", "Harbour Lights (Deluxe Edition)", 1998)];
+    assert_eq!(fetch::release_year(&hits, "mira lane", "Harbour Lights - Remastered 2011"), Some(1998));
+    assert_eq!(fetch::release_year(&hits, "Mira Lane", "Night Drive"), None);
+    let hits = [album("Harbour Kids", "Harbour Kids (Blue Album)", 1994), album("Harbour Kids", "Harbour Kids (Green Album)", 2001)];
+    assert_eq!(fetch::release_year(&hits, "Harbour Kids", "harbour kids (green album)"), Some(2001));
+    assert_eq!(fetch::release_year(&hits, "Harbour Kids", "Harbour Kids (Red Album)"), Some(1994));
+    let hits = [album("Nova Reyes", "Ölfus", 2015)];
+    assert_eq!(fetch::release_year(&hits, "NOVA REYES", "ÖLFUS"), Some(2015));
+    let hits = [album("Öra", "Ölfus", 2015)];
+    assert_eq!(fetch::release_year(&hits, "ÖRA", "Ölfus"), Some(2015));
+}
+
 fn friend(name: &str, scrobbles: u32) -> FriendStats {
     FriendStats { name: name.into(), image_url: None, is_you: name == "Wren", scrobbles, artists: 0, rank: 0, previous_rank: 0, top_artist: None, now_playing: None }
 }
@@ -207,61 +241,69 @@ fn lastfm_requests() -> u64 {
     crate::diag::stats().net.iter().find(|n| n.category == crate::diag::NetCategory::LastFm).map_or(0, |n| n.requests)
 }
 
-/// Times each call against the real API with the public user `rj`:
+/// Times each call against the real API, cold and then cached:
 /// `cargo test -p tonearm-core --lib lastfm_stats::tests::live -- --ignored --nocapture`.
+/// `LASTFM_STATS_USER` picks the user (default `rj`), `LASTFM_STATS_KINDS` the periods (default `week,month,year`);
+/// run one kind per process for cold numbers that share no cache.
 #[test]
 #[ignore = "calls the real Last.fm API"]
 fn live() {
-    for (kind, offset) in [(PeriodKind::Week, 0), (PeriodKind::Month, 1), (PeriodKind::Year, 1)] {
-        let period = Period { kind, offset, utc_offset_secs: 3600 };
-        let timed = |name: &str, f: &dyn Fn() -> String| {
-            let (calls, started) = (lastfm_requests(), std::time::Instant::now());
-            let summary = f();
-            println!("{kind:?} {offset} {name}: {:.1} s, {} Last.fm calls; {summary}", started.elapsed().as_secs_f64(), lastfm_requests() - calls);
+    let user = std::env::var("LASTFM_STATS_USER").unwrap_or_else(|_| "rj".into());
+    let kinds = std::env::var("LASTFM_STATS_KINDS").unwrap_or_else(|_| "week,month,year".into());
+    for kind in kinds.split(',') {
+        let kind = match kind.trim() {
+            "week" => PeriodKind::Week,
+            "month" => PeriodKind::Month,
+            "year" => PeriodKind::Year,
+            other => panic!("unknown period kind {other}"),
         };
-        timed("overview", &|| {
-            let o = overview("rj", period).expect("overview");
-            let names = |items: &[Item]| items.iter().take(3).map(|i| format!("{} ({}, {:?}, img {})", i.name, i.plays, i.all_time_plays, i.image_url.is_some())).collect::<Vec<_>>();
-            format!(
-                "scrobbles {:?}, artists {:?}, albums {:?}, tracks {:?}, buckets {:?}, artists {:?}, albums {:?}, tracks {:?}",
-                o.scrobbles,
-                o.artists,
-                o.albums,
-                o.tracks,
-                o.buckets.iter().map(|b| b.scrobbles).collect::<Vec<_>>(),
-                names(&o.top_artists),
-                names(&o.top_albums),
-                names(&o.top_tracks)
-            )
-        });
-        timed("details", &|| {
-            let d = details("rj", period).expect("details");
-            format!(
-                "hours {:?} sampled {}, listening {} / {} s, genres {:?}, discoveries {:?}, fingerprint {:?}, decades {:?}, mainstream {:?}",
-                d.hours,
-                d.hours_sampled,
-                d.listening_secs,
-                d.previous_listening_secs,
-                d.genres.iter().map(|g| (g.name.as_str(), g.shares.iter().map(|s| (s * 100.0).round()).collect::<Vec<_>>())).collect::<Vec<_>>(),
-                d.discoveries,
-                d.fingerprint.iter().map(|f| (f.kind, f.value.round(), f.previous.round())).collect::<Vec<_>>(),
-                d.decades,
-                d.mainstream
-            )
-        });
-        timed("overview and details again", &|| {
-            let (o, d) = (overview("rj", period).expect("overview"), details("rj", period).expect("details"));
-            format!("scrobbles {}, mainstream {}", o.scrobbles.value, d.mainstream.score)
-        });
-        timed("leaderboard", &|| {
-            let l = leaderboard("rj", period).expect("leaderboard");
-            format!(
-                "{} entries, top {:?}, you {:?}, matches {:?}",
-                l.entries.len(),
-                l.entries.iter().take(3).map(|e| (e.rank, e.previous_rank, e.scrobbles, e.artists)).collect::<Vec<_>>(),
-                l.entries.iter().find(|e| e.is_you).map(|e| (e.rank, e.scrobbles, e.top_artist.clone(), e.now_playing.clone())),
-                l.matches.iter().map(|m| (m.kind, m.name.as_str())).collect::<Vec<_>>()
-            )
-        });
+        let period = Period { kind, offset: 0, utc_offset_secs: 0 };
+        for pass in ["cold", "cached"] {
+            let timed = |name: &str, f: &dyn Fn() -> String| {
+                let (calls, started) = (lastfm_requests(), std::time::Instant::now());
+                let summary = f();
+                println!("{user} {kind:?} {pass} {name}: {:.1} s, {} Last.fm calls; {summary}", started.elapsed().as_secs_f64(), lastfm_requests() - calls);
+            };
+            timed("overview", &|| {
+                let o = overview(&user, period).expect("overview");
+                let names = |items: &[Item]| items.iter().take(3).map(|i| format!("{} ({}, {:?}, img {})", i.name, i.plays, i.all_time_plays, i.image_url.is_some())).collect::<Vec<_>>();
+                format!(
+                    "scrobbles {:?}, artists {:?}, albums {:?}, tracks {:?}, buckets {:?}, artists {:?}, albums {:?}, tracks {:?}",
+                    o.scrobbles,
+                    o.artists,
+                    o.albums,
+                    o.tracks,
+                    o.buckets.iter().map(|b| b.scrobbles).collect::<Vec<_>>(),
+                    names(&o.top_artists),
+                    names(&o.top_albums),
+                    names(&o.top_tracks)
+                )
+            });
+            timed("details", &|| {
+                let d = details(&user, period).expect("details");
+                format!(
+                    "hours {:?} sampled {}, listening {} / {} s, genres {:?}, discoveries {:?}, fingerprint {:?}, decades {:?}, mainstream {:?}",
+                    d.hours,
+                    d.hours_sampled,
+                    d.listening_secs,
+                    d.previous_listening_secs,
+                    d.genres.iter().map(|g| (g.name.as_str(), g.shares.iter().map(|s| (s * 100.0).round()).collect::<Vec<_>>())).collect::<Vec<_>>(),
+                    d.discoveries,
+                    d.fingerprint.iter().map(|f| (f.kind, f.value.round(), f.previous.round())).collect::<Vec<_>>(),
+                    d.decades,
+                    d.mainstream
+                )
+            });
+            timed("leaderboard", &|| {
+                let l = leaderboard(&user, period).expect("leaderboard");
+                format!(
+                    "{} entries, top {:?}, you {:?}, matches {:?}",
+                    l.entries.len(),
+                    l.entries.iter().take(3).map(|e| (e.rank, e.previous_rank, e.scrobbles, e.artists)).collect::<Vec<_>>(),
+                    l.entries.iter().find(|e| e.is_you).map(|e| (e.rank, e.scrobbles, e.top_artist.clone(), e.now_playing.clone())),
+                    l.matches.iter().map(|m| (m.kind, m.name.as_str())).collect::<Vec<_>>()
+                )
+            });
+        }
     }
 }

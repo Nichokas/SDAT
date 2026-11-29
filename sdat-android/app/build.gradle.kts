@@ -14,8 +14,8 @@ android {
         applicationId = "com.nichokas.sdat"
         minSdk = 33
         targetSdk = 37
-        versionCode = 16
-        versionName = "3.0.1"
+        versionCode = 17
+        versionName = "3.1.0"
     }
     // One APK per ABI (the only two the Rust core is built for): a phone installs just its own copy of the core.
     splits {
@@ -99,7 +99,7 @@ val buildRustCore = tasks.register<BuildRustCore>("buildRustCore") {
             .map { "$it\nndk ${android.ndkVersion}" },
     )
     // The script reads these from the environment, so they must be part of the cache key.
-    for (name in listOf("ANDROID_API", "ANDROID_NDK_HOME", "RUSTFLAGS")) {
+    for (name in listOf("ANDROID_API", "ANDROID_NDK_HOME", "RUSTFLAGS", "SDAT_LASTFM_API_KEY", "SDAT_LASTFM_SECRET")) {
         environment.put(name, providers.environmentVariable(name).orElse(""))
     }
     jniLibs.set(layout.buildDirectory.dir("generated/rust/jniLibs"))

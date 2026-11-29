@@ -9175,7 +9175,7 @@ public func FfiConverterTypeFfiError_lower(_ value: FfiError) -> RustBuffer {
 public enum FingerprintKind: Equatable, Hashable {
     
     /**
-     * Share of the period's days with any scrobble.
+     * Share of the period's days with any scrobble; for a year, share of its months.
      */
     case consistency
     /**
@@ -9183,7 +9183,8 @@ public enum FingerprintKind: Equatable, Hashable {
      */
     case discoveryRate
     /**
-     * How much the days differ: coefficient of variation of daily scrobbles, capped at 1.
+     * How much the days differ: coefficient of variation of daily scrobbles, capped at 1. For a year, of monthly
+     * scrobbles.
      */
     case variance
     /**
