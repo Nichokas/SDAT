@@ -4,9 +4,9 @@
 //! Blocking; the front end decides when to send (its listening clock) and runs
 //! these on a worker thread.
 
-use std::collections::BTreeMap;
-use std::sync::OnceLock;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::diag::net::send;
 use crate::error::{CoreError, CoreResult as Result};
@@ -43,8 +43,8 @@ impl TrackMeta {
         TrackMeta {
             title: t.title().to_string(),
             // Only the main artist, as on iOS and Android: a joined credit counts as its own artist on Last.fm.
-            artist: t.artists.first().map(|a| a.name.clone()).unwrap_or_default(),
-            album: t.album.as_ref().map(|a| a.title.clone()).unwrap_or_default(),
+            artist: t.artists.first().map_or_default(|a| a.name.clone()),
+            album: t.album.as_ref().map_or_default(|a| a.title.clone()),
             url: t.url(),
             duration: t.duration(),
         }
@@ -183,10 +183,19 @@ pub fn listenbrainz_send(url: &str, token: &str, body: &str) {
 
 // ---------------- Last.fm ----------------
 
-const LASTFM_API_KEY: &str = "9691195478432f52cee57cc2a1b8b066";
-const LASTFM_SECRET: &str = "3544f7702f11faea922c586be7b4df63";
+// The release workflows set these from repository secrets, so the key stays out of the repo.
+const LASTFM_API_KEY: &str = match option_env!("SDAT_LASTFM_API_KEY") {
+    Some(k) => k,
+    None => "",
+};
+const LASTFM_SECRET: &str = match option_env!("SDAT_LASTFM_SECRET") {
+    Some(s) => s,
+    None => "",
+};
 const LASTFM_API: &str = "https://ws.audioscrobbler.com/2.0/";
 const LASTFM_ERR_UNAUTHORIZED_TOKEN: i64 = 14;
+/// The session key was revoked or belongs to another API key.
+pub const LASTFM_ERR_INVALID_SESSION: i64 = 9;
 
 pub fn lastfm_signature(params: &BTreeMap<String, String>) -> String {
     let mut s = String::new();
@@ -212,6 +221,9 @@ fn hex(bytes: &[u8]) -> String {
 
 
 pub fn lastfm_call(method: &str, extra: &[(&str, String)], post: bool, sign: bool) -> Result<serde_json::Value> {
+    if LASTFM_API_KEY.is_empty() || LASTFM_SECRET.is_empty() {
+        return Err(CoreError::Other("this build has no Last.fm API key".into()));
+    }
     let mut p: BTreeMap<String, String> = BTreeMap::new();
     p.insert("method".into(), method.into());
     p.insert("api_key".into(), LASTFM_API_KEY.into());
@@ -225,6 +237,7 @@ pub fn lastfm_call(method: &str, extra: &[(&str, String)], post: bool, sign: boo
     p.insert("format".into(), "json".into());
     retrying(
         || {
+            lastfm_turn();
             let resp = if post {
                 send(http().post(LASTFM_API).form(&p))?
             } else {
@@ -237,22 +250,66 @@ pub fn lastfm_call(method: &str, extra: &[(&str, String)], post: bool, sign: boo
             }
             Ok(v)
         },
-        std::thread::sleep,
+        lastfm_hold,
     )
 }
 
-/// Last.fm errors that ask to try again: operation failed (8), temporarily unavailable (16), rate limit exceeded (29).
-const LASTFM_RETRY_CODES: [i64; 3] = [8, 16, 29];
+/// Last.fm allows five requests a second per IP, averaged over five minutes.
+const LASTFM_PER_SECOND: usize = 5;
+struct LastFmPace {
+    /// When the latest requests went out or may go out, oldest first, at most `LASTFM_PER_SECOND` of them.
+    sent: VecDeque<Instant>,
+    /// The end of the latest hold.
+    held_until: Option<Instant>,
+}
 
-/// Runs `call`, and twice more with backoff when Last.fm asks to try again.
-fn retrying<T>(mut call: impl FnMut() -> Result<T>, sleep: impl Fn(Duration)) -> Result<T> {
-    let mut delay = Duration::from_secs(1);
-    for _ in 0..2 {
+static LASTFM_PACE: Mutex<LastFmPace> = Mutex::new(LastFmPace { sent: VecDeque::new(), held_until: None });
+
+fn lastfm_pace() -> std::sync::MutexGuard<'static, LastFmPace> {
+    LASTFM_PACE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Waits until this request is no more than the fifth in any second, across all threads, and past any hold.
+fn lastfm_turn() {
+    loop {
+        let at = {
+            let sent = &mut lastfm_pace().sent;
+            let now = Instant::now();
+            let at = if sent.len() < LASTFM_PER_SECOND { now } else { sent.pop_front().map_or(now, |t| now.max(t + Duration::from_secs(1))) };
+            sent.push_back(at);
+            at
+        };
+        std::thread::sleep(at.saturating_duration_since(Instant::now()));
+        // A hold that began while this request waited postpones it too, to a new turn after the hold.
+        if lastfm_pace().held_until.is_none_or(|h| h <= at) {
+            return;
+        }
+    }
+}
+
+/// Holds every Last.fm request back for `delay`, not just the one that is retried.
+fn lastfm_hold(delay: Duration) {
+    let mut pace = lastfm_pace();
+    let now = Instant::now();
+    pace.held_until = pace.held_until.max(Some(now + delay));
+    let until = now + delay.saturating_sub(Duration::from_secs(1));
+    pace.sent.iter_mut().for_each(|t| *t = (*t).max(until));
+    pace.sent.resize(LASTFM_PER_SECOND, until);
+}
+
+const LASTFM_RATE_LIMITED: i64 = 29;
+/// Last.fm errors that ask to try again: operation failed (8), temporarily unavailable (16), rate limit exceeded (29).
+const LASTFM_RETRY_CODES: [i64; 3] = [8, 16, LASTFM_RATE_LIMITED];
+
+/// Runs `call`, and twice more after `hold` when Last.fm asks to try again. A rate limit waits longer, since Last.fm
+/// averages it over minutes.
+fn retrying<T>(mut call: impl FnMut() -> Result<T>, hold: impl Fn(Duration)) -> Result<T> {
+    for attempt in 0..2 {
         match call() {
             Err(CoreError::LastFm { code, .. }) if LASTFM_RETRY_CODES.contains(&code) => {
+                let delay = Duration::from_secs(if code == LASTFM_RATE_LIMITED { 10 } else { 1 } << attempt);
                 log::warn!("Last.fm error {code}, retrying in {}s", delay.as_secs());
-                sleep(delay);
-                delay *= 2;
+                hold(delay);
             }
             r => return r,
         }
@@ -367,12 +424,12 @@ mod tests {
 
     #[test]
     fn listenbrainz_payload() {
-        let v: serde_json::Value = serde_json::from_str(&listenbrainz_request(&meta(), None)).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&listenbrainz_request(&meta(), None)).expect("JSON");
         assert_eq!(v["listen_type"], "playing_now");
         assert!(v["payload"][0].get("listened_at").is_none());
         assert_eq!(v["payload"][0]["track_metadata"]["artist_name"], "A, B");
         assert_eq!(v["payload"][0]["track_metadata"]["additional_info"]["duration_ms"], 200_000);
-        let v: serde_json::Value = serde_json::from_str(&listenbrainz_request(&meta(), Some(5))).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&listenbrainz_request(&meta(), Some(5))).expect("JSON");
         assert_eq!(v["listen_type"], "single");
         assert_eq!(v["payload"][0]["listened_at"], 5);
     }
@@ -380,7 +437,7 @@ mod tests {
     #[test]
     fn lastfm_retries_only_transient_errors_twice() {
         let lastfm = |code| Err::<(), _>(CoreError::LastFm { code, message: String::new() });
-        for code in LASTFM_RETRY_CODES {
+        for (code, waits) in [(8, [1, 2]), (16, [1, 2]), (29, [10, 20])] {
             let mut calls = 0;
             let slept = std::cell::RefCell::new(vec![]);
             let r = retrying(
@@ -391,7 +448,7 @@ mod tests {
                 |d| slept.borrow_mut().push(d.as_secs()),
             );
             assert_eq!(r, lastfm(code));
-            assert_eq!((calls, slept.into_inner()), (3, vec![1, 2]));
+            assert_eq!((calls, slept.into_inner()), (3, waits.to_vec()));
         }
         let mut calls = 0;
         let r = retrying(
@@ -411,6 +468,36 @@ mod tests {
             drop,
         );
         assert_eq!((r, calls), (lastfm(6), 1));
+    }
+
+    #[test]
+    fn lastfm_sends_at_most_five_requests_a_second() {
+        let started = Instant::now();
+        for _ in 0..=LASTFM_PER_SECOND {
+            lastfm_turn();
+        }
+        assert!(started.elapsed() >= Duration::from_millis(990), "the sixth waited {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_hold_also_postpones_a_request_already_waiting_for_its_turn() {
+        let started = Instant::now();
+        for _ in 0..LASTFM_PER_SECOND {
+            lastfm_turn();
+        }
+        let waiting = std::thread::spawn(lastfm_turn);
+        std::thread::sleep(Duration::from_millis(200));
+        lastfm_hold(Duration::from_secs(2));
+        waiting.join().expect("turn");
+        assert!(started.elapsed() >= Duration::from_millis(2190), "waited {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_hold_keeps_the_next_lastfm_request_back() {
+        let started = Instant::now();
+        lastfm_hold(Duration::from_millis(1500));
+        lastfm_turn();
+        assert!(started.elapsed() >= Duration::from_millis(1490), "waited {:?}", started.elapsed());
     }
 
     #[test]

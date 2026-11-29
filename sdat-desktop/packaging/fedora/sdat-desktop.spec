@@ -6,7 +6,8 @@
 #   Source1: `cargo vendor` archive for the same tag, produced by
 #            sdat-desktop/packaging/fedora/make-vendor.sh and attached to GitHub
 #            release desktop-v%%{version}. The RPM build runs fully offline. It also holds `sentry-dsn`,
-#            the Sentry DSN for crash reports (empty, or missing in a hand-made archive: reports are off).
+#            the Sentry DSN for crash reports (empty, or missing in a hand-made archive: reports are off),
+#            and `lastfm-api-key` / `lastfm-secret` (likewise: without them Last.fm is off).
 #
 # Replaces the old tonearm-rs package; still conflicts with nichokas/tonearm (Go),
 # which ships the legacy dev.dergs.Tonearm schema we also install for migration.
@@ -15,7 +16,7 @@
 %global legacy_appid dev.dergs.Tonearm
 
 Name:           sdat-desktop
-Version:        2.4.1
+Version:        2.5.0
 Release:        1%{?dist}
 Summary:        Native GTK4/libadwaita TIDAL client (Rust port)
 
@@ -80,6 +81,9 @@ export RUSTFLAGS="%{?build_rustflags} --remap-path-prefix=$PWD="
 if [ -s sentry-dsn ]; then
     export SENTRY_DSN="$(cat sentry-dsn)"
 fi
+if [ -s lastfm-api-key ] && [ -s lastfm-secret ]; then
+    export SDAT_LASTFM_API_KEY="$(cat lastfm-api-key)" SDAT_LASTFM_SECRET="$(cat lastfm-secret)"
+fi
 # A developer-wide Cargo target-dir (scripts/setup-sccache.sh) must not move the output %install reads.
 export CARGO_TARGET_DIR=target
 cargo build --release --offline --frozen -p sdat-desktop
@@ -118,6 +122,9 @@ glib-compile-schemas --strict --dry-run %{buildroot}%{_datadir}/glib-2.0/schemas
 %{_datadir}/icons/hicolor/128x128/apps/%{appid}.png
 
 %changelog
+* Sat Nov 28 2026 sdat-desktop CI <noreply@github.com> - 2.5.0-1
+- Update to 2.5.0
+
 * Sat Nov 28 2026 sdat-desktop CI <noreply@github.com> - 2.4.1-1
 - Update to 2.4.1
 

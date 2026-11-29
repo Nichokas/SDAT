@@ -18,6 +18,8 @@ The RPM is `sdat-desktop` (binary `/usr/bin/sdat-desktop`). It obsoletes and pro
   asset of GitHub release `desktop-vVERSION`. The archive also holds `sentry-dsn`, the
   value of the repo secret `SENTRY_DSN_DESKTOP` (empty when unset); the spec exports it as
   `SENTRY_DSN` for the build. Empty or missing, the app is built without crash reports.
+  `lastfm-api-key` and `lastfm-secret` work the same way with the secrets
+  `SDAT_LASTFM_API_KEY` and `SDAT_LASTFM_SECRET`; without them the app has no Last.fm.
 - `.github/workflows/desktop-fedora.yml` (repo root): on a published `desktop-v*`
   release (or daily / manually) bumps the spec, uploads the vendor asset, commits and
   triggers COPR. On PRs it smoke-builds the RPM from the checkout.

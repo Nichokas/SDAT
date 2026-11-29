@@ -18,6 +18,15 @@
       "category": "entertainment",
       "versions": [
         {
+          "version": "2.8.0",
+          "buildVersion": "25",
+          "date": "2026-11-28T16:09:16Z",
+          "localizedDescription": "## What's Changed\n* Desktop: keep scrobbling to Last.fm without user.getInfo by @Nichokas in https://github.com/Nichokas/SDAT/pull/289\n* Transfer the library to or from another TIDAL account by @Nichokas in https://github.com/Nichokas/SDAT/pull/288\n* Build the Last.fm API key in from Actions secrets by @Nichokas in https://github.com/Nichokas/SDAT/pull/290\n\n\n**Full Changelog**: https://github.com/Nichokas/SDAT/compare/v2.7.3...v2.8.0",
+          "downloadURL": "https://github.com/Nichokas/SDAT/releases/download/v2.8.0/SDAT-v2.8.0-unsigned.ipa",
+          "size": 12235408,
+          "minOSVersion": "26.0"
+        },
+        {
           "version": "2.7.3",
           "buildVersion": "24",
           "date": "2026-11-28T15:00:22Z",
@@ -207,11 +216,11 @@
           "minOSVersion": "26.0"
         }
       ],
-      "version": "2.7.3",
-      "versionDate": "2026-11-28T15:00:22Z",
-      "versionDescription": "## What's Changed\n* fix(playback): recover queues and keep media controls in sync by @Nichokas in https://github.com/Nichokas/SDAT/pull/287\n\n\n**Full Changelog**: https://github.com/Nichokas/SDAT/compare/v2.7.2...v2.7.3",
-      "downloadURL": "https://github.com/Nichokas/SDAT/releases/download/v2.7.3/SDAT-v2.7.3-unsigned.ipa",
-      "size": 12134413
+      "version": "2.8.0",
+      "versionDate": "2026-11-28T16:09:16Z",
+      "versionDescription": "## What's Changed\n* Desktop: keep scrobbling to Last.fm without user.getInfo by @Nichokas in https://github.com/Nichokas/SDAT/pull/289\n* Transfer the library to or from another TIDAL account by @Nichokas in https://github.com/Nichokas/SDAT/pull/288\n* Build the Last.fm API key in from Actions secrets by @Nichokas in https://github.com/Nichokas/SDAT/pull/290\n\n\n**Full Changelog**: https://github.com/Nichokas/SDAT/compare/v2.7.3...v2.8.0",
+      "downloadURL": "https://github.com/Nichokas/SDAT/releases/download/v2.8.0/SDAT-v2.8.0-unsigned.ipa",
+      "size": 12235408
     }
   ],
   "news": []

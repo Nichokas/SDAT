@@ -19,6 +19,10 @@ name: Desktop Fedora auto-update
     secrets:
       SENTRY_DSN_DESKTOP:
         required: false
+      SDAT_LASTFM_API_KEY:
+        required: false
+      SDAT_LASTFM_SECRET:
+        required: false
   pull_request:
     paths:
       - "sdat-desktop/packaging/fedora/**"
@@ -70,6 +74,9 @@ jobs:
           RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag || '' }}
           # Goes into the vendor archive for the COPR build; empty when the secret is unset (no crash reports).
           SENTRY_DSN: ${{ secrets.SENTRY_DSN_DESKTOP }}
+          # Also into the vendor archive; empty when unset (no Last.fm).
+          SDAT_LASTFM_API_KEY: ${{ secrets.SDAT_LASTFM_API_KEY }}
+          SDAT_LASTFM_SECRET: ${{ secrets.SDAT_LASTFM_SECRET }}
           VERSION: ${{ needs.detect-version.outputs.is_new == 'true' && needs.detect-version.outputs.version || needs.detect-version.outputs.current }}
         run: |
           set -euo pipefail

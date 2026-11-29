@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use super::Range;
 use crate::error::{CoreError, CoreResult as Result};
+use crate::model::Album;
 use crate::scrobbling::{lastfm_call, now_unix};
 use crate::service::{self, SearchTarget};
 
@@ -100,8 +101,6 @@ pub struct RecentPage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtistInfo {
     pub listeners: u64,
-    /// The user's plays across their whole history.
-    pub user_plays: u32,
     pub image: Option<String>,
 }
 
@@ -187,9 +186,10 @@ pub fn parse_recent(v: &Value) -> RecentPage {
     RecentPage { total: count(&r["@attr"]["total"]), total_pages: count(&r["@attr"]["totalPages"]), scrobbles }
 }
 
-fn parse_artist(v: &Value) -> ArtistInfo {
+/// The artist and, when asked with `username`, the user's plays of it across their whole history.
+fn parse_artist(v: &Value) -> (ArtistInfo, u32) {
     let a = &v["artist"];
-    ArtistInfo { listeners: num(&a["stats"]["listeners"]), user_plays: count(&a["stats"]["userplaycount"]), image: image_url(&a["image"]) }
+    (ArtistInfo { listeners: num(&a["stats"]["listeners"]), image: image_url(&a["image"]) }, count(&a["stats"]["userplaycount"]))
 }
 
 fn parse_track(v: &Value) -> TrackInfo {
@@ -288,7 +288,7 @@ impl<K: Ord, V: Clone> Memo<K, V> {
 type User = String;
 static TOTALS: Memo<(User, Range), u32> = Memo::new();
 static CHARTS: Memo<(User, ChartKind, Range), Arc<Chart>> = Memo::new();
-static ARTISTS: Memo<(User, String), Option<ArtistInfo>> = Memo::new();
+static ARTISTS: Memo<String, Option<ArtistInfo>> = Memo::new();
 static ARTIST_TAGS: Memo<String, Vec<String>> = Memo::new();
 static TRACKS: Memo<Key, Option<TrackInfo>> = Memo::new();
 static ALBUMS: Memo<Key, Option<AlbumInfo>> = Memo::new();
@@ -324,10 +324,13 @@ pub fn recent(user: &str, range: Range, page: u32, limit: u32) -> Result<RecentP
 }
 
 pub fn chart(user: &str, kind: ChartKind, range: Range) -> Result<Arc<Chart>> {
-    CHARTS.get_or_try_closed((user.to_lowercase(), kind, range), range, || {
-        let (method, _, _) = kind.method_and_keys();
-        Ok(Arc::new(parse_chart(&get(method, &range_params(user, range))?, kind)))
-    })
+    CHARTS.get_or_try_closed((user.to_lowercase(), kind, range), range, || Ok(Arc::new(fresh_chart(user, kind, range)?)))
+}
+
+/// Not cached, for a range that ends now and would never be asked for again.
+pub fn fresh_chart(user: &str, kind: ChartKind, range: Range) -> Result<Chart> {
+    let (method, _, _) = kind.method_and_keys();
+    Ok(parse_chart(&get(method, &range_params(user, range))?, kind))
 }
 
 /// Everything the user played before `to`.
@@ -352,10 +355,18 @@ pub fn profile(user: &str) -> Result<Profile> {
 }
 
 /// `None` when Last.fm does not know the artist.
-pub fn artist(user: &str, name: &str) -> Result<Option<ArtistInfo>> {
-    ARTISTS.get_or_try((user.to_lowercase(), name.to_lowercase()), || {
-        found(get("artist.getInfo", &[("artist", name.to_string()), ("username", user.to_string())]).map(|v| parse_artist(&v)))
-    })
+pub fn artist(name: &str) -> Result<Option<ArtistInfo>> {
+    ARTISTS.get_or_try(name.to_lowercase(), || Ok(found(get("artist.getInfo", &[("artist", name.to_string())]))?.map(|v| parse_artist(&v).0)))
+}
+
+/// The artist and the user's plays of it across their whole history. The count grows with every scrobble, so only
+/// the artist is cached.
+pub fn artist_plays(user: &str, name: &str) -> Result<Option<(ArtistInfo, u32)>> {
+    let r = found(get("artist.getInfo", &[("artist", name.to_string()), ("username", user.to_string())]))?.map(|v| parse_artist(&v));
+    if let Some((info, _)) = &r {
+        ARTISTS.insert(name.to_lowercase(), Some(info.clone()));
+    }
+    Ok(r)
 }
 
 /// Most used first; empty when Last.fm does not know the artist.
@@ -377,8 +388,28 @@ pub fn album(artist: &str, name: &str) -> Result<Option<AlbumInfo>> {
     })
 }
 
-/// The release year of the first TIDAL album found for the query whose artist matches. Not cached when TIDAL
-/// fails (no session, network), so the next call tries again.
+/// A title without an edition suffix such as " (Deluxe Edition)", " [Live]" or " - Remastered 2011".
+fn base_title(title: &str) -> String {
+    let t = title.to_lowercase();
+    let end = [" (", " [", " - "].iter().filter_map(|s| t.find(s)).min().unwrap_or(t.len());
+    t[..end].trim().to_string()
+}
+
+/// The release year of the first hit by `artist` with the title `name`, or with it editions aside when none has it
+/// exactly: stripping alone would take "Weezer (Blue Album)" for "Weezer (Green Album)".
+pub fn release_year(hits: &[Album], artist: &str, name: &str) -> Option<i32> {
+    let artist = artist.to_lowercase();
+    let by_artist: Vec<&Album> = hits.iter().filter(|a| a.artists.iter().any(|x| x.name.to_lowercase() == artist)).collect();
+    let (exact, base) = (name.to_lowercase(), base_title(name));
+    by_artist
+        .iter()
+        .find(|a| a.info.title.to_lowercase() == exact)
+        .or_else(|| by_artist.iter().find(|a| base_title(&a.info.title) == base))
+        .and_then(|a| a.info.released_at)
+        .map(|d| d.year())
+}
+
+/// The release year from TIDAL. Not cached when TIDAL fails (no session, network), so the next call tries again.
 pub fn album_year(artist: &str, name: &str) -> Option<i32> {
     let k = key(artist, name);
     if let Some(year) = ALBUM_YEARS.get(&k) {
@@ -386,11 +417,7 @@ pub fn album_year(artist: &str, name: &str) -> Option<i32> {
     }
     match limited(|| service::search_albums(SearchTarget::Query(&format!("{artist} {name}"))).next_page()) {
         Ok(hits) => {
-            let year = hits
-                .iter()
-                .find(|a| a.artists.iter().any(|x| x.name.eq_ignore_ascii_case(artist)))
-                .and_then(|a| a.info.released_at)
-                .map(|d| d.year());
+            let year = release_year(&hits, artist, name);
             ALBUM_YEARS.insert(k, year);
             year
         }

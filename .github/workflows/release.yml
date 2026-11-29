@@ -139,6 +139,8 @@ jobs:
       tag: ${{ needs.bump.outputs.desktop }}
     secrets:
       SENTRY_DSN_DESKTOP: ${{ secrets.SENTRY_DSN_DESKTOP }}
+      SDAT_LASTFM_API_KEY: ${{ secrets.SDAT_LASTFM_API_KEY }}
+      SDAT_LASTFM_SECRET: ${{ secrets.SDAT_LASTFM_SECRET }}
 
   desktop-arch:
     needs: [bump, release]
@@ -150,6 +152,8 @@ jobs:
       tag: ${{ needs.bump.outputs.desktop }}
     secrets:
       SENTRY_DSN_DESKTOP: ${{ secrets.SENTRY_DSN_DESKTOP }}
+      SDAT_LASTFM_API_KEY: ${{ secrets.SDAT_LASTFM_API_KEY }}
+      SDAT_LASTFM_SECRET: ${{ secrets.SDAT_LASTFM_SECRET }}
       # Pass the name so publish-aur can use the key from its environment.
       AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
 
@@ -164,6 +168,8 @@ jobs:
       tag: ${{ needs.bump.outputs.ios }}
     secrets:
       SENTRY_DSN_IOS: ${{ secrets.SENTRY_DSN_IOS }}
+      SDAT_LASTFM_API_KEY: ${{ secrets.SDAT_LASTFM_API_KEY }}
+      SDAT_LASTFM_SECRET: ${{ secrets.SDAT_LASTFM_SECRET }}
       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
 
   feather:
@@ -190,3 +196,5 @@ jobs:
       ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
       ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
       SENTRY_DSN_ANDROID: ${{ secrets.SENTRY_DSN_ANDROID }}
+      SDAT_LASTFM_API_KEY: ${{ secrets.SDAT_LASTFM_API_KEY }}
+      SDAT_LASTFM_SECRET: ${{ secrets.SDAT_LASTFM_SECRET }}

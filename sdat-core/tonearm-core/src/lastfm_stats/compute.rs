@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use super::fetch::{Chart, ChartEntry, Key, Scrobble};
 use super::period::local_hour;
-use super::{Decade, FingerprintKind, FingerprintMetric, FriendStats, GenreSeries};
+use super::{Decade, FingerprintKind, FingerprintMetric, FriendStats, GenreSeries, Range};
 
 pub const MAX_HOUR_PAGES: u32 = 10;
 
@@ -14,6 +14,11 @@ pub fn clock_pages(total_pages: u32) -> (Vec<u32>, bool) {
         return ((1..=total_pages).collect(), false);
     }
     ((0..MAX_HOUR_PAGES).map(|i| 1 + i * (total_pages - 1) / (MAX_HOUR_PAGES - 1)).collect(), true)
+}
+
+/// Scrobbles in each of `bars`, counted from the scrobbles themselves.
+pub fn bar_counts(bars: &[Range], scrobbles: &[Scrobble]) -> Vec<u32> {
+    bars.iter().map(|b| scrobbles.iter().filter(|s| s.at.is_some_and(|t| b.from <= t && t < b.to)).count() as u32).collect()
 }
 
 /// Scrobbles per local hour. A sample is scaled up to `total` so the values stay scrobble counts.
@@ -32,10 +37,11 @@ pub fn hours(scrobbles: &[Scrobble], utc_offset_secs: i32, total: u32) -> Vec<u3
     hours
 }
 
-/// Mean length of the tracks Last.fm knows the length of.
-pub fn mean_duration(durations: &[u32]) -> Option<f64> {
-    let known: Vec<u32> = durations.iter().copied().filter(|&d| d > 0).collect();
-    (!known.is_empty()).then(|| known.iter().map(|&d| f64::from(d)).sum::<f64>() / known.len() as f64)
+/// Mean length of a play, from `(plays, seconds)` of the tracks Last.fm knows the length of.
+pub fn mean_duration(tracks: &[(u32, u32)]) -> Option<f64> {
+    let known = tracks.iter().filter(|&&(_, secs)| secs > 0);
+    let plays: f64 = known.clone().map(|&(p, _)| f64::from(p)).sum();
+    (plays > 0.0).then(|| known.map(|&(p, secs)| f64::from(p) * f64::from(secs)).sum::<f64>() / plays)
 }
 
 pub fn listening_secs(scrobbles: u32, mean_duration: Option<f64>) -> u64 {
@@ -107,7 +113,10 @@ pub fn new_entries<'a>(candidates: &'a [ChartEntry], history: &Chart, capped: Op
             if !history.is_capped() {
                 return true;
             }
-            capped.and_then(|c| c.all_time.get(&k)).is_none_or(|&all| all <= since.get(&k).copied().unwrap_or(0))
+            // A capped `since` chart can leave the artist out, so its plays in the period are the floor; plays after the
+            // period that the chart cut off can still hide a discovery.
+            let since = since.get(&k).copied().unwrap_or(0).max(c.plays);
+            capped.and_then(|c| c.all_time.get(&k)).is_none_or(|&all| all <= since)
         })
         .collect()
 }

@@ -20,6 +20,19 @@ pub fn lastfm_unconfigure() {
     settings::set_lastfm_user("");
 }
 
+/// A rejected session would keep showing as logged in while nothing scrobbles; log out so
+/// preferences offers to log in again. Logins from before the SDAT API key end up here.
+fn forget_rejected_session(e: &tonearm_core::CoreError, sk: String) {
+    if matches!(e, tonearm_core::CoreError::LastFm { code: LASTFM_ERR_INVALID_SESSION, .. }) {
+        glib::MainContext::default().invoke(move || {
+            if settings::lastfm_token() == sk {
+                log::warn!("Last.fm rejected the session; logging out");
+                lastfm_unconfigure();
+            }
+        });
+    }
+}
+
 // ---------------- dispatch ----------------
 
 #[derive(Clone)]
@@ -52,6 +65,7 @@ fn now_playing(meta: TrackMeta) {
             && let Err(e) = lastfm_call("track.updateNowPlaying", &lastfm_track_params(&meta, &c.lfm_sk), true, true)
         {
             log::error!("error while updating now playing error={e:#}");
+            forget_rejected_session(&e, c.lfm_sk);
         }
     });
 }
@@ -68,6 +82,7 @@ fn scrobble(meta: TrackMeta, listened_at: i64) {
             p.push(("timestamp", listened_at.to_string()));
             if let Err(e) = lastfm_call("track.scrobble", &p, true, true) {
                 log::error!("error while scrobbling error={e:#}");
+                forget_rejected_session(&e, c.lfm_sk);
             }
         }
     });
