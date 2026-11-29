@@ -39,19 +39,21 @@ enum StatsFixtures {
         ]
     )
 
-    static let details = StatsDetails(
-        hours: StatsFmt.sampleHours,
-        hoursSampled: false,
-        listeningSecs: 270_000,
-        previousListeningSecs: 194_400,
-        genrePoints: (0..<8).map { monday - Int64(7 - $0) * 7 * day },
-        genres: [
+    static let listening = StatsListening(hours: StatsFmt.sampleHours, hoursSampled: false, listeningSecs: 270_000,
+                                          previousListeningSecs: 194_400)
+
+    static let genres = StatsGenres(
+        points: (0..<8).map { monday - Int64(7 - $0) * 7 * day },
+        series: [
             GenreSeries(name: "pop", shares: [0.70, 0.74, 0.80, 0.77, 0.85, 0.88, 0.82, 0.89]),
             GenreSeries(name: "electronic", shares: [0.42, 0.48, 0.55, 0.50, 0.61, 0.58, 0.66, 0.72]),
             GenreSeries(name: "indie", shares: [0.60, 0.57, 0.52, 0.55, 0.49, 0.51, 0.47, 0.49]),
             GenreSeries(name: "rock", shares: [0.35, 0.40, 0.38, 0.44, 0.41, 0.46, 0.50, 0.44]),
             GenreSeries(name: "female vocalists", shares: [0.20, 0.22, 0.25, 0.24, 0.28, 0.30, 0.29, 0.31]),
-        ],
+        ]
+    )
+
+    static let discovery = StatsDiscovery(
         discoveries: Discoveries(newArtists: 0.18, newAlbums: 0.30, newTracks: 0.28, topNewArtist: artist("Wren Okafor", 14)),
         fingerprint: [
             FingerprintMetric(kind: .consistency, value: 57, previous: 81),
@@ -59,17 +61,19 @@ enum StatsFixtures {
             FingerprintMetric(kind: .variance, value: 37, previous: 28),
             FingerprintMetric(kind: .concentration, value: 25, previous: 61),
             FingerprintMetric(kind: .replayRate, value: 22, previous: 32),
-        ],
-        decades: [
-            Decade(startYear: 1970, scrobbles: 22, topAlbum: "Paper Moons"),
-            Decade(startYear: 1980, scrobbles: 41, topAlbum: "Static Bloom"),
-            Decade(startYear: 1990, scrobbles: 96, topAlbum: "Coastline"),
-            Decade(startYear: 2000, scrobbles: 133, topAlbum: "Glass Season"),
-            Decade(startYear: 2010, scrobbles: 310, topAlbum: "Low Orbit"),
-            Decade(startYear: 2020, scrobbles: 682, topAlbum: "Harbour Lights"),
-        ],
-        mainstream: Mainstream(score: 47, previous: 47, mostObscureArtist: "Wren Okafor")
+        ]
     )
+
+    static let decades = [
+        Decade(startYear: 1970, scrobbles: 22, topAlbum: "Paper Moons"),
+        Decade(startYear: 1980, scrobbles: 41, topAlbum: "Static Bloom"),
+        Decade(startYear: 1990, scrobbles: 96, topAlbum: "Coastline"),
+        Decade(startYear: 2000, scrobbles: 133, topAlbum: "Glass Season"),
+        Decade(startYear: 2010, scrobbles: 310, topAlbum: "Low Orbit"),
+        Decade(startYear: 2020, scrobbles: 682, topAlbum: "Harbour Lights"),
+    ]
+
+    static let mainstream = Mainstream(score: 47, previous: 47, mostObscureArtist: "Wren Okafor")
 
     static func friend(_ name: String, _ scrobbles: UInt32, artists: UInt32, rank: UInt32, previous: UInt32,
                        top: String, now: String? = nil, you: Bool = false) -> FriendStats {
@@ -95,12 +99,16 @@ enum StatsFixtures {
         ]
     )
 
-    static let loaded = StatsPage(overview: .loaded(overview), details: .loaded(details), leaderboard: .loaded(leaderboard),
-                                  updatedAt: Date().addingTimeInterval(-120))
-    static let detailsLoading = StatsPage(overview: .loaded(overview), details: .loading, leaderboard: .loading)
+    static let loaded = StatsPage(overview: .loaded(overview), listening: .loaded(listening), genres: .loaded(genres),
+                                  discovery: .loaded(discovery), decades: .loaded(decades), mainstream: .loaded(mainstream),
+                                  leaderboard: .loaded(leaderboard), updatedAt: Date().addingTimeInterval(-120))
+    static let sectionsLoading = StatsPage(overview: .loaded(overview), listening: .loaded(listening))
     static let failed = StatsPage(overview: .failed("Can't reach Last.fm. Check your connection."))
-    static let detailsFailed = StatsPage(overview: .loaded(overview), details: .failed("Last.fm: Rate limit exceeded"),
-                                         leaderboard: .loaded(leaderboard), updatedAt: Date())
+    static let sectionFailed: StatsPage = {
+        var page = loaded
+        page.genres = .failed("Last.fm: Rate limit exceeded")
+        return page
+    }()
 }
 
 struct StatsView_Previews: PreviewProvider {
@@ -114,9 +122,9 @@ struct StatsView_Previews: PreviewProvider {
     static var previews: some View {
         page(StatsFixtures.loaded).previewDisplayName("Loaded")
         page(StatsPage()).previewDisplayName("Loading")
-        page(StatsFixtures.detailsLoading).previewDisplayName("Details loading")
+        page(StatsFixtures.sectionsLoading).previewDisplayName("Sections loading")
         page(StatsFixtures.failed).previewDisplayName("Error")
-        page(StatsFixtures.detailsFailed).previewDisplayName("Details error")
+        page(StatsFixtures.sectionFailed).previewDisplayName("Section error")
         NavigationStack {
             StatsConnectView(connecting: false, error: nil) {}.navigationTitle("Stats")
         }

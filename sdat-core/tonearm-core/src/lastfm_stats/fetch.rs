@@ -344,8 +344,9 @@ pub fn now_playing(user: &str) -> Result<Option<String>> {
     Ok(parse_recent(&v).scrobbles.into_iter().find(|s| s.at.is_none()).map(|s| format!("{} \u{2013} {}", s.artist, s.name)))
 }
 
+/// Last.fm answers a user without friends with "no such page".
 pub fn friends(user: &str) -> Result<Vec<Profile>> {
-    Ok(parse_friends(&get("user.getFriends", &[("user", user.to_string()), ("limit", "50".into())])?))
+    Ok(found(get("user.getFriends", &[("user", user.to_string()), ("limit", "50".into())]))?.map_or_default(|v| parse_friends(&v)))
 }
 
 /// `user.getInfo` without a session key, so it needs no Last.fm Pro.

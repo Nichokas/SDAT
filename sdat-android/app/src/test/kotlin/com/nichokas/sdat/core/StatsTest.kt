@@ -10,11 +10,14 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.tonearm_ffi.Decade
 import uniffi.tonearm_ffi.Discoveries
 import uniffi.tonearm_ffi.Leaderboard
 import uniffi.tonearm_ffi.Mainstream
 import uniffi.tonearm_ffi.StatsCount
-import uniffi.tonearm_ffi.StatsDetails
+import uniffi.tonearm_ffi.StatsDiscovery
+import uniffi.tonearm_ffi.StatsGenres
+import uniffi.tonearm_ffi.StatsListening
 import uniffi.tonearm_ffi.StatsOverview
 import uniffi.tonearm_ffi.StatsPeriod
 import uniffi.tonearm_ffi.StatsPeriodKind
@@ -23,40 +26,46 @@ import uniffi.tonearm_ffi.StatsRange
 private val range = StatsRange(0, 7 * 86_400)
 private val none = StatsCount(0u, 0u)
 private val overview = StatsOverview(range, range, StatsCount(5u, 0u), none, none, none, emptyList(), emptyList(), emptyList(), emptyList())
-private val details = StatsDetails(emptyList(), false, 0u, 0u, emptyList(), emptyList(), Discoveries(0f, 0f, 0f, null), emptyList(), emptyList(), Mainstream(0f, null, null))
+private val listening = StatsListening(emptyList(), false, 0u, 0u)
+private val genres = StatsGenres(emptyList(), emptyList())
+private val discovery = StatsDiscovery(Discoveries(0f, 0f, 0f, null), emptyList())
+private val decades = emptyList<Decade>()
+private val mainstream = Mainstream(0f, null, null)
 private val board = Leaderboard(range, emptyList(), emptyList())
+private val belowTheOverview = listOf("listening", "genres", "discovery", "decades", "mainstream", "leaderboard")
 
 /** Answers each call from its queue; an exception in the queue is thrown, and every call is logged. */
 private class FakeSource : StatsSource {
     val calls = mutableListOf<String>()
     val overviews = ArrayDeque<Any>()
-    val details = ArrayDeque<Any>()
-    val boards = ArrayDeque<Any>()
+    val failures = mutableMapOf<String, ArrayDeque<Exception>>()
     var overviewGate: CompletableDeferred<Unit>? = null
+    val gates = mutableMapOf<String, CompletableDeferred<Unit>>()
 
-    private fun <T> next(queue: ArrayDeque<Any>, fallback: T): T {
-        @Suppress("UNCHECKED_CAST")
-        return when (val v = queue.removeFirstOrNull() ?: fallback) {
-            is Exception -> throw v
-            else -> v as T
-        }
+    fun fail(section: String, e: Exception = IllegalStateException()) = failures.getOrPut(section) { ArrayDeque() }.add(e)
+
+    private suspend fun <T> answer(section: String, value: T): T {
+        calls += section
+        gates[section]?.await()
+        failures[section]?.removeFirstOrNull()?.let { throw it }
+        return value
     }
 
     override suspend fun overview(user: String, period: StatsPeriod): StatsOverview {
         calls += "overview $user ${period.kind} ${period.offset}"
         overviewGate?.await()
-        return next(overviews, overview)
+        return when (val v = overviews.removeFirstOrNull() ?: overview) {
+            is Exception -> throw v
+            else -> v as StatsOverview
+        }
     }
 
-    override suspend fun details(user: String, period: StatsPeriod): StatsDetails {
-        calls += "details"
-        return next(details, com.nichokas.sdat.core.details)
-    }
-
-    override suspend fun leaderboard(user: String, period: StatsPeriod): Leaderboard {
-        calls += "leaderboard"
-        return next(boards, board)
-    }
+    override suspend fun listening(user: String, period: StatsPeriod) = answer("listening", listening)
+    override suspend fun genres(user: String, period: StatsPeriod) = answer("genres", genres)
+    override suspend fun discovery(user: String, period: StatsPeriod) = answer("discovery", discovery)
+    override suspend fun decades(user: String, period: StatsPeriod) = answer("decades", decades)
+    override suspend fun mainstream(user: String, period: StatsPeriod) = answer("mainstream", mainstream)
+    override suspend fun leaderboard(user: String, period: StatsPeriod) = answer("leaderboard", board)
 }
 
 class StatsTest {
@@ -65,14 +74,25 @@ class StatsTest {
     private var now = 1_000L
     private fun CoroutineScope.store() = StatsStore(this, source, { flashes += it }, clock = { now })
 
-    @Test fun loadsTheOverviewThenTheRest() = runBlocking {
+    @Test fun loadsTheOverviewThenTheRestTopToBottom() = runBlocking {
         val stats = store().period("rj", utcOffsetSecs = 0)
         stats.load()?.join()
-        assertEquals(listOf("overview rj WEEK 0", "details", "leaderboard"), source.calls)
-        assertEquals(Load.Ready(overview), stats.sections.overview)
-        assertEquals(Load.Ready(details), stats.sections.details)
+        assertEquals(listOf("overview rj WEEK 0") + belowTheOverview, source.calls)
+        val all = StatsSections(
+            Load.Ready(overview), Load.Ready(listening), Load.Ready(genres), Load.Ready(discovery), Load.Ready(decades),
+            Load.Ready(mainstream), Load.Ready(board), 1_000L,
+        )
+        assertEquals(all, stats.sections)
+    }
+
+    @Test fun aFailedSectionDoesNotStopTheOnesBelow() = runBlocking {
+        source.fail("genres")
+        val stats = store().period("rj", 0)
+        stats.load()?.join()
+        assertEquals(listOf("overview rj WEEK 0") + belowTheOverview, source.calls)
+        assertTrue(stats.sections.genres is Load.Failed)
+        assertEquals(Load.Ready(discovery), stats.sections.discovery)
         assertEquals(Load.Ready(board), stats.sections.leaderboard)
-        assertEquals(1_000L, stats.sections.updatedAt)
     }
 
     @Test fun showsNothingButPlaceholdersWhileTheOverviewLoads() = runBlocking {
@@ -84,7 +104,7 @@ class StatsTest {
         assertNull(stats.load())
         source.overviewGate!!.complete(Unit)
         job?.join()
-        assertTrue(stats.sections.details is Load.Ready)
+        assertTrue(stats.sections.leaderboard is Load.Ready)
     }
 
     @Test fun aFailedOverviewFailsTheRestWithoutAskingForIt() = runBlocking {
@@ -92,19 +112,37 @@ class StatsTest {
         val stats = store().period("rj", 0)
         stats.load()?.join()
         val failed = Load.Failed("Something went wrong. Please try again.")
-        assertEquals(StatsSections(failed, failed, failed), stats.sections)
+        assertEquals(StatsSections(failed, failed, failed, failed, failed, failed, failed), stats.sections)
         assertEquals(listOf("overview rj WEEK 0"), source.calls)
     }
 
     @Test fun retryFetchesOnlyTheSectionsThatFailed() = runBlocking {
-        source.boards += IllegalStateException()
+        source.fail("leaderboard")
         val stats = store().period("rj", 0)
         stats.load()?.join()
         assertTrue(stats.sections.leaderboard is Load.Failed)
-        assertEquals(Load.Ready(details), stats.sections.details)
+        assertEquals(Load.Ready(mainstream), stats.sections.mainstream)
         source.calls.clear()
-        stats.load()?.join()
+        stats.reload().join()
         assertEquals(listOf("leaderboard"), source.calls)
+        assertEquals(Load.Ready(board), stats.sections.leaderboard)
+    }
+
+    @Test fun aRetryDoesNotWaitForTheSectionsStillLoading() = runBlocking {
+        source.fail("genres")
+        val decadesGate = CompletableDeferred<Unit>().also { source.gates["decades"] = it }
+        val stats = store().period("rj", 0)
+        val first = stats.load()!!
+        while ("decades" !in source.calls) yield()
+        assertTrue(stats.sections.genres is Load.Failed)
+        source.calls.clear()
+        val retry = stats.reload()
+        while ("decades" !in source.calls) yield()
+        decadesGate.complete(Unit)
+        retry.join()
+        assertTrue(first.isCancelled)
+        assertEquals(listOf("genres", "decades", "mainstream", "leaderboard"), source.calls)
+        assertEquals(Load.Ready(genres), stats.sections.genres)
         assertEquals(Load.Ready(board), stats.sections.leaderboard)
     }
 
@@ -112,10 +150,10 @@ class StatsTest {
         val stats = store().period("rj", 0)
         stats.load()?.join()
         source.calls.clear()
-        source.details += IllegalStateException()
-        stats.load(refresh = true)?.join()
-        assertEquals(listOf("overview rj WEEK 0", "details", "leaderboard"), source.calls)
-        assertEquals(Load.Ready(details), stats.sections.details)
+        source.fail("listening")
+        stats.reload(refresh = true).join()
+        assertEquals(listOf("overview rj WEEK 0") + belowTheOverview, source.calls)
+        assertEquals(Load.Ready(listening), stats.sections.listening)
         assertEquals(listOf("Something went wrong. Please try again."), flashes)
         assertTrue(!stats.refreshing)
     }
@@ -126,11 +164,11 @@ class StatsTest {
         now = 5_000L
         source.overviews += IllegalStateException()
         source.calls.clear()
-        stats.load(refresh = true)?.join()
+        stats.reload(refresh = true).join()
         assertEquals(1_000L, stats.sections.updatedAt)
         assertEquals(listOf("overview rj WEEK 0"), source.calls)
         assertEquals(listOf("Something went wrong. Please try again."), flashes)
-        stats.load(refresh = true)?.join()
+        stats.reload(refresh = true).join()
         assertEquals(5_000L, stats.sections.updatedAt)
     }
 
@@ -160,7 +198,7 @@ class StatsTest {
         assertNotSame(week, month)
         store.selection = store.selection.select(StatsPeriodKind.WEEK)
         assertSame(week, store.period("rj", 0))
-        assertEquals(Load.Ready(details), week.sections.details)
+        assertEquals(Load.Ready(discovery), week.sections.discovery)
         assertNotSame(week, store.period("someone else", 0))
     }
 

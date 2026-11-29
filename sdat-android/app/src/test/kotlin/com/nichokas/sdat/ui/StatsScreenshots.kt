@@ -12,8 +12,8 @@ class StatsScreenshots : Screenshots() {
     @Test fun loaded() = snap("stats-loaded") { StatsPreview(StatsFixtures.loaded) }
     @Test fun loadedLight() = snap("stats-loaded-light") { StatsPreview(StatsFixtures.loaded, dark = false) }
     @Test fun loading() = snap("stats-loading") { StatsPreview(StatsSections()) }
-    @Test fun detailsLoading() = snap("stats-details-loading") { StatsPreview(StatsFixtures.loadingDetails) }
-    @Test fun detailsFailed() = snap("stats-details-failed") { StatsPreview(StatsFixtures.failedDetails) }
+    @Test fun sectionsLoading() = snap("stats-sections-loading") { StatsPreview(StatsFixtures.loadingSections) }
+    @Test fun sectionFailed() = snap("stats-section-failed") { StatsPreview(StatsFixtures.failedSection) }
     @Test fun failed() = snap("stats-failed") { StatsPreview(StatsFixtures.failed) }
 }
 

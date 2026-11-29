@@ -74,7 +74,7 @@ pub struct StatsOverview {
     pub top_tracks: Vec<StatsItem>,
 }
 
-/// One genre's share of each point of [`StatsDetails::genre_points`], 0 to 1.
+/// One genre's share of each point of [`StatsGenres::points`], 0 to 1.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct GenreSeries {
     pub name: String,
@@ -129,9 +129,9 @@ pub struct Mainstream {
     pub most_obscure_artist: Option<String>,
 }
 
-/// The slow part of the screen: per-artist and per-album lookups, loaded after the overview.
+/// The cards below the overview load one by one, top to bottom, each from its own call.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct StatsDetails {
+pub struct StatsListening {
     /// Scrobbles per local hour, 24 values starting at midnight.
     pub hours: Vec<u32>,
     /// True when `hours` comes from a sample of the period's scrobbles, not all of them.
@@ -139,15 +139,20 @@ pub struct StatsDetails {
     /// Estimated from the average length of the most played tracks.
     pub listening_secs: u64,
     pub previous_listening_secs: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct StatsGenres {
     /// Start of each point of the genre chart, oldest first: 8 weeks, 6 months or 5 years ending with this period.
-    pub genre_points: Vec<i64>,
+    pub points: Vec<i64>,
     /// The five biggest genres of this period.
-    pub genres: Vec<GenreSeries>,
+    pub series: Vec<GenreSeries>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct StatsDiscovery {
     pub discoveries: Discoveries,
     pub fingerprint: Vec<FingerprintMetric>,
-    /// Oldest first, only decades with scrobbles.
-    pub decades: Vec<Decade>,
-    pub mainstream: Mainstream,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -196,8 +201,29 @@ pub async fn lastfm_stats_overview(user: String, period: StatsPeriod) -> Result<
 }
 
 #[uniffi::export]
-pub async fn lastfm_stats_details(user: String, period: StatsPeriod) -> Result<StatsDetails, FfiError> {
-    run(move || s::details(&user, period.into()).map(Into::into)).await
+pub async fn lastfm_stats_listening(user: String, period: StatsPeriod) -> Result<StatsListening, FfiError> {
+    run(move || s::listening(&user, period.into()).map(Into::into)).await
+}
+
+#[uniffi::export]
+pub async fn lastfm_stats_genres(user: String, period: StatsPeriod) -> Result<StatsGenres, FfiError> {
+    run(move || s::genres(&user, period.into()).map(Into::into)).await
+}
+
+#[uniffi::export]
+pub async fn lastfm_stats_discovery(user: String, period: StatsPeriod) -> Result<StatsDiscovery, FfiError> {
+    run(move || s::discovery(&user, period.into()).map(Into::into)).await
+}
+
+/// Oldest first, only decades with scrobbles.
+#[uniffi::export]
+pub async fn lastfm_stats_decades(user: String, period: StatsPeriod) -> Result<Vec<Decade>, FfiError> {
+    run(move || s::decades(&user, period.into()).map(map)).await
+}
+
+#[uniffi::export]
+pub async fn lastfm_stats_mainstream(user: String, period: StatsPeriod) -> Result<Mainstream, FfiError> {
+    run(move || s::mainstream(&user, period.into()).map(Into::into)).await
 }
 
 #[uniffi::export]
@@ -298,20 +324,21 @@ impl From<s::Mainstream> for Mainstream {
     }
 }
 
-impl From<s::Details> for StatsDetails {
-    fn from(d: s::Details) -> Self {
-        Self {
-            hours: d.hours,
-            hours_sampled: d.hours_sampled,
-            listening_secs: d.listening_secs,
-            previous_listening_secs: d.previous_listening_secs,
-            genre_points: d.genre_points,
-            genres: map(d.genres),
-            discoveries: d.discoveries.into(),
-            fingerprint: map(d.fingerprint),
-            decades: map(d.decades),
-            mainstream: d.mainstream.into(),
-        }
+impl From<s::Listening> for StatsListening {
+    fn from(l: s::Listening) -> Self {
+        Self { hours: l.hours, hours_sampled: l.hours_sampled, listening_secs: l.listening_secs, previous_listening_secs: l.previous_listening_secs }
+    }
+}
+
+impl From<s::Genres> for StatsGenres {
+    fn from(g: s::Genres) -> Self {
+        Self { points: g.points, series: map(g.series) }
+    }
+}
+
+impl From<s::Discovery> for StatsDiscovery {
+    fn from(d: s::Discovery) -> Self {
+        Self { discoveries: d.discoveries.into(), fingerprint: map(d.fingerprint) }
     }
 }
 

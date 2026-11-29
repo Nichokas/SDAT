@@ -6166,7 +6166,7 @@ public func FfiConverterTypeGain_lower(_ value: Gain) -> RustBuffer {
 
 
 /**
- * One genre's share of each point of [`StatsDetails::genre_points`], 0 to 1.
+ * One genre's share of each point of [`StatsGenres::points`], 0 to 1.
  */
 public struct GenreSeries: Equatable, Hashable {
     public var name: String
@@ -8009,70 +8009,15 @@ public func FfiConverterTypeStatsCount_lower(_ value: StatsCount) -> RustBuffer 
 }
 
 
-/**
- * The slow part of the screen: per-artist and per-album lookups, loaded after the overview.
- */
-public struct StatsDetails: Equatable, Hashable {
-    /**
-     * Scrobbles per local hour, 24 values starting at midnight.
-     */
-    public var hours: [UInt32]
-    /**
-     * True when `hours` comes from a sample of the period's scrobbles, not all of them.
-     */
-    public var hoursSampled: Bool
-    /**
-     * Estimated from the average length of the most played tracks.
-     */
-    public var listeningSecs: UInt64
-    public var previousListeningSecs: UInt64
-    /**
-     * Start of each point of the genre chart, oldest first: 8 weeks, 6 months or 5 years ending with this period.
-     */
-    public var genrePoints: [Int64]
-    /**
-     * The five biggest genres of this period.
-     */
-    public var genres: [GenreSeries]
+public struct StatsDiscovery: Equatable, Hashable {
     public var discoveries: Discoveries
     public var fingerprint: [FingerprintMetric]
-    /**
-     * Oldest first, only decades with scrobbles.
-     */
-    public var decades: [Decade]
-    public var mainstream: Mainstream
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(
-        /**
-         * Scrobbles per local hour, 24 values starting at midnight.
-         */hours: [UInt32], 
-        /**
-         * True when `hours` comes from a sample of the period's scrobbles, not all of them.
-         */hoursSampled: Bool, 
-        /**
-         * Estimated from the average length of the most played tracks.
-         */listeningSecs: UInt64, previousListeningSecs: UInt64, 
-        /**
-         * Start of each point of the genre chart, oldest first: 8 weeks, 6 months or 5 years ending with this period.
-         */genrePoints: [Int64], 
-        /**
-         * The five biggest genres of this period.
-         */genres: [GenreSeries], discoveries: Discoveries, fingerprint: [FingerprintMetric], 
-        /**
-         * Oldest first, only decades with scrobbles.
-         */decades: [Decade], mainstream: Mainstream) {
-        self.hours = hours
-        self.hoursSampled = hoursSampled
-        self.listeningSecs = listeningSecs
-        self.previousListeningSecs = previousListeningSecs
-        self.genrePoints = genrePoints
-        self.genres = genres
+    public init(discoveries: Discoveries, fingerprint: [FingerprintMetric]) {
         self.discoveries = discoveries
         self.fingerprint = fingerprint
-        self.decades = decades
-        self.mainstream = mainstream
     }
 
     
@@ -8081,40 +8026,24 @@ public struct StatsDetails: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension StatsDetails: Sendable {}
+extension StatsDiscovery: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeStatsDetails: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StatsDetails {
+public struct FfiConverterTypeStatsDiscovery: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StatsDiscovery {
         return
-            try StatsDetails(
-                hours: FfiConverterSequenceUInt32.read(from: &buf), 
-                hoursSampled: FfiConverterBool.read(from: &buf), 
-                listeningSecs: FfiConverterUInt64.read(from: &buf), 
-                previousListeningSecs: FfiConverterUInt64.read(from: &buf), 
-                genrePoints: FfiConverterSequenceInt64.read(from: &buf), 
-                genres: FfiConverterSequenceTypeGenreSeries.read(from: &buf), 
+            try StatsDiscovery(
                 discoveries: FfiConverterTypeDiscoveries.read(from: &buf), 
-                fingerprint: FfiConverterSequenceTypeFingerprintMetric.read(from: &buf), 
-                decades: FfiConverterSequenceTypeDecade.read(from: &buf), 
-                mainstream: FfiConverterTypeMainstream.read(from: &buf)
+                fingerprint: FfiConverterSequenceTypeFingerprintMetric.read(from: &buf)
         )
     }
 
-    public static func write(_ value: StatsDetails, into buf: inout [UInt8]) {
-        FfiConverterSequenceUInt32.write(value.hours, into: &buf)
-        FfiConverterBool.write(value.hoursSampled, into: &buf)
-        FfiConverterUInt64.write(value.listeningSecs, into: &buf)
-        FfiConverterUInt64.write(value.previousListeningSecs, into: &buf)
-        FfiConverterSequenceInt64.write(value.genrePoints, into: &buf)
-        FfiConverterSequenceTypeGenreSeries.write(value.genres, into: &buf)
+    public static func write(_ value: StatsDiscovery, into buf: inout [UInt8]) {
         FfiConverterTypeDiscoveries.write(value.discoveries, into: &buf)
         FfiConverterSequenceTypeFingerprintMetric.write(value.fingerprint, into: &buf)
-        FfiConverterSequenceTypeDecade.write(value.decades, into: &buf)
-        FfiConverterTypeMainstream.write(value.mainstream, into: &buf)
     }
 }
 
@@ -8122,15 +8051,81 @@ public struct FfiConverterTypeStatsDetails: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeStatsDetails_lift(_ buf: RustBuffer) throws -> StatsDetails {
-    return try FfiConverterTypeStatsDetails.lift(buf)
+public func FfiConverterTypeStatsDiscovery_lift(_ buf: RustBuffer) throws -> StatsDiscovery {
+    return try FfiConverterTypeStatsDiscovery.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeStatsDetails_lower(_ value: StatsDetails) -> RustBuffer {
-    return FfiConverterTypeStatsDetails.lower(value)
+public func FfiConverterTypeStatsDiscovery_lower(_ value: StatsDiscovery) -> RustBuffer {
+    return FfiConverterTypeStatsDiscovery.lower(value)
+}
+
+
+public struct StatsGenres: Equatable, Hashable {
+    /**
+     * Start of each point of the genre chart, oldest first: 8 weeks, 6 months or 5 years ending with this period.
+     */
+    public var points: [Int64]
+    /**
+     * The five biggest genres of this period.
+     */
+    public var series: [GenreSeries]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Start of each point of the genre chart, oldest first: 8 weeks, 6 months or 5 years ending with this period.
+         */points: [Int64], 
+        /**
+         * The five biggest genres of this period.
+         */series: [GenreSeries]) {
+        self.points = points
+        self.series = series
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension StatsGenres: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStatsGenres: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StatsGenres {
+        return
+            try StatsGenres(
+                points: FfiConverterSequenceInt64.read(from: &buf), 
+                series: FfiConverterSequenceTypeGenreSeries.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StatsGenres, into buf: inout [UInt8]) {
+        FfiConverterSequenceInt64.write(value.points, into: &buf)
+        FfiConverterSequenceTypeGenreSeries.write(value.series, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStatsGenres_lift(_ buf: RustBuffer) throws -> StatsGenres {
+    return try FfiConverterTypeStatsGenres.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStatsGenres_lower(_ value: StatsGenres) -> RustBuffer {
+    return FfiConverterTypeStatsGenres.lower(value)
 }
 
 
@@ -8215,6 +8210,89 @@ public func FfiConverterTypeStatsItem_lift(_ buf: RustBuffer) throws -> StatsIte
 #endif
 public func FfiConverterTypeStatsItem_lower(_ value: StatsItem) -> RustBuffer {
     return FfiConverterTypeStatsItem.lower(value)
+}
+
+
+/**
+ * The cards below the overview load one by one, top to bottom, each from its own call.
+ */
+public struct StatsListening: Equatable, Hashable {
+    /**
+     * Scrobbles per local hour, 24 values starting at midnight.
+     */
+    public var hours: [UInt32]
+    /**
+     * True when `hours` comes from a sample of the period's scrobbles, not all of them.
+     */
+    public var hoursSampled: Bool
+    /**
+     * Estimated from the average length of the most played tracks.
+     */
+    public var listeningSecs: UInt64
+    public var previousListeningSecs: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Scrobbles per local hour, 24 values starting at midnight.
+         */hours: [UInt32], 
+        /**
+         * True when `hours` comes from a sample of the period's scrobbles, not all of them.
+         */hoursSampled: Bool, 
+        /**
+         * Estimated from the average length of the most played tracks.
+         */listeningSecs: UInt64, previousListeningSecs: UInt64) {
+        self.hours = hours
+        self.hoursSampled = hoursSampled
+        self.listeningSecs = listeningSecs
+        self.previousListeningSecs = previousListeningSecs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension StatsListening: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStatsListening: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StatsListening {
+        return
+            try StatsListening(
+                hours: FfiConverterSequenceUInt32.read(from: &buf), 
+                hoursSampled: FfiConverterBool.read(from: &buf), 
+                listeningSecs: FfiConverterUInt64.read(from: &buf), 
+                previousListeningSecs: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StatsListening, into buf: inout [UInt8]) {
+        FfiConverterSequenceUInt32.write(value.hours, into: &buf)
+        FfiConverterBool.write(value.hoursSampled, into: &buf)
+        FfiConverterUInt64.write(value.listeningSecs, into: &buf)
+        FfiConverterUInt64.write(value.previousListeningSecs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStatsListening_lift(_ buf: RustBuffer) throws -> StatsListening {
+    return try FfiConverterTypeStatsListening.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStatsListening_lower(_ value: StatsListening) -> RustBuffer {
+    return FfiConverterTypeStatsListening.lower(value)
 }
 
 
@@ -12656,17 +12734,76 @@ public func lastfmLeaderboard(user: String, period: StatsPeriod)async throws  ->
             errorHandler: FfiConverterTypeFfiError_lift
         )
 }
-public func lastfmStatsDetails(user: String, period: StatsPeriod)async throws  -> StatsDetails  {
+/**
+ * Oldest first, only decades with scrobbles.
+ */
+public func lastfmStatsDecades(user: String, period: StatsPeriod)async throws  -> [Decade]  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_tonearm_ffi_fn_func_lastfm_stats_details(FfiConverterString.lower(user),FfiConverterTypeStatsPeriod_lower(period)
+                uniffi_tonearm_ffi_fn_func_lastfm_stats_decades(FfiConverterString.lower(user),FfiConverterTypeStatsPeriod_lower(period)
                 )
             },
             pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
             completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
             freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterTypeStatsDetails_lift,
+            liftFunc: FfiConverterSequenceTypeDecade.lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+public func lastfmStatsDiscovery(user: String, period: StatsPeriod)async throws  -> StatsDiscovery  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_func_lastfm_stats_discovery(FfiConverterString.lower(user),FfiConverterTypeStatsPeriod_lower(period)
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeStatsDiscovery_lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+public func lastfmStatsGenres(user: String, period: StatsPeriod)async throws  -> StatsGenres  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_func_lastfm_stats_genres(FfiConverterString.lower(user),FfiConverterTypeStatsPeriod_lower(period)
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeStatsGenres_lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+public func lastfmStatsListening(user: String, period: StatsPeriod)async throws  -> StatsListening  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_func_lastfm_stats_listening(FfiConverterString.lower(user),FfiConverterTypeStatsPeriod_lower(period)
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeStatsListening_lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+public func lastfmStatsMainstream(user: String, period: StatsPeriod)async throws  -> Mainstream  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_func_lastfm_stats_mainstream(FfiConverterString.lower(user),FfiConverterTypeStatsPeriod_lower(period)
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeMainstream_lift,
             errorHandler: FfiConverterTypeFfiError_lift
         )
 }
@@ -12923,7 +13060,19 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_func_lastfm_leaderboard() != 24550) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_details() != 43668) {
+    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_decades() != 34103) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_discovery() != 65422) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_genres() != 25364) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_listening() != 56756) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_mainstream() != 60798) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_overview() != 55535) {

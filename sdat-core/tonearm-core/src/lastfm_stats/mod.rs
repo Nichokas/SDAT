@@ -129,17 +129,23 @@ pub struct Mainstream {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Details {
+pub struct Listening {
     pub hours: Vec<u32>,
     pub hours_sampled: bool,
     pub listening_secs: u64,
     pub previous_listening_secs: u64,
-    pub genre_points: Vec<i64>,
-    pub genres: Vec<GenreSeries>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Genres {
+    pub points: Vec<i64>,
+    pub series: Vec<GenreSeries>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Discovery {
     pub discoveries: Discoveries,
     pub fingerprint: Vec<FingerprintMetric>,
-    pub decades: Vec<Decade>,
-    pub mainstream: Mainstream,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,7 +198,11 @@ const MATCHED_FRIENDS: usize = 5;
 
 /// Whole results of periods that are over, by user and range.
 static OVERVIEWS: Memo<(String, Range), Overview> = Memo::new();
-static DETAILS: Memo<(String, Range), Details> = Memo::new();
+static LISTENING: Memo<(String, Range), Listening> = Memo::new();
+static GENRES: Memo<(String, Range), Genres> = Memo::new();
+static DISCOVERY: Memo<(String, Range), Discovery> = Memo::new();
+static DECADES: Memo<(String, Range), Vec<Decade>> = Memo::new();
+static MAINSTREAMS: Memo<(String, Range), Mainstream> = Memo::new();
 
 fn out_of_range() -> CoreError {
     CoreError::Other("period out of range".into())
@@ -339,15 +349,9 @@ pub fn overview(user: &str, period: Period) -> Result<Overview> {
     Ok(overview)
 }
 
-struct Clock {
-    hours: Vec<u32>,
-    /// `None` when only a sample of pages was read.
-    all: Option<Vec<fetch::Scrobble>>,
-    total: u32,
-}
-
-/// Scrobbles per local hour from all of the range's scrobbles, or from 10 pages spread across them.
-fn clock(user: &str, range: Range, utc_offset_secs: i32) -> Result<Clock> {
+/// Scrobbles per local hour from all of the range's scrobbles, or from 10 pages spread across them, with whether
+/// they were sampled and the range's total.
+fn clock(user: &str, range: Range, utc_offset_secs: i32) -> Result<(Vec<u32>, bool, u32)> {
     let first = fetch::recent(user, range, 1, fetch::RECENT_PAGE)?;
     let (pages, sampled) = compute::clock_pages(first.total_pages);
     let rest = par_map(&pages[1.min(pages.len())..], |&p| fetch::recent(user, range, p, fetch::RECENT_PAGE));
@@ -355,8 +359,7 @@ fn clock(user: &str, range: Range, utc_offset_secs: i32) -> Result<Clock> {
     for page in rest {
         scrobbles.extend(page?.scrobbles);
     }
-    let hours = compute::hours(&scrobbles, utc_offset_secs, first.total);
-    Ok(Clock { hours, all: (!sampled).then_some(scrobbles), total: first.total })
+    Ok((compute::hours(&scrobbles, utc_offset_secs, first.total), sampled, first.total))
 }
 
 /// The artists of `chart`, the artist chart of `range`, that are new to the user before it, checking a capped
@@ -408,31 +411,6 @@ fn previous_new_artist_plays(user: &str, previous: Range, chart: &Chart, now: i6
     Ok(new_artists(user, chart, previous, now)?.iter().map(|a| a.plays).sum())
 }
 
-/// `known` are artist charts already fetched, by range.
-fn genres(user: &str, period: Period, now: i64, known: &[(Range, &Arc<Chart>)]) -> Result<(Vec<i64>, Vec<compute::GenrePoint>)> {
-    let ranges = period::genre_periods(period).into_iter().map(|p| range_of(p, now)).collect::<Result<Vec<_>>>()?;
-    let charts = par_map(&ranges, |r| match known.iter().find(|(k, _)| k == r) {
-        Some((_, c)) => Ok(Arc::clone(c)),
-        None => fetch::chart(user, ChartKind::Artist, *r),
-    });
-    let charts = charts.into_iter().collect::<Result<Vec<_>>>()?;
-    let points = charts
-        .iter()
-        .map(|c| par_map(top(c, GENRE_ARTISTS), |a| Ok((a.plays, fetch::artist_tags(&a.name)?))).into_iter().collect())
-        .collect::<Result<Vec<_>>>()?;
-    Ok((ranges.iter().map(|r| r.from).collect(), points))
-}
-
-fn decades(albums: &Chart, this_year: i32) -> Result<Vec<Decade>> {
-    let albums = top(albums, DECADE_ALBUMS);
-    let years = par_map(albums, |a| match fetch::album_year(&a.artist, &a.name) {
-        Some(year) => Ok(Some(year)),
-        None => Ok(fetch::album(&a.artist, &a.name)?.and_then(|i| i.tags.iter().find_map(|t| compute::decade_of_tag(&t.to_lowercase(), this_year)))),
-    });
-    let years = years.into_iter().collect::<Result<Vec<_>>>()?;
-    Ok(compute::decades(&albums.iter().zip(years).collect::<Vec<_>>()))
-}
-
 /// The score and, for this period, the artist with the fewest listeners.
 fn mainstream_of(artists: &Chart) -> Result<(Option<f32>, Option<String>)> {
     let artists = top(artists, MAINSTREAM_ARTISTS);
@@ -452,53 +430,75 @@ fn top5_plays(artists: &Chart) -> u32 {
     top(artists, 5).iter().map(|a| a.plays).sum()
 }
 
-/// The slow part of the screen: per-artist, per-track and per-album lookups.
-pub fn details(user: &str, period: Period) -> Result<Details> {
+/// The busiest hours and the listening time, the first cards below the overview.
+pub fn listening(user: &str, period: Period) -> Result<Listening> {
+    let now = now_unix();
+    let range = range_of(period, now)?;
+    let previous_range = range_of(period.previous(), now)?;
+    cached(&LISTENING, user, range, now, || {
+        let (clock, tracks, previous_scrobbles) = thread::scope(|s| {
+            let tracks = s.spawn(|| fetch::chart(user, ChartKind::Track, range));
+            let previous_scrobbles = s.spawn(|| fetch::total(user, previous_range));
+            (clock(user, so_far(range, now), period.utc_offset_secs), join(tracks), join(previous_scrobbles))
+        });
+        let (hours, hours_sampled, scrobbles) = clock?;
+        let duration = mean_duration(tracks?.as_ref())?;
+        // This period's mean, as the spec asks, unless it has no plays to take one from.
+        let previous_duration = match duration {
+            Some(d) => Some(d),
+            None => mean_duration(fetch::chart(user, ChartKind::Track, previous_range)?.as_ref())?,
+        };
+        Ok(Listening {
+            hours,
+            hours_sampled,
+            listening_secs: compute::listening_secs(scrobbles, duration),
+            previous_listening_secs: compute::listening_secs(previous_scrobbles?, previous_duration),
+        })
+    })
+}
+
+pub fn genres(user: &str, period: Period) -> Result<Genres> {
+    let now = now_unix();
+    cached(&GENRES, user, range_of(period, now)?, now, || {
+        let ranges = period::genre_periods(period).into_iter().map(|p| range_of(p, now)).collect::<Result<Vec<_>>>()?;
+        let charts = par_map(&ranges, |r| fetch::chart(user, ChartKind::Artist, *r)).into_iter().collect::<Result<Vec<_>>>()?;
+        let artists = charts
+            .iter()
+            .map(|c| par_map(top(c, GENRE_ARTISTS), |a| Ok((a.plays, fetch::artist_tags(&a.name)?))).into_iter().collect())
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Genres { points: ranges.iter().map(|r| r.from).collect(), series: compute::genres(&artists) })
+    })
+}
+
+/// What was new to the user and the fingerprint, which counts the plays of those new artists.
+pub fn discovery(user: &str, period: Period) -> Result<Discovery> {
     let now = now_unix();
     let range = range_of(period, now)?;
     let previous = period.previous();
     let previous_range = range_of(previous, now)?;
-    let this_year = chrono::DateTime::from_timestamp(now + i64::from(period.utc_offset_secs), 0).map_or(2000, |d| d.year());
-    cached(&DETAILS, user, range, now, || {
-        let (clock, previous_total, charts, previous_artists, previous_tracks) = thread::scope(|s| {
-            let clock = s.spawn(|| clock(user, so_far(range, now), period.utc_offset_secs));
-            let previous_total = s.spawn(|| fetch::total(user, previous_range));
+    cached(&DISCOVERY, user, range, now, || {
+        let (scrobbles, previous_scrobbles, charts, previous_artists, previous_tracks) = thread::scope(|s| {
+            // The whole range, which is not cached while it runs; cut off at now it would look closed.
+            let scrobbles = s.spawn(|| fetch::total(user, range));
+            let previous_scrobbles = s.spawn(|| fetch::total(user, previous_range));
             let charts = ChartKind::ALL.map(|k| s.spawn(move || fetch::chart(user, k, range)));
             let previous_artists = s.spawn(|| fetch::chart(user, ChartKind::Artist, previous_range));
             let previous_tracks = fetch::chart(user, ChartKind::Track, previous_range);
-            (join(clock), join(previous_total), charts.map(join), join(previous_artists), previous_tracks)
+            (join(scrobbles), join(previous_scrobbles), charts.map(join), join(previous_artists), previous_tracks)
         });
-        let Clock { hours, all, total: scrobbles } = clock?;
-        let previous_scrobbles = previous_total?;
+        let (scrobbles, previous_scrobbles) = (scrobbles?, previous_scrobbles?);
         let [artists, albums, tracks] = charts;
         let (artists, albums, tracks) = (artists?, albums?, tracks?);
         let (previous_artists, previous_tracks) = (previous_artists?, previous_tracks?);
-        let (buckets, previous_buckets, genres, artist_lookups, decades, duration) = thread::scope(|s| {
-            let buckets = s.spawn(|| match &all {
-                Some(all) => Ok(counted(&bar_ranges(period, now)?, all)),
-                None => bucket_totals(user, &bar_ranges(period, now)?, now),
-            });
+        let (buckets, previous_buckets, lookups) = thread::scope(|s| {
+            let buckets = s.spawn(|| bars(user, period, now, scrobbles, None));
             let previous_buckets = s.spawn(|| bars(user, previous, now, previous_scrobbles, None));
-            let genres = s.spawn(|| genres(user, period, now, &[(range, &artists), (previous_range, &previous_artists)]));
-            // One after the other, so that the later ones find the artists in the cache instead of asking again.
-            let artist_lookups = s.spawn(|| {
-                let discoveries = discoveries(user, range, now, [&artists, &albums, &tracks])?;
-                let previous_new = previous_new_artist_plays(user, previous_range, &previous_artists, now)?;
-                Ok::<_, CoreError>((discoveries, previous_new, mainstream_of(&artists)?, mainstream_of(&previous_artists)?))
-            });
-            let decades = s.spawn(|| decades(&albums, this_year));
-            let duration = mean_duration(&tracks);
-            (join(buckets), join(previous_buckets), join(genres), join(artist_lookups), join(decades), duration)
+            // One after the other, so that the previous period finds its artists in the cache instead of asking again.
+            let lookups = discoveries(user, range, now, [&artists, &albums, &tracks])
+                .and_then(|d| Ok((d, previous_new_artist_plays(user, previous_range, &previous_artists, now)?)));
+            (join(buckets), join(previous_buckets), lookups)
         });
-        let hours_sampled = all.is_none();
-        let (genre_points, genre_artists) = genres?;
-        let ((discoveries, new_artist_plays), previous_new, (score, most_obscure_artist), (previous_score, _)) = artist_lookups?;
-        let duration = duration?;
-        // This period's mean, as the spec asks, unless it has no plays to take one from.
-        let previous_duration = match duration {
-            Some(d) => Some(d),
-            None => mean_duration(&previous_tracks)?,
-        };
+        let ((discoveries, new_artist_plays), previous_new) = lookups?;
         let started = |b: Vec<Bucket>| b.into_iter().filter(|b| b.from <= now).map(|b| b.scrobbles).collect();
         let this = Habits { buckets: started(buckets?), scrobbles, new_artist_plays, top5_artist_plays: top5_plays(&artists), unique_tracks: len(&tracks) };
         let before = Habits {
@@ -508,18 +508,39 @@ pub fn details(user: &str, period: Period) -> Result<Details> {
             top5_artist_plays: top5_plays(&previous_artists),
             unique_tracks: len(&previous_tracks),
         };
-        Ok(Details {
-            hours,
-            hours_sampled,
-            listening_secs: compute::listening_secs(scrobbles, duration),
-            previous_listening_secs: compute::listening_secs(previous_scrobbles, previous_duration),
-            genre_points,
-            genres: compute::genres(&genre_artists),
-            discoveries,
-            fingerprint: compute::fingerprint(&this, &before),
-            decades: decades?,
-            mainstream: Mainstream { score: score.unwrap_or(0.0), previous: previous_score, most_obscure_artist },
-        })
+        Ok(Discovery { discoveries, fingerprint: compute::fingerprint(&this, &before) })
+    })
+}
+
+/// Oldest first, only decades with scrobbles.
+pub fn decades(user: &str, period: Period) -> Result<Vec<Decade>> {
+    let now = now_unix();
+    let range = range_of(period, now)?;
+    let this_year = chrono::DateTime::from_timestamp(now + i64::from(period.utc_offset_secs), 0).map_or(2000, |d| d.year());
+    cached(&DECADES, user, range, now, || {
+        let albums = fetch::chart(user, ChartKind::Album, range)?;
+        let albums = top(&albums, DECADE_ALBUMS);
+        let years = par_map(albums, |a| match fetch::album_year(&a.artist, &a.name) {
+            Some(year) => Ok(Some(year)),
+            None => Ok(fetch::album(&a.artist, &a.name)?.and_then(|i| i.tags.iter().find_map(|t| compute::decade_of_tag(&t.to_lowercase(), this_year)))),
+        });
+        let years = years.into_iter().collect::<Result<Vec<_>>>()?;
+        Ok(compute::decades(&albums.iter().zip(years).collect::<Vec<_>>()))
+    })
+}
+
+pub fn mainstream(user: &str, period: Period) -> Result<Mainstream> {
+    let now = now_unix();
+    let range = range_of(period, now)?;
+    let previous_range = range_of(period.previous(), now)?;
+    cached(&MAINSTREAMS, user, range, now, || {
+        let (artists, previous_artists) = thread::scope(|s| {
+            let previous = s.spawn(|| fetch::chart(user, ChartKind::Artist, previous_range));
+            (fetch::chart(user, ChartKind::Artist, range), join(previous))
+        });
+        let (score, most_obscure_artist) = mainstream_of(artists?.as_ref())?;
+        let (previous, _) = mainstream_of(previous_artists?.as_ref())?;
+        Ok(Mainstream { score: score.unwrap_or(0.0), previous, most_obscure_artist })
     })
 }
 
