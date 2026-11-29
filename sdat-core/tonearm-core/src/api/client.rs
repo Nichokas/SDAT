@@ -864,7 +864,7 @@ impl Account {
     }
 
     /// Like [`openapi_call`], for this account in its country.
-    fn openapi_call(&self, method: &Method, path: &str, body: Option<&serde_json::Value>) -> Result<serde_json::Value> {
+    pub(crate) fn openapi_call(&self, method: &Method, path: &str, body: Option<&serde_json::Value>) -> Result<serde_json::Value> {
         self.with_token(|token| openapi_call_in(token, &self.country, method.clone(), path, body))
     }
 }

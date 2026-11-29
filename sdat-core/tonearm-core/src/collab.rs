@@ -152,14 +152,11 @@ fn parse_invite_preview(response: Value) -> Result<InvitePreview> {
 /// Joins the playlist an invitation leads to and adds it to the collection. Safe to repeat.
 pub fn join(invite_id: &str, playlist_id: &str) -> Result<()> {
     let body = json!({ "data": { "type": "collaborationInviteRedemptions", "relationships": { "invite": { "data": { "type": "collaborationInvites", "id": invite_id } } } } });
-    let user = auth::tokens().user_id();
-    api::openapi_call(Method::POST, "/v2/collaborationInviteRedemptions", Some(&body))?;
-    // A sign-in to another account during the redemption must not put the playlist in that account's collection.
-    if auth::tokens().user_id() != user {
-        return Ok(());
-    }
-    // The same call as the favourite toggle, so the collection views refresh.
-    state::PLAYLISTS.add(playlist_id)?;
+    // One account for both requests: a sign-in to another one meanwhile must not get the playlist in its collection.
+    let account = api::account()?;
+    account.openapi_call(&Method::POST, "/v2/collaborationInviteRedemptions", Some(&body))?;
+    api::favourite_add(&account, "playlists", playlist_id)?;
+    state::PLAYLISTS.bust();
     cache::invalidate(&cache::playlist_key(playlist_id));
     Ok(())
 }
