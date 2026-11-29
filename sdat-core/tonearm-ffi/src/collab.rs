@@ -16,6 +16,8 @@ pub struct InviteLink {
 pub struct PlaylistInvite {
     /// The link to share: `https://tidal.com/playlist/<id>/invite?code=<code>`.
     pub link: String,
+    /// The same invitation as a `sdat://` link that opens SDAT, for a QR code.
+    pub sdat_link: String,
     pub expires_at_unix: i64,
 }
 
@@ -49,7 +51,7 @@ pub fn parse_invite_link(text: String) -> Option<InviteLink> {
 #[uniffi::export]
 pub async fn create_playlist_invite(playlist_id: String) -> Result<PlaylistInvite, FfiError> {
     let invite = run(move || collab::create_invite(&playlist_id)).await?;
-    Ok(PlaylistInvite { link: invite.link, expires_at_unix: invite.expires_at_unix })
+    Ok(PlaylistInvite { link: invite.link, sdat_link: invite.sdat_link, expires_at_unix: invite.expires_at_unix })
 }
 
 /// Looks up the invitation with this code (from [`parse_invite_link`]).

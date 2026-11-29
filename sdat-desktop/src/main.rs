@@ -126,6 +126,12 @@ fn main() -> glib::ExitCode {
             let url = args[1].to_string_lossy().to_string();
             match link::classify(&url) {
                 link::Arg::Join(link) => live::join(&link),
+                link::Arg::JoinPlaylist(link) => match ui::window::window() {
+                    Some(window) if state::signed_in_changed().get() => ui::components::join_playlist::present(&window, &link),
+                    _ => {
+                        player::toasts().notify(&i18n::tr("Sign in to join this playlist"));
+                    }
+                },
                 link::Arg::BadLink(e) => {
                     log::warn!("ignoring link error={e}");
                     let text = if e.needs_update() {

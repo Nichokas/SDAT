@@ -99,6 +99,7 @@ class MainActivity : ComponentActivity() {
             is SdatLink.Album -> show(Route.Album(link.id))
             is SdatLink.Artist -> show(Route.Artist(link.id))
             is SdatLink.Playlist -> show(Route.Playlist(link.id))
+            is SdatLink.PlaylistInvite -> Chrome.joinPlaylistLink = link.link
             is SdatLink.Track -> Chrome.actionScope.launch {
                 try {
                     val t = track(link.id)

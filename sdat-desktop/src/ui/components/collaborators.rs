@@ -1,9 +1,12 @@
-//! "Collaborators…" in a playlist's More menu: who can edit the playlist, and an invitation link
-//! to share with more people.
+//! "Collaborators…" in a playlist's More menu: who can edit the playlist, and an invitation to
+//! share with more people as a link or a QR code.
+
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::gdk;
-use tonearm_core::collab::{self, Collaborator};
+use tonearm_core::collab::{self, Collaborator, Invite};
 use tonearm_core::model::Playlist;
 
 use crate::api;
@@ -37,7 +40,7 @@ fn subtitle(collaborator: &Collaborator) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
-/// Shows who collaborates on `playlist` and lets the user copy an invitation link for it.
+/// Shows who collaborates on `playlist` and lets the user share an invitation as a link or a QR code.
 pub fn present(window: &adw::ApplicationWindow, playlist: &Playlist) {
     let toasts = adw::ToastOverlay::new();
 
@@ -50,13 +53,39 @@ pub fn present(window: &adw::ApplicationWindow, playlist: &Playlist) {
     )
     .mbottom(18);
 
-    let invite = adw::ActionRow::builder().title(tr("Copy Invitation Link")).activatable(true).build();
-    invite.add_suffix(&gtk::Image::from_icon_name("edit-copy-symbolic"));
-    let id = playlist.info.id.clone();
-    let overlay = toasts.downgrade();
-    invite.connect_activated(move |row| copy_invitation_link(row, &id, &overlay));
+    // Created on first use and shared by both rows, so the QR code and the copied link are one invitation.
+    let invite = Rc::new(RefCell::new(None));
     let invite_list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
-    invite_list.append(&invite);
+    let copy = adw::ActionRow::builder().title(tr("Copy Invitation Link")).activatable(true).build();
+    copy.add_suffix(&gtk::Image::from_icon_name("edit-copy-symbolic"));
+    let (id, list, overlay, shared) = (playlist.info.id.clone(), invite_list.downgrade(), toasts.downgrade(), Rc::clone(&invite));
+    copy.connect_activated(move |_| {
+        let toasts = overlay.clone();
+        with_invite(&list, &id, &shared, &overlay, move |invite| {
+            if let Some(display) = gdk::Display::default() {
+                display.clipboard().set_text(&invite.link);
+            }
+            if let Some(toasts) = toasts.upgrade() {
+                toasts.add_toast(adw::Toast::new(&tr("Copied invitation link")));
+            }
+        });
+    });
+    let qr = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_top(12).visible(false).build();
+    let show_qr = adw::ActionRow::builder().title(tr("Show QR Code")).subtitle(tr("Scan it with SDAT on another device")).activatable(true).build();
+    show_qr.add_suffix(&gtk::Image::from_icon_name("view-reveal-symbolic"));
+    let (id, list, overlay, shared, qr_box) = (playlist.info.id.clone(), invite_list.downgrade(), toasts.downgrade(), Rc::clone(&invite), qr.downgrade());
+    show_qr.connect_activated(move |row| {
+        let (row, qr_box) = (row.downgrade(), qr_box.clone());
+        with_invite(&list, &id, &shared, &overlay, move |invite| {
+            if let (Some(qr), Some(row)) = (qr_box.upgrade(), row.upgrade()) {
+                qr.append(&super::linking::qr_picture(&invite.sdat_link, 200));
+                qr.set_visible(true);
+                row.set_visible(false);
+            }
+        });
+    });
+    invite_list.append(&copy);
+    invite_list.append(&show_qr);
     let note = gtk::Label::builder()
         .label(tr("Anyone with the link can add and remove tracks. People who join stay when the link expires."))
         .css_classes(["dimmed", "caption"])
@@ -68,7 +97,7 @@ pub fn present(window: &adw::ApplicationWindow, playlist: &Playlist) {
     let people = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let heading = label(&tr("People")).class("heading").halign(gtk::Align::Start).mtop(24).mbottom(8);
 
-    let content = vstack(&[summary.upcast_ref(), invite_list.upcast_ref(), note.upcast_ref(), heading.upcast_ref(), people.upcast_ref()]).margin(24).mtop(6);
+    let content = vstack(&[summary.upcast_ref(), invite_list.upcast_ref(), qr.upcast_ref(), note.upcast_ref(), heading.upcast_ref(), people.upcast_ref()]).margin(24).mtop(6);
     let scroll = gtk::ScrolledWindow::builder().child(&content).hscrollbar_policy(gtk::PolicyType::Never).propagate_natural_height(true).build();
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&adw::HeaderBar::new());
@@ -79,31 +108,36 @@ pub fn present(window: &adw::ApplicationWindow, playlist: &Playlist) {
     adw::Dialog::builder().title(tr("Collaborators")).content_width(420).child(&toasts).build().present(Some(window));
 }
 
-/// Creates an invitation, copies its link and says so in the dialog.
-fn copy_invitation_link(row: &adw::ActionRow, playlist_id: &str, toasts: &glib::WeakRef<adw::ToastOverlay>) {
-    row.set_sensitive(false);
-    let (row, toasts, playlist_id) = (row.downgrade(), toasts.clone(), playlist_id.to_owned());
+/// Runs `then` with the dialog's invitation, creating it the first time. While it is created
+/// `list` is insensitive; a failure is told in the dialog.
+fn with_invite(list: &glib::WeakRef<gtk::ListBox>, playlist_id: &str, invite: &Rc<RefCell<Option<Invite>>>, toasts: &glib::WeakRef<adw::ToastOverlay>, then: impl FnOnce(&Invite) + 'static) {
+    if let Some(created) = &*invite.borrow() {
+        then(created);
+        return;
+    }
+    if let Some(list) = list.upgrade() {
+        list.set_sensitive(false);
+    }
+    let (list, toasts, playlist_id, invite) = (list.clone(), toasts.clone(), playlist_id.to_owned(), Rc::clone(invite));
     let generation = crate::secrets::session_generation();
     glib::spawn_future_local(async move {
         let result = api::run(move || crate::secrets::with_session(generation, || collab::create_invite(&playlist_id))).await;
-        if let Some(row) = row.upgrade() {
-            row.set_sensitive(true);
+        if let Some(list) = list.upgrade() {
+            list.set_sensitive(true);
         }
-        let Some(toasts) = toasts.upgrade() else { return };
-        let message = match result {
-            Ok(Some(invite)) => {
-                if let Some(display) = gdk::Display::default() {
-                    display.clipboard().set_text(&invite.link);
-                }
-                tr("Copied invitation link")
+        match result {
+            Ok(Some(created)) => {
+                then(&created);
+                *invite.borrow_mut() = Some(created);
             }
-            Ok(None) => return,
+            Ok(None) => {}
             Err(e) => {
                 log::error!("creating an invitation link failed error={e:#}");
-                tr("Could not create the invitation link")
+                if let Some(toasts) = toasts.upgrade() {
+                    toasts.add_toast(adw::Toast::new(&tr("Could not create the invitation link")));
+                }
             }
-        };
-        toasts.add_toast(adw::Toast::new(&message));
+        }
     });
 }
 

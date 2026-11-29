@@ -24,6 +24,7 @@ struct SDATApp: App {
         case .album(let id): show(.album(id))
         case .artist(let id): show(.artist(id))
         case .playlist(let id): show(.playlist(id))
+        case .playlistInvite(let link): chrome.joinPlaylistLink = URL(string: link).map { IdentURL(url: $0) }
         case .track(let id):
             Task {
                 do {

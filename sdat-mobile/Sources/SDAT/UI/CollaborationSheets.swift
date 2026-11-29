@@ -27,6 +27,9 @@ struct CollaboratorsSheet: View {
     @State private var invite = Invite.idle
     @State private var people = People.loading
     @State private var sharing: IdentURL?
+    /// Created on first use and kept, so the shared link and the QR code are one invitation.
+    @State private var created: PlaylistInvite?
+    @State private var showQR = false
 
     private enum Invite { case idle, creating, failed(String) }
     private enum People { case loading, loaded([PlaylistCollaborator]), failed(String) }
@@ -37,7 +40,7 @@ struct CollaboratorsSheet: View {
                 PlaylistSummaryRow(cover: cover, size: 52, title: name, subtitle: trackCountText(Int64(trackCount)))
                     .listRowBackground(Color.clear)
                 Section {
-                    Button { Task { await createInvite() } } label: {
+                    Button { Task { await share() } } label: {
                         HStack {
                             Label("Share invitation link", systemImage: "square.and.arrow.up")
                             Spacer()
@@ -45,6 +48,19 @@ struct CollaboratorsSheet: View {
                         }
                     }
                     .disabled(creating)
+                    if showQR, let created {
+                        VStack(spacing: 8) {
+                            QRCode(text: created.sdatLink)
+                            Text("Scan it with SDAT on another device").font(.footnote).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                    } else {
+                        Button { Task { if await invitation() != nil { showQR = true } } } label: {
+                            Label("Show QR code", systemImage: "qrcode")
+                        }
+                        .disabled(creating)
+                    }
                     if case .failed(let message) = invite { ErrorBanner(text: message) }
                 } footer: {
                     Text("Anyone with the link can add and remove tracks. People who join stay when the link expires.")
@@ -77,13 +93,23 @@ struct CollaboratorsSheet: View {
         }
     }
 
-    private func createInvite() async {
+    private func invitation() async -> PlaylistInvite? {
+        if let created { return created }
         invite = .creating
         do {
-            let created = try await createPlaylistInvite(playlistId: playlistId)
-            sharing = URL(string: created.link).map { IdentURL(url: $0) }
+            let new = try await createPlaylistInvite(playlistId: playlistId)
+            created = new
             invite = .idle
-        } catch { invite = .failed(friendlyMessage(error)) }
+            return new
+        } catch {
+            invite = .failed(friendlyMessage(error))
+            return nil
+        }
+    }
+
+    private func share() async {
+        guard let current = await invitation() else { return }
+        sharing = URL(string: current.link).map { IdentURL(url: $0) }
     }
 
     private func loadPeople() async {
@@ -134,11 +160,11 @@ private struct CollaboratorRow: View {
     }
 }
 
-/// Joins a playlist from an invitation link someone shared.
+/// Joins a playlist from an invitation link someone shared, pasted or opened as `link`.
 struct JoinPlaylistSheet: View {
     let onJoined: () -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var text = ""
+    @State private var text: String
     @State private var state = JoinState.empty
     @State private var attempt = 0
 
@@ -147,6 +173,11 @@ struct JoinPlaylistSheet: View {
     }
 
     private struct Lookup: Equatable { var text: String; var attempt: Int }
+
+    init(link: String = "", onJoined: @escaping () -> Void = {}) {
+        self.onJoined = onJoined
+        _text = State(initialValue: link)
+    }
 
     var body: some View {
         NavigationStack {
@@ -248,6 +279,10 @@ struct JoinPlaylistSheet: View {
             await OwnPlaylists.shared.load(force: true)
             dismiss()
             onJoined()
+            // Cleared before the player closes, or the root would present the link's sheet again;
+            // joined over the player, the playlist would open behind it.
+            Chrome.shared.joinPlaylistLink = nil
+            Chrome.shared.showPlayer = false
             Chrome.shared.push(.playlist(found.playlistId))
             Chrome.shared.flash("Joined \(found.name)")
         } catch { state = .failed(message(for: error)) }

@@ -24,12 +24,18 @@ impl InviteLink {
     pub fn url(&self) -> String {
         format!("https://{LINK_HOST}/playlist/{}/invite?code={}", self.playlist_id, urlencoding::encode(&self.code))
     }
+
+    /// The link that opens SDAT at the join sheet; see [`crate::link::Link`].
+    pub fn sdat_url(&self) -> String {
+        format!("sdat://playlist/{}/invite?code={}", self.playlist_id, urlencoding::encode(&self.code))
+    }
 }
 
 /// An invitation the owner shares.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invite {
     pub link: String,
+    pub sdat_link: String,
     pub expires_at_unix: i64,
 }
 
@@ -121,7 +127,8 @@ fn parse_created_invite(response: Value, playlist_id: &str) -> Result<Invite> {
         return Err(CoreError::Decode("TIDAL returned no code for the invitation".into()));
     }
     let expires_at_unix = chrono::DateTime::parse_from_rfc3339(&expires_at).map_err(|e| CoreError::Decode(format!("invitation expiry {expires_at:?}: {e}")))?.timestamp();
-    Ok(Invite { link: InviteLink { playlist_id: playlist_id.to_owned(), code }.url(), expires_at_unix })
+    let link = InviteLink { playlist_id: playlist_id.to_owned(), code };
+    Ok(Invite { link: link.url(), sdat_link: link.sdat_url(), expires_at_unix })
 }
 
 /// Looks up the invitation with this code.
@@ -341,6 +348,7 @@ mod tests {
         });
         let invite = parse_created_invite(response, ID).unwrap();
         assert_eq!(invite.link, format!("https://tidal.com/playlist/{ID}/invite?code=Ab3dE"));
+        assert_eq!(invite.sdat_link, format!("sdat://playlist/{ID}/invite?code=Ab3dE"));
         assert_eq!(invite.expires_at_unix, 1_796_551_200);
     }
 

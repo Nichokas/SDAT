@@ -1,5 +1,6 @@
 //! `sdat://` links: what an opened link asks the app to show.
 
+use crate::collab::InviteLink;
 use crate::live::ticket::{Ticket, TicketError};
 
 const SCHEME: &str = "sdat://";
@@ -10,6 +11,8 @@ pub enum Link {
     Album(String),
     Artist(String),
     Playlist(String),
+    /// `sdat://playlist/<uuid>/invite?code=<code>`: join a collaborative playlist.
+    PlaylistInvite(InviteLink),
     Join(Ticket),
 }
 
@@ -47,8 +50,21 @@ impl Link {
             "album" => numeric().map(Link::Album),
             "artist" => numeric().map(Link::Artist),
             "playlist" => {
-                let ok = !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
-                if ok { Ok(Link::Playlist(id.to_string())) } else { Err(LinkError::Malformed) }
+                let (path, query) = id.split_once('?').unwrap_or((id, ""));
+                let (playlist_id, invite) = match path.trim_end_matches('/').strip_suffix("/invite") {
+                    Some(playlist_id) => (playlist_id, true),
+                    None if query.is_empty() => (path, false),
+                    None => return Err(LinkError::Malformed),
+                };
+                let ok = !playlist_id.is_empty() && playlist_id.len() <= 64 && playlist_id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+                if !ok {
+                    return Err(LinkError::Malformed);
+                }
+                if !invite {
+                    return Ok(Link::Playlist(playlist_id.to_string()));
+                }
+                let code = url::form_urlencoded::parse(query.as_bytes()).find(|(k, v)| k == "code" && !v.is_empty()).ok_or(LinkError::Malformed)?.1;
+                Ok(Link::PlaylistInvite(InviteLink { playlist_id: playlist_id.to_string(), code: code.into_owned() }))
             }
             "join" => Ok(Link::Join(Ticket::parse(s)?)),
             _ => Err(LinkError::Unsupported),
@@ -78,6 +94,21 @@ mod tests {
         assert_eq!(Link::parse("sdat://artist/56"), Ok(Link::Artist("56".into())));
         assert_eq!(Link::parse(&format!("sdat://playlist/{PLAYLIST}")), Ok(Link::Playlist(PLAYLIST.into())));
         assert_eq!(Link::parse(&ticket().to_url()), Ok(Link::Join(ticket())));
+    }
+
+    #[test]
+    fn opens_a_playlist_invitation() {
+        let invite = InviteLink { playlist_id: PLAYLIST.into(), code: "a+b c".into() };
+        assert_eq!(Link::parse(&invite.sdat_url()), Ok(Link::PlaylistInvite(invite.clone())));
+        assert_eq!(Link::parse(&format!("sdat://playlist/{PLAYLIST}/invite/?x=1&code=a%2Bb%20c")), Ok(Link::PlaylistInvite(invite)));
+        for bad in [
+            format!("sdat://playlist/{PLAYLIST}/invite"),
+            format!("sdat://playlist/{PLAYLIST}/invite?code="),
+            format!("sdat://playlist/{PLAYLIST}?code=x"),
+            "sdat://playlist/../settings/invite?code=x".to_owned(),
+        ] {
+            assert_eq!(Link::parse(&bad), Err(LinkError::Malformed), "{bad}");
+        }
     }
 
     #[test]

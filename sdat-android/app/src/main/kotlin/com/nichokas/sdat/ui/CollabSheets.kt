@@ -66,6 +66,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
 import uniffi.tonearm_ffi.Playlist
 import uniffi.tonearm_ffi.PlaylistCollaborator
+import uniffi.tonearm_ffi.PlaylistInvite
 import uniffi.tonearm_ffi.PlaylistInvitePreview
 import uniffi.tonearm_ffi.createPlaylistInvite
 import uniffi.tonearm_ffi.joinPlaylist
@@ -93,21 +94,32 @@ fun CollaboratorsSheet(playlist: Playlist, onDismiss: () -> Unit) {
             PageLoad.Failed(friendlyMessage(e))
         }
     }
-    val share = {
-        invite = InviteAction.Creating
-        scope.launch {
-            try {
-                val link = createPlaylistInvite(playlist.id).link
-                invite = InviteAction.Idle
-                val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link)
-                context.startActivity(Intent.createChooser(send, null))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                invite = InviteAction.Failed(friendlyMessage(e))
+    // Created on first use and kept, so the shared link and the QR code are one invitation.
+    var created by remember { mutableStateOf<PlaylistInvite?>(null) }
+    var showQr by remember { mutableStateOf(false) }
+    val withInvite = { then: (PlaylistInvite) -> Unit ->
+        created?.let(then) ?: run {
+            invite = InviteAction.Creating
+            scope.launch {
+                try {
+                    val new = createPlaylistInvite(playlist.id)
+                    created = new
+                    invite = InviteAction.Idle
+                    then(new)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    invite = InviteAction.Failed(friendlyMessage(e))
+                }
             }
         }
         Unit
+    }
+    val share = {
+        withInvite { invitation ->
+            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, invitation.link)
+            context.startActivity(Intent.createChooser(send, null))
+        }
     }
     BottomSheet(onDismissRequest = onDismiss, title = "Collaborators") {
         SheetColumn {
@@ -129,7 +141,21 @@ fun CollaboratorsSheet(playlist: Playlist, onDismiss: () -> Unit) {
                     trailing = if (invite == InviteAction.Creating) ({ Spinner() }) else null,
                     onClick = share,
                 )
+                if (!showQr) {
+                    ListRow(
+                        "Show QR code",
+                        subtitle = "Scan it with SDAT on another device",
+                        titleColor = colors.accent,
+                        enabled = invite != InviteAction.Creating,
+                        showDisclosure = false,
+                        leading = { SdatIcon("qrcode", null, size = 22.dp, tint = colors.accent) },
+                        onClick = { withInvite { showQr = true } },
+                    )
+                }
                 (invite as? InviteAction.Failed)?.let { ListRow(it.message, titleColor = colors.destructive) }
+            }
+            created?.takeIf { showQr }?.let {
+                Box(Modifier.fillMaxWidth().padding(top = 16.dp), contentAlignment = Alignment.Center) { QrCode(it.sdatLink) }
             }
             GroupedFooter("Anyone with the link can add and remove tracks. People who join stay when the link expires.")
             SectionTitle("People")
@@ -154,12 +180,12 @@ fun CollaboratorsSheet(playlist: Playlist, onDismiss: () -> Unit) {
     }
 }
 
-/** Joins someone else's playlist from the invitation link pasted into the field. */
+/** Joins someone else's playlist from the invitation link pasted into the field, or opened as [link]. */
 @Composable
-fun JoinPlaylistSheet(onDismiss: () -> Unit) {
+fun JoinPlaylistSheet(link: String = "", onDismiss: () -> Unit) {
     val colors = SdatTheme.colors
-    var text by rememberSaveable { mutableStateOf("") }
-    var state by remember { mutableStateOf<JoinState>(JoinState.Empty) }
+    var text by rememberSaveable { mutableStateOf(link) }
+    var state by remember { mutableStateOf(joinInput(text, parseInviteLink(text), JoinState.Empty)) }
     val loading = state as? JoinState.Loading
     LaunchedEffect(loading) {
         if (loading == null) return@LaunchedEffect
@@ -203,6 +229,8 @@ fun JoinPlaylistSheet(onDismiss: () -> Unit) {
                 Favs.forget()
                 OwnPlaylists.load(force = true)
                 onDismiss()
+                // Joined from a link opened over the player, the playlist would open behind it.
+                Chrome.showPlayer = false
                 Chrome.push(Route.Playlist(current.preview.playlistId))
                 Chrome.flash("Joined ${current.preview.name}")
             }

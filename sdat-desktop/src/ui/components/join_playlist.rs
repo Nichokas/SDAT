@@ -207,8 +207,9 @@ fn card(found: &Found) -> gtk::ListBox {
     list
 }
 
-/// Asks for an invitation link, shows the playlist it leads to and joins it.
-pub fn present(window: &adw::ApplicationWindow) {
+/// Asks for an invitation link, starting from `link` (empty or one opened from a `sdat://` link),
+/// shows the playlist it leads to and joins it.
+pub fn present(window: &adw::ApplicationWindow, link: &str) {
     let heading = label(&tr("Join Shared Playlist")).class("title-2");
     let body = label(&tr("Paste the invitation link someone shared with you."));
     body.set_wrap(true);
@@ -237,6 +238,7 @@ pub fn present(window: &adw::ApplicationWindow) {
             view.set_state(state_for_text(&e.text()));
         }
     });
+    entry.set_text(link);
     let weak = Rc::downgrade(&view);
     join.connect_clicked(move |_| {
         if let Some(view) = weak.upgrade() {

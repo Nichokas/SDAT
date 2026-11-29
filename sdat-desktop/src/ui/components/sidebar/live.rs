@@ -4,7 +4,7 @@ use gtk::gdk;
 
 use crate::i18n::tr;
 use crate::live::{self, Phase};
-use crate::ui::components::linking::render_qr;
+use crate::ui::components::linking::qr_picture;
 use crate::ui::dsl::{W, label, on_state, spacing, vstack, hstack};
 
 const QR_SIZE: i32 = 200;
@@ -77,18 +77,6 @@ fn join_entry() -> gtk::Box {
     spacing(vstack(&[caption.upcast_ref(), row.upcast_ref(), error.upcast_ref()]), 6)
 }
 
-fn qr_picture(url: &str) -> gtk::Widget {
-    let img = gtk::Image::new();
-    img.set_pixel_size(QR_SIZE);
-    match render_qr(url) {
-        Some(t) => img.set_paintable(Some(&t)),
-        None => log::error!("could not render the Listen Together QR code"),
-    }
-    let frame = gtk::AspectFrame::new(0.5, 0.5, 1.0, true);
-    frame.set_child(Some(&img));
-    frame.background("alpha(var(--view-fg-color), 0.1)").halign(gtk::Align::Center).corner_radius(10).overflow_hidden().upcast()
-}
-
 fn hosting(url: &str, guests: &[String]) -> Vec<gtk::Widget> {
     let link = label(url).class("caption").class("dimmed");
     link.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
@@ -116,7 +104,7 @@ fn hosting(url: &str, guests: &[String]) -> Vec<gtk::Widget> {
     };
     let refs: Vec<&gtk::Widget> = rows.iter().collect();
     let end = button(&tr("End Session"), "destructive-action", live::end);
-    vec![qr_picture(url), scan.upcast(), link.upcast(), copy.upcast(), boxed(&refs).upcast(), boxed(&[guest_control_row().upcast_ref()]).upcast(), end.upcast()]
+    vec![qr_picture(url, QR_SIZE).upcast(), scan.upcast(), link.upcast(), copy.upcast(), boxed(&refs).upcast(), boxed(&[guest_control_row().upcast_ref()]).upcast(), end.upcast()]
 }
 
 /// Host toggle: guests may play/pause, skip and add tracks. Off by default.

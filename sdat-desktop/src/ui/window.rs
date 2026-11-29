@@ -616,7 +616,7 @@ fn install_actions(app: &adw::Application, window: &adw::ApplicationWindow) {
     let ww = wa.clone();
     let join = simple("join-playlist", move || {
         if let Some(w) = ww() {
-            crate::ui::components::join_playlist::present(&w);
+            crate::ui::components::join_playlist::present(&w, "");
         }
     });
     on_state(state::signed_in_changed(), &join, |a, signed_in| a.set_enabled(*signed_in));
