@@ -478,7 +478,8 @@ pub fn discovery(user: &str, period: Period) -> Result<Discovery> {
     let previous_range = range_of(previous, now)?;
     cached(&DISCOVERY, user, range, now, || {
         let (scrobbles, previous_scrobbles, charts, previous_artists, previous_tracks) = thread::scope(|s| {
-            let scrobbles = s.spawn(|| fetch::total(user, so_far(range, now)));
+            // The whole range, which is not cached while it runs; cut off at now it would look closed.
+            let scrobbles = s.spawn(|| fetch::total(user, range));
             let previous_scrobbles = s.spawn(|| fetch::total(user, previous_range));
             let charts = ChartKind::ALL.map(|k| s.spawn(move || fetch::chart(user, k, range)));
             let previous_artists = s.spawn(|| fetch::chart(user, ChartKind::Artist, previous_range));
