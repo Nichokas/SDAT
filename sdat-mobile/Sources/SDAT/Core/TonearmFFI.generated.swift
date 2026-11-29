@@ -11284,6 +11284,92 @@ public func FfiConverterTypeTransferStage_lower(_ value: TransferStage) -> RustB
 }
 
 
+
+/**
+ * Which `ReplayGain` the player applies, as the desktop's "Normalize volume" and its mode.
+ */
+
+public enum VolumeNormalization: Equatable, Hashable {
+    
+    case off
+    /**
+     * Album gain while the queue plays an album, track gain otherwise.
+     */
+    case auto
+    case album
+    case track
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension VolumeNormalization: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeVolumeNormalization: FfiConverterRustBuffer {
+    typealias SwiftType = VolumeNormalization
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VolumeNormalization {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .off
+        
+        case 2: return .auto
+        
+        case 3: return .album
+        
+        case 4: return .track
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: VolumeNormalization, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .off:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .auto:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .album:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .track:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVolumeNormalization_lift(_ buf: RustBuffer) throws -> VolumeNormalization {
+    return try FfiConverterTypeVolumeNormalization.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVolumeNormalization_lower(_ value: VolumeNormalization) -> RustBuffer {
+    return FfiConverterTypeVolumeNormalization.lower(value)
+}
+
+
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
@@ -13448,6 +13534,24 @@ public func lyrics(trackId: String)async throws  -> Lyrics?  {
         )
 }
 /**
+ * Player volume (0 to 1) that brings a stream to TIDAL's reference loudness.
+ *
+ * `in_album`: a queue neighbour of the track is from its album, which `Auto` takes as listening to that album.
+ * `AVPlayer` and `ExoPlayer` can only turn a stream down, so a track quieter than the reference keeps its level; one
+ * whose peak is above full scale goes down far enough not to clip.
+ */
+public func normalizedVolume(trackGain: Gain?, albumGain: Gain?, mode: VolumeNormalization, inAlbum: Bool) -> Double  {
+    return try!  FfiConverterDouble.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_func_normalized_volume(
+        FfiConverterOptionTypeGain.lower(trackGain),
+        FfiConverterOptionTypeGain.lower(albumGain),
+        FfiConverterTypeVolumeNormalization_lower(mode),
+        FfiConverterBool.lower(inAlbum),uniffiCallStatus
+    )
+})
+}
+/**
  * HLS stream of a track at `quality`. URLs expire: fetch right before playing.
  */
 public func stream(trackId: String, quality: Quality)async throws  -> Stream  {
@@ -13921,6 +14025,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_lyrics() != 64374) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_normalized_volume() != 7035) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_stream() != 50785) {
