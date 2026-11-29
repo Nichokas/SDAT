@@ -1348,6 +1348,11 @@ int8_t uniffi_tonearm_ffi_fn_func_live_is_invite(RustBuffer text, RustCallStatus
 uint64_t uniffi_tonearm_ffi_fn_func_lyrics(RustBuffer track_id
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_NORMALIZED_VOLUME
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_NORMALIZED_VOLUME
+double uniffi_tonearm_ffi_fn_func_normalized_volume(RustBuffer track_gain, RustBuffer album_gain, RustBuffer mode, int8_t in_album, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_STREAM
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_STREAM
 uint64_t uniffi_tonearm_ffi_fn_func_stream(RustBuffer track_id, RustBuffer quality
@@ -2087,6 +2092,12 @@ uint16_t uniffi_tonearm_ffi_checksum_func_live_is_invite(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LYRICS
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LYRICS
 uint16_t uniffi_tonearm_ffi_checksum_func_lyrics(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_NORMALIZED_VOLUME
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_NORMALIZED_VOLUME
+uint16_t uniffi_tonearm_ffi_checksum_func_normalized_volume(void
     
 );
 #endif

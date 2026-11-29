@@ -35,6 +35,34 @@ extension Quality: CaseIterable, Identifiable {
     }
 }
 
+extension VolumeNormalization: CaseIterable, Identifiable {
+    public static var allCases: [VolumeNormalization] { [.off, .auto, .album, .track] }
+    public var id: String { key }
+
+    var key: String {
+        switch self {
+        case .off: "off"
+        case .auto: "auto"
+        case .album: "album"
+        case .track: "track"
+        }
+    }
+
+    init?(key: String) {
+        guard let n = VolumeNormalization.allCases.first(where: { $0.key == key }) else { return nil }
+        self = n
+    }
+
+    var label: String {
+        switch self {
+        case .off: "Off"
+        case .auto: "Automatic"
+        case .album: "Album"
+        case .track: "Track"
+        }
+    }
+}
+
 /// User preferences (UserDefaults). Secrets never go here; see Keychain.
 @Observable
 final class Preferences {
@@ -49,6 +77,9 @@ final class Preferences {
     }
     var downloadOverCellular: Bool { didSet { d.set(downloadOverCellular, forKey: "downloadOverCellular") } }
     var preloadNext: Bool { didSet { d.set(preloadNext, forKey: "preloadNext") } }
+    var volumeNormalization: VolumeNormalization {
+        didSet { d.set(volumeNormalization.key, forKey: "volumeNormalization") }
+    }
     /// Bytes the audio cache may use; 0 turns it off.
     var audioCacheLimit: UInt64 {
         didSet {
@@ -72,6 +103,7 @@ final class Preferences {
         downloadQuality = Quality(key: d.string(forKey: "downloadQuality") ?? "") ?? .hiFi
         downloadOverCellular = d.bool(forKey: "downloadOverCellular")
         preloadNext = d.object(forKey: "preloadNext") as? Bool ?? true
+        volumeNormalization = VolumeNormalization(key: d.string(forKey: "volumeNormalization") ?? "") ?? .auto
         audioCacheLimit = (d.object(forKey: "audioCacheLimit") as? NSNumber)?.uint64Value ?? audioCacheLimitDefault()
         scrobbleLastFm = d.bool(forKey: "scrobbleLastFm")
         scrobbleListenBrainz = d.bool(forKey: "scrobbleListenBrainz")
@@ -82,6 +114,7 @@ final class Preferences {
         downloadQuality = .hiFi
         downloadOverCellular = false
         preloadNext = true
+        volumeNormalization = .auto
         audioCacheLimit = audioCacheLimitDefault()
         scrobbleLastFm = false
         scrobbleListenBrainz = false

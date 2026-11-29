@@ -39,9 +39,15 @@ final class Player: LivePlaybackPort {
     private(set) var position: Double = 0
     private(set) var duration: Double = 0
     private(set) var loaded: Source? {
-        didSet { if let q = loaded?.stream.actualQuality, q != shownQuality { shownQuality = q } }
+        didSet {
+            if let q = loaded?.stream.actualQuality, q != shownQuality { shownQuality = q }
+            loadedInAlbum = inAlbum
+            normalize()
+        }
     }
     var origin: Origin { loaded?.origin ?? .network }
+    /// Decided when the stream loads, not on later queue edits, so a track's level never jumps while it plays.
+    @ObservationIgnored private var loadedInAlbum = false
     /// Badge quality: keeps the previous value until the new stream's real quality is known.
     private(set) var shownQuality: Quality?
     private(set) var sourceTitle: String?
@@ -496,6 +502,20 @@ final class Player: LivePlaybackPort {
         repeatMode = switch repeatMode { case .off: .all; case .all: .one; case .one: .off }
         syncRemote()
         invalidatePreload()
+    }
+
+    /// The player's volume carries only the loaded stream's normalization; the user's volume is the system's.
+    func normalize() {
+        avPlayer.volume = loaded.map {
+            Float(normalizedVolume(trackGain: $0.stream.trackGain, albumGain: $0.stream.albumGain,
+                                   mode: Preferences.shared.volumeNormalization, inAlbum: loadedInAlbum))
+        } ?? 1
+    }
+
+    /// The track before or after the current one in the queue is from its album.
+    private var inAlbum: Bool {
+        guard let i = index, let album = current?.album?.id else { return false }
+        return [i - 1, i + 1].contains { queue.indices.contains($0) && queue[$0].track.album?.id == album }
     }
 
     /// A track not loaded yet (restored, or a failed start) fetches the new quality on its first play.
