@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
 import uniffi.tonearm_ffi.Quality
+import uniffi.tonearm_ffi.VolumeNormalization
 import uniffi.tonearm_ffi.audioCacheLimitDefault
 import uniffi.tonearm_ffi.diagClear
 import uniffi.tonearm_ffi.handoffNewInstallationKey
@@ -40,6 +41,25 @@ val Quality.detail: String
         Quality.AAC -> "Up to 320 kbps AAC"
     }
 
+/** Picker order, keys and copy as on iOS. */
+val normalizations = listOf(VolumeNormalization.OFF, VolumeNormalization.AUTO, VolumeNormalization.ALBUM, VolumeNormalization.TRACK)
+
+val VolumeNormalization.key: String
+    get() = when (this) {
+        VolumeNormalization.OFF -> "off"
+        VolumeNormalization.AUTO -> "auto"
+        VolumeNormalization.ALBUM -> "album"
+        VolumeNormalization.TRACK -> "track"
+    }
+
+val VolumeNormalization.label: String
+    get() = when (this) {
+        VolumeNormalization.OFF -> "Off"
+        VolumeNormalization.AUTO -> "Automatic"
+        VolumeNormalization.ALBUM -> "Album"
+        VolumeNormalization.TRACK -> "Track"
+    }
+
 /** The app's accent: the wallpaper's Material You colour, or a fixed one. */
 enum class Accent(val key: String, val label: String) {
     System("system", "Wallpaper"),
@@ -55,6 +75,7 @@ class Preferences(context: Context) {
     private val quality = mutableStateOf(Quality.HI_FI)
     private val cellular = mutableStateOf(false)
     private val preload = mutableStateOf(true)
+    private val normalization = mutableStateOf(VolumeNormalization.AUTO)
     private val cacheLimit = mutableLongStateOf(0)
     private val lastFm = mutableStateOf(false)
     private val listenBrainz = mutableStateOf(false)
@@ -71,6 +92,10 @@ class Preferences(context: Context) {
     var preloadNext: Boolean
         get() = preload.value
         set(on) { preload.value = on; d.edit { putBoolean("preloadNext", on) } }
+    /** Set through [Playback.setVolumeNormalization]. */
+    var volumeNormalization: VolumeNormalization
+        get() = normalization.value
+        set(n) { normalization.value = n; d.edit { putString("volumeNormalization", n.key) } }
     /** Bytes of tracks the audio cache keeps; 0 turns it off. Set through [AudioCache.setLimit]. */
     var audioCacheLimit: Long
         get() = cacheLimit.longValue
@@ -106,6 +131,8 @@ class Preferences(context: Context) {
         quality.value = qualityOf(d.getString("streamingQuality", null)) ?: Quality.HI_FI
         cellular.value = d.getBoolean("downloadOverCellular", false)
         preload.value = d.getBoolean("preloadNext", true)
+        normalization.value = d.getString("volumeNormalization", null).let { key -> normalizations.firstOrNull { it.key == key } }
+            ?: VolumeNormalization.AUTO
         cacheLimit.longValue = d.getLong("audioCacheLimit", audioCacheLimitDefault().toLong())
         lastFm.value = d.getBoolean("scrobbleLastFm", false)
         listenBrainz.value = d.getBoolean("scrobbleListenBrainz", false)

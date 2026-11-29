@@ -27,13 +27,14 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import uniffi.tonearm_ffi.AlbumDetail
+import uniffi.tonearm_ffi.Gain
 import uniffi.tonearm_ffi.Quality
 import uniffi.tonearm_ffi.Track
 import uniffi.tonearm_ffi.album
 import uniffi.tonearm_ffi.stream
 
 /** A downloaded track as the player opens it: a local HLS playlist over the saved file. */
-data class LocalStream(val playlist: File, val quality: Quality)
+data class LocalStream(val playlist: File, val quality: Quality, val trackGain: Gain?, val albumGain: Gain?)
 
 /**
  * Offline tracks (iOS Downloads). TIDAL only hands out HLS, so a download saves the fMP4 media playlist's init segment
@@ -110,7 +111,12 @@ object Downloads {
         val e = entries[id] ?: return null
         val playlist = File(dir, playlistName(id))
         if (!playlist.isFile || File(dir, e.file).length() == 0L) return null
-        return LocalStream(playlist, qualityOf(e.quality) ?: Quality.HI_FI)
+        return LocalStream(
+            playlist,
+            qualityOf(e.quality) ?: Quality.HI_FI,
+            e.gainDb?.let { Gain(it, e.peak ?: 1.0) },
+            e.albumGainDb?.let { Gain(it, e.albumPeak ?: 1.0) },
+        )
     }
 
     /** An album page loaded online: its artist, year and track numbers fill in the album's saved entries. */

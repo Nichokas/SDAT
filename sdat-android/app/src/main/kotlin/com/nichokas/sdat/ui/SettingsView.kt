@@ -57,6 +57,7 @@ import com.nichokas.sdat.core.SpotifyImporter
 import com.nichokas.sdat.core.detail
 import com.nichokas.sdat.core.eraseAll
 import com.nichokas.sdat.core.label
+import com.nichokas.sdat.core.normalizations
 import com.nichokas.sdat.core.qualities
 import com.nichokas.sdat.core.statsUser
 import com.nichokas.sdat.ui.kit.AlertButton
@@ -75,11 +76,12 @@ import com.nichokas.sdat.ui.kit.Switch
 import com.nichokas.sdat.ui.kit.TextField
 import com.nichokas.sdat.ui.kit.colorScheme
 import uniffi.tonearm_ffi.Quality
+import uniffi.tonearm_ffi.VolumeNormalization
 import uniffi.tonearm_ffi.audioCacheLimitPresets
 
 /** iOS SettingsView: same sections, rows and confirmations. */
 @Composable
-fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashReporting: CrashReporting, setQuality: (Quality) -> Unit, setPreload: (Boolean) -> Unit, onBack: () -> Unit) {
+fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashReporting: CrashReporting, setQuality: (Quality) -> Unit, setPreload: (Boolean) -> Unit, setNormalization: (VolumeNormalization) -> Unit, onBack: () -> Unit) {
     val context = LocalContext.current
     var confirmLogout by remember { mutableStateOf(false) }
     var confirmErase by remember { mutableStateOf(false) }
@@ -108,7 +110,9 @@ fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashRe
             Section("Playback") {
                 QualityRow("Streaming quality", prefs.streamingQuality, setQuality)
                 ToggleRow("Preload next tracks", prefs.preloadNext, setPreload)
+                ListRow("Normalize volume", trailing = { NormalizationMenu(prefs.volumeNormalization, setNormalization) })
             }
+            GroupedFooter("Evens out loudness between tracks with TIDAL's loudness data. Automatic keeps an album's own balance while you play the album. Tracks are only turned down, never up.")
         }
         item {
             Section("Downloads") {
@@ -292,6 +296,23 @@ fun QualityMenu(selection: Quality, onSelect: (Quality) -> Unit, label: @Composa
         },
         anchor = label,
     )
+}
+
+@Composable
+private fun NormalizationMenu(selection: VolumeNormalization, onSelect: (VolumeNormalization) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Menu(expanded = open, onExpandedChange = { open = it }, actions = normalizations.map { n ->
+        MenuAction(n.label, systemName = if (n == selection) "checkmark" else null, onClick = { onSelect(n) })
+    }, anchor = { toggle ->
+        Row(
+            Modifier.clickable(role = Role.Button, onClickLabel = "Normalize volume", onClick = toggle),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(selection.label, style = SdatType.body, color = SdatTheme.colors.secondaryContent)
+            SdatIcon("chevron.up.chevron.down", contentDescription = null, size = 12.dp, tint = SdatTheme.colors.secondaryContent)
+        }
+    })
 }
 
 @Composable
