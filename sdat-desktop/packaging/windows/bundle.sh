@@ -29,7 +29,8 @@ exe=$target/release/sdat-desktop.exe
 
 rm -rf dist
 mkdir -p "$dist/bin" "$dist/lib/gstreamer-1.0" "$dist/lib/gio/modules" "$dist/share/glib-2.0/schemas" "$dist/share/icons"
-cp "$exe" "$dist/bin/"
+# GApplication starts its single-instance session bus through gdbus.exe beside the GIO DLL.
+cp "$exe" "$src/bin/gdbus.exe" "$dist/bin/"
 
 # The binary's build-time schema directory is a path on this machine, so the app needs these beside it.
 cp "$src"/share/glib-2.0/schemas/*.xml "$dist/share/glib-2.0/schemas/"
@@ -62,7 +63,7 @@ if absolute=$(grep -E '^"([A-Za-z]:|/).*\.dll"' "$dist/${loaders%/loaders}/loade
 fi
 
 # Everything in the prefix that loads code at run time must be scanned, not only the executable.
-roots=("$dist/bin/sdat-desktop.exe" "$dist/lib/gstreamer-1.0"/*.dll "$dist/lib/gio/modules"/*.dll "$dist/$loaders"/*.dll)
+roots=("$dist/bin/sdat-desktop.exe" "$dist/bin/gdbus.exe" "$dist/lib/gstreamer-1.0"/*.dll "$dist/lib/gio/modules"/*.dll "$dist/$loaders"/*.dll)
 # Unresolved entries are not checked here: ntldd also recurses into Windows' own DLLs, whose optional imports
 # (PdmUtilities.dll, wtdccm.dll, ...) are missing on the runner. The self-test below loads the bundle instead.
 deps=$(ntldd -R "${roots[@]}")
@@ -83,8 +84,17 @@ clean=(env -i "SYSTEMROOT=${SYSTEMROOT:?}" PATH=/c/Windows/System32 "GST_REGISTR
 schemas=$("${clean[@]}" "$dist/bin/gsettings.exe" list-schemas)
 grep -qx com.nichokas.SDAT.Desktop <<<"$schemas"
 grep -qx dev.dergs.Tonearm <<<"$schemas"
-# --help loads every DLL the app links and exits before any window opens.
-timeout 60 "${clean[@]}" "$dist/bin/sdat-desktop.exe" --help >/dev/null
+# The app takes no flags and stays open, so a launch that is still running after 20 s passes (timeout's 124).
+# Its output goes to a file because the session bus it spawns would hold the step's pipes open after it ends.
+status=0
+timeout 20 "${clean[@]}" "$dist/bin/sdat-desktop.exe" </dev/null >dist/launch.log 2>&1 || status=$?
+taskkill //F //IM gdbus.exe >/dev/null 2>&1 || true
+if [[ $status != 124 ]]; then
+  cat dist/launch.log >&2
+  echo "the bundled app exited with $status during its first 20 s" >&2
+  exit 1
+fi
+rm dist/launch.log
 for e in "${checked_elements[@]}"; do
   "${clean[@]}" "$dist/bin/gst-inspect-1.0.exe" --exists "$e" || { echo "GStreamer element not found in the bundle: $e" >&2; exit 1; }
 done
