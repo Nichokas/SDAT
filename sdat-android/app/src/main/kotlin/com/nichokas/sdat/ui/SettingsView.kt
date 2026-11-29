@@ -27,8 +27,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,7 +41,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
-import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.nichokas.sdat.R
 import com.nichokas.sdat.core.Accent
 import com.nichokas.sdat.core.AudioCache
@@ -60,6 +57,7 @@ import com.nichokas.sdat.core.detail
 import com.nichokas.sdat.core.eraseAll
 import com.nichokas.sdat.core.label
 import com.nichokas.sdat.core.qualities
+import com.nichokas.sdat.core.statsUser
 import com.nichokas.sdat.ui.kit.AlertButton
 import com.nichokas.sdat.ui.kit.AlertButtonLayout
 import com.nichokas.sdat.ui.kit.AlertButtonRole
@@ -75,61 +73,24 @@ import com.nichokas.sdat.ui.kit.SectionTitle
 import com.nichokas.sdat.ui.kit.Switch
 import com.nichokas.sdat.ui.kit.TextField
 import com.nichokas.sdat.ui.kit.colorScheme
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 import uniffi.tonearm_ffi.Quality
 import uniffi.tonearm_ffi.audioCacheLimitPresets
-import uniffi.tonearm_ffi.lastfmBeginAuth
-import uniffi.tonearm_ffi.lastfmFinishAuth
 
 /** iOS SettingsView: same sections, rows and confirmations. */
 @Composable
 fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashReporting: CrashReporting, setQuality: (Quality) -> Unit, setPreload: (Boolean) -> Unit, onBack: () -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var confirmLogout by remember { mutableStateOf(false) }
     var confirmErase by remember { mutableStateOf(false) }
     var confirmClearCache by remember { mutableStateOf(false) }
     var showSpotifyImport by remember { mutableStateOf(false) }
     var showTransfer by remember { mutableStateOf(false) }
-    var lastFmUser by remember { mutableStateOf(secrets.get(Secrets.LASTFM_USER)) }
-    var lastFmPending by rememberSaveable { mutableStateOf<String?>(null) }
-    var lastFmError by remember { mutableStateOf<String?>(null) }
+    val lastFm = rememberLastFmConnect(prefs, secrets)
     var listenBrainzToken by remember { mutableStateOf("") }
     var hasListenBrainz by remember { mutableStateOf(secrets.get(Secrets.LISTENBRAINZ_TOKEN) != null) }
-    var browserOpened by rememberSaveable { mutableStateOf(false) }
     val destructive = SdatTheme.colors.destructive
     LaunchedEffect(Unit) { Region.loadAutomatic() }
     LaunchedEffect(Unit) { AudioCache.refresh() }
-
-    // iOS finishes the Last.fm handshake when its Safari sheet closes; here, when the browser hands back.
-    // Reads the state live: the browser can pause the app before a recomposition would restart a keyed effect.
-    LifecycleResumeEffect(Unit) {
-        val pending = lastFmPending
-        if (pending != null && browserOpened) {
-            browserOpened = false
-            scope.launch {
-                try {
-                    val session = lastfmFinishAuth(pending)
-                    if (session == null) {
-                        lastFmError = "Last.fm access wasn't approved."
-                    } else {
-                        secrets.set(Secrets.LASTFM_SESSION, session.sessionKey)
-                        secrets.set(Secrets.LASTFM_USER, session.name)
-                        lastFmUser = session.name
-                        lastFmError = null
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    lastFmError = e.message ?: e.javaClass.simpleName
-                } finally {
-                    lastFmPending = null
-                }
-            }
-        }
-        onPauseOrDispose { if (lastFmPending != null) browserOpened = true }
-    }
 
     SdatPage(title = "Settings", onBack = onBack) {
         item {
@@ -173,37 +134,22 @@ fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashRe
             Section("Scrobbling") {
                 ToggleRow("Last.fm", prefs.scrobbleLastFm, { prefs.scrobbleLastFm = it }, first = true)
                 if (prefs.scrobbleLastFm) {
-                    val user = lastFmUser
+                    val user = statsUser(secrets.lastFmUser)
                     if (user != null) {
                         ListRow("Connected as", detail = user)
                         ListRow("Disconnect Last.fm", titleColor = destructive, showDisclosure = false, onClick = {
                             secrets.set(Secrets.LASTFM_SESSION, null)
                             secrets.set(Secrets.LASTFM_USER, null)
-                            lastFmUser = null
                         })
                     } else {
                         ListRow(
-                            if (lastFmPending == null) "Connect Last.fm" else "Connecting…",
+                            if (lastFm.pending) "Connecting…" else "Connect Last.fm",
                             titleColor = SdatTheme.colors.accent,
-                            enabled = lastFmPending == null,
+                            enabled = !lastFm.pending,
                             showDisclosure = false,
-                            onClick = {
-                                scope.launch {
-                                    try {
-                                        val auth = lastfmBeginAuth()
-                                        browserOpened = false
-                                        lastFmPending = auth.token
-                                        if (!context.open(auth.url)) lastFmPending = null
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: Exception) {
-                                        lastFmError = e.message ?: e.javaClass.simpleName
-                                        lastFmPending = null
-                                    }
-                                }
-                            },
+                            onClick = lastFm::start,
                         )
-                        lastFmError?.let { ListRow(it, titleColor = destructive) }
+                        lastFm.error?.let { ListRow(it, titleColor = destructive) }
                     }
                 }
                 ToggleRow("ListenBrainz", prefs.scrobbleListenBrainz, { prefs.scrobbleListenBrainz = it })
@@ -391,7 +337,7 @@ private fun Confirm(title: String, message: String?, action: String, onDismiss: 
     )
 }
 
-private fun Context.open(url: String): Boolean = try {
+internal fun Context.open(url: String): Boolean = try {
     startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
     true
 } catch (_: ActivityNotFoundException) {

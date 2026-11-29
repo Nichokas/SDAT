@@ -94,6 +94,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 private val AppTab.label get() = when (this) {
     AppTab.Discover -> "Discover"
     AppTab.Search -> "Search"
+    AppTab.Stats -> "Stats"
     AppTab.Collection -> "My Collection"
 }
 
@@ -101,6 +102,7 @@ private val AppTab.label get() = when (this) {
 private val AppTab.symbol get() = when (this) {
     AppTab.Discover -> "safari"
     AppTab.Search -> "magnifyingglass"
+    AppTab.Stats -> "chart.bar"
     AppTab.Collection -> "music.note.house"
 }
 

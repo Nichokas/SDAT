@@ -46,6 +46,8 @@ data class Palette(
     val onInverse: Color,
     val destructive: Color,
     val onDestructive: Color,
+    /** Series colours of the Stats charts, the same with every accent. */
+    val chart: List<Color>,
 )
 
 private fun ColorScheme.palette(isDark: Boolean) = Palette(
@@ -65,7 +67,11 @@ private fun ColorScheme.palette(isDark: Boolean) = Palette(
     onInverse = inverseOnSurface,
     destructive = error,
     onDestructive = onError,
+    chart = if (isDark) darkChart else lightChart,
 )
+
+private val darkChart = listOf(Color(0xFF0A84FF), Color(0xFFDE7C08), Color(0xFFBF5AF2), Color(0xFF13A3B8), Color(0xFFE0306A))
+private val lightChart = listOf(Color(0xFF0A6FD8), Color(0xFFB35F00), Color(0xFFA542D6), Color(0xFF0B8293), Color(0xFFD0245C))
 
 /** The neutrals of a Material scheme tinted towards one accent, for the presets that don't follow the wallpaper. */
 private class Tones(

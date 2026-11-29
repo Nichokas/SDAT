@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -44,6 +46,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
@@ -180,6 +183,30 @@ private fun RowScope.StepperHalf(symbol: String, label: String, enabled: Boolean
         contentAlignment = Alignment.Center,
     ) {
         SdatIcon(symbol, label, size = 20.dp, tint = SdatTheme.colors.content.copy(alpha = if (enabled) 1f else 0.3f))
+    }
+}
+
+/** A capsule of [options] with the selected one inverse-filled, as a selected [com.nichokas.sdat.ui.Chip] is. */
+@Composable
+fun <T> SegmentedControl(options: List<T>, selected: T, onSelect: (T) -> Unit, label: (T) -> String, modifier: Modifier = Modifier) {
+    val colors = SdatTheme.colors
+    Row(modifier.fillMaxWidth().height(40.dp).clip(capsule).background(colors.fill).padding(3.dp).selectableGroup()) {
+        for (option in options) {
+            val isSelected = option == selected
+            Box(
+                Modifier.weight(1f).fillMaxHeight().clip(capsule)
+                    .then(if (isSelected) Modifier.background(colors.inverse) else Modifier)
+                    .selectable(isSelected, role = Role.Tab) { onSelect(option) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    label(option),
+                    style = SdatType.subheadline.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (isSelected) colors.onInverse else colors.content,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 
