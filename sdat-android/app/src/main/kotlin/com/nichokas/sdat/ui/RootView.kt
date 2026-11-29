@@ -128,8 +128,11 @@ fun RootView(session: Session, playback: Playback, prefs: Preferences, secrets: 
         // After the bottom chrome, so the picker opens over the player sheet too.
         Chrome.playlistPickerTrack?.let { PlaylistPicker(it) { Chrome.playlistPickerTrack = null } }
         SpotifyImportSheets()
-        // Keyed, so a second link opened while the sheet is up starts over with that one.
-        Chrome.joinPlaylistLink?.let { link -> key(link) { JoinPlaylistSheet(link) { Chrome.joinPlaylistLink = null } } }
+        // Keyed, so a second link opened while the sheet is up starts over with that one; a join of the first that
+        // finishes later must not close it.
+        Chrome.joinPlaylistLink?.let { link ->
+            key(link) { JoinPlaylistSheet(link) { if (Chrome.joinPlaylistLink == link) Chrome.joinPlaylistLink = null } }
+        }
         if (Live.showSheet) LiveSheet()
         if (Live.showScanner) ScannerSheet { Live.showScanner = false }
         if (crashReporting.shouldAsk) CrashReportsPrompt(crashReporting)

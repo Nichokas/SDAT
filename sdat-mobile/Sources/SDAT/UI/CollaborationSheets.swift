@@ -163,6 +163,7 @@ private struct CollaboratorRow: View {
 /// Joins a playlist from an invitation link someone shared, pasted or opened as `link`.
 struct JoinPlaylistSheet: View {
     let onJoined: () -> Void
+    private let link: String
     @Environment(\.dismiss) private var dismiss
     @State private var text: String
     @State private var state = JoinState.empty
@@ -176,6 +177,7 @@ struct JoinPlaylistSheet: View {
 
     init(link: String = "", onJoined: @escaping () -> Void = {}) {
         self.onJoined = onJoined
+        self.link = link
         _text = State(initialValue: link)
     }
 
@@ -279,9 +281,9 @@ struct JoinPlaylistSheet: View {
             await OwnPlaylists.shared.load(force: true)
             dismiss()
             onJoined()
-            // Cleared before the player closes, or the root would present the link's sheet again;
-            // joined over the player, the playlist would open behind it.
-            Chrome.shared.joinPlaylistLink = nil
+            // Cleared before the player closes, or the root would present the link's sheet again; a link
+            // opened since then keeps its sheet. Joined over the player, the playlist would open behind it.
+            if Chrome.shared.joinPlaylistLink?.url.absoluteString == link { Chrome.shared.joinPlaylistLink = nil }
             Chrome.shared.showPlayer = false
             Chrome.shared.push(.playlist(found.playlistId))
             Chrome.shared.flash("Joined \(found.name)")
