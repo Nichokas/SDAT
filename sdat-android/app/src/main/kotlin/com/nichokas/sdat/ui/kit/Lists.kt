@@ -6,9 +6,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
@@ -38,7 +40,7 @@ fun GroupedList(modifier: Modifier = Modifier, content: @Composable ColumnScope.
     }
 }
 
-/** A 52 dp row, or 68 dp with a [subtitle]. Rows after the first in a group draw their separator on top. */
+/** A 52 dp row, or 68 dp with a [subtitle]. Rows after the first in a group draw their separator on top, inset past the [leading] content. */
 @Composable
 fun ListRow(
     title: String,
@@ -47,6 +49,7 @@ fun ListRow(
     detail: String? = null,
     onClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
+    leading: (@Composable () -> Unit)? = null,
     showTopSeparator: Boolean = true,
     enabled: Boolean = true,
     showDisclosure: Boolean = onClick != null && trailing == null,
@@ -61,6 +64,10 @@ fun ListRow(
             .padding(start = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        leading?.let {
+            it()
+            Spacer(Modifier.width(12.dp))
+        }
         Row(
             Modifier
                 .weight(1f)

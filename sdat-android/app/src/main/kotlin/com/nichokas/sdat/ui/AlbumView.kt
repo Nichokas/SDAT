@@ -197,6 +197,7 @@ fun PlaylistView(id: String) {
     LoadedPage(model.state, onRetry = model::load) { page ->
         val pl = page.playlist
         val own = OwnPlaylists.contains(pl.id)
+        var showCollaborators by remember { mutableStateOf(false) }
         LaunchedEffect(pl.id) {
             Recents.add(LocalRecent(if (pl.isMix) LocalRecent.Kind.Mix else LocalRecent.Kind.Playlist, pl.id, pl.title, pl.creator.orEmpty(), pl.coverUrl))
         }
@@ -215,7 +216,9 @@ fun PlaylistView(id: String) {
             onRemoved = model::removed,
             paginationError = page.paginationError,
             onRetryMore = model::retryMore,
+            onCollaborators = if (own) ({ showCollaborators = true }) else null,
         )
+        if (showCollaborators) CollaboratorsSheet(pl) { showCollaborators = false }
     }
 }
 

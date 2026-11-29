@@ -79,6 +79,7 @@ fun DetailPage(
     onRetry: (() -> Unit)? = null,
     paginationError: String? = null,
     onRetryMore: (() -> Unit)? = null,
+    onCollaborators: (() -> Unit)? = null,
 ) {
     val player = LocalTrackPlayer.current
     val fav = favourite?.let { (kind, id) -> Fav(kind, id) }
@@ -108,6 +109,7 @@ fun DetailPage(
                 if (favourite != null) {
                     add(MenuAction(if (isFav) "Remove from Collection" else "Add to Collection", if (isFav) "star.slash" else "star", separatorBefore = isNotEmpty(), onClick = toggleFav))
                 }
+                if (onCollaborators != null) add(MenuAction("Collaborators", "person.2", separatorBefore = isNotEmpty(), onClick = onCollaborators))
             }
             if (menu.isNotEmpty()) DetailMenu(title, menu)
         },
