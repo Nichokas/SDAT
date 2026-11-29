@@ -60,7 +60,7 @@ struct StatsPageView: View {
             ClockCard(details: d)
         }
         LoadCard(title: "Genres", state: page.details, retry: { retry(.details) }) { d in
-            GenresCard(details: d, kind: selection.kind)
+            GenresCard(details: d, kind: selection.kind, current: selection.offset == 0)
         }
         TopArtists(items: o.topArtists)
         TopAlbums(items: o.topAlbums)
@@ -292,6 +292,7 @@ private struct ClockCard: View {
 private struct GenresCard: View {
     let details: StatsDetails
     let kind: StatsPeriodKind
+    let current: Bool
 
     var body: some View {
         StatsCard(spacing: 10) {
@@ -303,7 +304,11 @@ private struct GenresCard: View {
                 HStack {
                     if let first = details.genrePoints.first { Text(start(first)) }
                     Spacer()
-                    Text("This \(kind.noun)")
+                    if current {
+                        Text("This \(kind.noun)")
+                    } else if let last = details.genrePoints.last {
+                        Text(start(last))
+                    }
                 }
                 .font(.caption).foregroundStyle(.secondary)
                 FlowLayout(spacing: 14) {
