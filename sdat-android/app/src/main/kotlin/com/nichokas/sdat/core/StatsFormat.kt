@@ -38,15 +38,15 @@ object StatsFmt {
         StatsPeriodKind.YEAR -> "year"
     }
 
-    /** "Last week": the period every comparison on the screen is with. */
-    fun previous(kind: StatsPeriodKind): String = "Last ${unit(kind)}"
+    /** The period every comparison on the screen is with: "Last week" from this week, else "Previous week", since the core compares each period with the one before it. */
+    fun previous(kind: StatsPeriodKind, offset: UInt): String = "${if (offset == 0u) "Last" else "Previous"} ${unit(kind)}"
 
     /** The navigator's title: "This week", "Last month", "3 weeks ago", "September", "2024". */
     fun title(kind: StatsPeriodKind, offset: UInt, today: LocalDate): String {
         val n = offset.toLong()
         return when {
             n == 0L -> "This ${unit(kind)}"
-            n == 1L -> previous(kind)
+            n == 1L -> "Last ${unit(kind)}"
             kind == StatsPeriodKind.WEEK -> "$n weeks ago"
             kind == StatsPeriodKind.MONTH -> today.withDayOfMonth(1).minusMonths(n).month.getDisplayName(TextStyle.FULL_STANDALONE, en)
             else -> today.minusYears(n).year.toString()
@@ -147,10 +147,10 @@ object StatsFmt {
     }
 
     /** "Same as last week", "Up 5 from last week"; null with nothing to compare with. */
-    fun scoreChange(score: Float, previous: Float?, kind: StatsPeriodKind): String? {
+    fun scoreChange(score: Float, previous: Float?, kind: StatsPeriodKind, offset: UInt): String? {
         if (previous == null) return null
         val delta = score.roundToInt() - previous.roundToInt()
-        val last = previous(kind).lowercase(en)
+        val last = previous(kind, offset).lowercase(en)
         return when {
             delta > 0 -> "Up $delta from $last"
             delta < 0 -> "Down ${-delta} from $last"
@@ -181,12 +181,12 @@ fun ranking(entries: List<FriendStats>, by: RankBy): List<RankedFriend> = when (
 /** The user's place in [rows], as the leaderboard's top card says it. */
 data class Standing(val place: String, val headline: String, val moved: Int?, val movement: String?, val gap: String?)
 
-fun standing(rows: List<RankedFriend>, by: RankBy, kind: StatsPeriodKind): Standing? {
+fun standing(rows: List<RankedFriend>, by: RankBy, kind: StatsPeriodKind, offset: UInt): Standing? {
     val i = rows.indexOfFirst { it.friend.isYou }
     if (i < 0) return null
     val you = rows[i]
     val place = StatsFmt.ordinal(you.rank)
-    val since = StatsFmt.previous(kind).lowercase(Locale.ENGLISH)
+    val since = StatsFmt.previous(kind, offset).lowercase(Locale.ENGLISH)
     val movement = you.moved?.let {
         when {
             it > 0 -> "Up ${placesText(it)} since $since"

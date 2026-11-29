@@ -21,9 +21,9 @@ extension StatsSelection {
         }
     }
 
-    /// The period every number is compared with, as in "vs last week".
-    var previousName: String { offset == 0 ? "last \(kind.noun)" : "the \(kind.noun) before" }
-    var previousTitle: String { offset == 0 ? "Last \(kind.noun)" : "The \(kind.noun) before" }
+    /// The period every number is compared with, as in "vs last week"; the core compares each period with the one before it.
+    var previousName: String { "\(offset == 0 ? "last" : "previous") \(kind.noun)" }
+    var previousTitle: String { "\(offset == 0 ? "Last" : "Previous") \(kind.noun)" }
     var thisName: String { offset == 0 ? "this \(kind.noun)" : "that \(kind.noun)" }
 }
 
