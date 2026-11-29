@@ -32,7 +32,7 @@ mkdir -p "$dist/bin" "$dist/lib/gstreamer-1.0" "$dist/lib/gio/modules" "$dist/sh
 cp "$exe" "$dist/bin/"
 
 # The binary's build-time schema directory is a path on this machine, so the app needs these beside it.
-cp "$src"/share/glib-2.0/schemas/*.gschema.xml "$dist/share/glib-2.0/schemas/"
+cp "$src"/share/glib-2.0/schemas/*.xml "$dist/share/glib-2.0/schemas/"
 cp sdat-desktop/internal/settings/com.nichokas.SDAT.Desktop.gschema.xml sdat-desktop/internal/settings/dev.dergs.Tonearm.gschema.xml "$dist/share/glib-2.0/schemas/"
 glib-compile-schemas "$dist/share/glib-2.0/schemas"
 
@@ -54,8 +54,10 @@ mkdir -p "$dist/$loaders"
 cp "$src/$loaders"/*.dll "$dist/$loaders/"
 gdk-pixbuf-query-loaders "$dist/$loaders"/*.dll \
   | sed -E 's#^"(.*[\\/])?lib([\\/]+)gdk-pixbuf-2\.0#"lib\2gdk-pixbuf-2.0#' > "$dist/${loaders%/loaders}/loaders.cache"
-if grep -Eq '^"([A-Za-z]:|/)' "$dist/${loaders%/loaders}/loaders.cache"; then
-  echo "loaders.cache still holds absolute paths" >&2
+# Only the module lines name files; pattern lines such as XPM's "/* XPM */" also start with a slash.
+if absolute=$(grep -E '^"([A-Za-z]:|/).*\.dll"' "$dist/${loaders%/loaders}/loaders.cache"); then
+  echo "loaders.cache still holds absolute paths:" >&2
+  echo "$absolute" >&2
   exit 1
 fi
 
@@ -88,7 +90,12 @@ for e in "${checked_elements[@]}"; do
   "${clean[@]}" "$dist/bin/gst-inspect-1.0.exe" --exists "$e" || { echo "GStreamer element not found in the bundle: $e" >&2; exit 1; }
 done
 # TLS through glib-networking's gio module, the one thing a plain element check cannot show.
-MSYS2_ARG_CONV_EXCL='*' timeout 60 "${clean[@]}" "$dist/bin/gst-launch-1.0.exe" -q souphttpsrc location=https://example.com/ num-buffers=1 '!' fakesink
+# Three tries, so a network blip on the runner does not fail the build.
+for try in 1 2 3; do
+  MSYS2_ARG_CONV_EXCL='*' timeout 60 "${clean[@]}" "$dist/bin/gst-launch-1.0.exe" -q souphttpsrc location=https://example.com/ num-buffers=1 '!' fakesink && break
+  [[ $try == 3 ]] && { echo "https through the bundled GStreamer failed" >&2; exit 1; }
+  sleep 5
+done
 for t in "${tools[@]}"; do rm "$dist/bin/$t"; done
 rm -f dist/registry.bin
 
