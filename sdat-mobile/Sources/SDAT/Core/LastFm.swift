@@ -14,6 +14,8 @@ final class LastFmAccount {
     private(set) var connecting = false
     private(set) var error: String?
     @ObservationIgnored private var pending: LastFmAuth?
+    /// Bumped by `reload()`, so a sign-in still in flight after a disconnect or an erase stores nothing.
+    @ObservationIgnored private var attempt = 0
 
     /// Last.fm names cannot contain a dot, so the old "Last.fm" fallback means the name is unknown.
     nonisolated private static func storedName() -> String? {
@@ -25,9 +27,11 @@ final class LastFmAccount {
         guard !connecting else { return }
         connecting = true
         error = nil
+        let id = attempt
         Task {
             do {
                 let auth = try await lastfmBeginAuth()
+                guard id == attempt else { return }
                 guard let url = URL(string: auth.url) else {
                     connecting = false
                     return
@@ -35,6 +39,7 @@ final class LastFmAccount {
                 pending = auth
                 authPage = IdentURL(url: url)
             } catch {
+                guard id == attempt else { return }
                 self.error = friendlyMessage(error)
                 connecting = false
             }
@@ -48,10 +53,13 @@ final class LastFmAccount {
             return
         }
         pending = nil
+        let id = attempt
         Task {
-            defer { connecting = false }
+            defer { if id == attempt { connecting = false } }
             do {
-                guard let session = try await lastfmFinishAuth(token: auth.token) else {
+                let session = try await lastfmFinishAuth(token: auth.token)
+                guard id == attempt else { return }
+                guard let session else {
                     error = "Last.fm access wasn't approved."
                     return
                 }
@@ -61,7 +69,9 @@ final class LastFmAccount {
                 hasSession = true
                 error = nil
                 Preferences.shared.scrobbleLastFm = true
-            } catch { self.error = friendlyMessage(error) }
+            } catch {
+                if id == attempt { self.error = friendlyMessage(error) }
+            }
         }
     }
 
@@ -69,10 +79,15 @@ final class LastFmAccount {
         Keychain.set("lastfm.session", nil)
         Keychain.set("lastfm.user", nil)
         reload()
+        StatsStore.shared.reset()
     }
 
-    /// Reads the Keychain again, after a disconnect or an erase.
+    /// Reads the Keychain again, after a disconnect, an erase or a session Last.fm rejected, and drops a sign-in
+    /// in flight.
     func reload() {
+        attempt &+= 1
+        pending = nil
+        connecting = false
         name = Self.storedName()
         hasSession = Keychain.get("lastfm.session") != nil
         error = nil

@@ -33,7 +33,9 @@ final class StatsStore {
 
     var selection = StatsSelection()
     private(set) var pages: [Key: StatsPage] = [:]
-    @ObservationIgnored private var generation = 0
+    /// The newest request per page and section: an older one, or one from before `reset()`, publishes nothing.
+    @ObservationIgnored private var latest: [Key: [PartialKeyPath<StatsPage>: Int]] = [:]
+    @ObservationIgnored private var requests = 0
 
     /// `start` is when the current period began: an offset names a different week, month or year once
     /// a new one begins.
@@ -89,7 +91,7 @@ final class StatsStore {
     }
 
     func reset() {
-        generation &+= 1
+        latest = [:]
         pages = [:]
         selection = StatsSelection()
     }
@@ -105,16 +107,18 @@ final class StatsStore {
     /// Stores the answer in `section`. A failed refresh keeps the data already shown and flashes the error.
     private func fetch<T>(_ key: Key, _ section: WritableKeyPath<StatsPage, Load<T>>,
                           _ call: (String, StatsPeriod) async throws -> T) async -> Bool {
-        let gen = generation
+        requests &+= 1
+        let request = requests
+        latest[key, default: [:]][section] = request
         let period = StatsPeriod(kind: key.selection.kind, offset: key.selection.offset,
                                  utcOffsetSecs: Int32(TimeZone.current.secondsFromGMT()))
         do {
             let value = try await call(key.user, period)
-            guard gen == generation else { return false }
+            guard latest[key]?[section] == request else { return false }
             pages[key, default: StatsPage()][keyPath: section] = .loaded(value)
             return true
         } catch {
-            guard gen == generation else { return false }
+            guard latest[key]?[section] == request else { return false }
             let message = friendlyMessage(error)
             if pages[key]?[keyPath: section].value != nil {
                 Chrome.shared.flash(message)
