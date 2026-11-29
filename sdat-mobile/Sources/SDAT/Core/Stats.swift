@@ -39,6 +39,8 @@ final class StatsStore {
     private(set) var pages: [Key: StatsPage] = [:]
     /// The newest request per page and section: an older one, or one from before `reset()`, publishes nothing.
     @ObservationIgnored private var latest: [Key: [PartialKeyPath<StatsPage>: Int]] = [:]
+    /// The newest run per page: a run started before a refresh or `reset()` stops starting sections.
+    @ObservationIgnored private var runs: [Key: Int] = [:]
     @ObservationIgnored private var requests = 0
 
     /// `start` is when the current period began: an offset names a different week, month or year once
@@ -91,6 +93,7 @@ final class StatsStore {
 
     func reset() {
         latest = [:]
+        runs = [:]
         pages = [:]
         selection = StatsSelection()
     }
@@ -98,9 +101,15 @@ final class StatsStore {
     /// One section after the other: the core sends only a few Last.fm requests at a time, so the cards
     /// further up would otherwise wait for lookups made for the ones below.
     private func run(_ key: Key) async {
+        requests &+= 1
+        let id = requests
+        runs[key] = id
         guard await load(.overview, key) else { return }
         pages[key]?.updatedAt = Date()
-        for section in StatsSection.allCases.dropFirst() { _ = await load(section, key) }
+        for section in StatsSection.allCases.dropFirst() {
+            guard runs[key] == id else { return }
+            _ = await load(section, key)
+        }
     }
 
     private func load(_ section: StatsSection, _ key: Key, fromScratch: Bool = false) async -> Bool {
