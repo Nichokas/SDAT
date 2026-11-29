@@ -128,15 +128,24 @@ fn main() -> glib::ExitCode {
                 link::Arg::Join(link) => live::join(&link),
                 link::Arg::BadLink(e) => {
                     log::warn!("ignoring link error={e}");
-                    let text = if matches!(e, tonearm_core::link::LinkError::Invitation(_)) { "This invitation link is not valid" } else { "This link is not valid" };
+                    let text = if e.needs_update() {
+                        "Update SDAT to open this link"
+                    } else if matches!(e, tonearm_core::link::LinkError::Invitation(_)) {
+                        "This invitation link is not valid"
+                    } else {
+                        "This link is not valid"
+                    };
                     player::toasts().notify(&i18n::tr(text));
                 }
                 link::Arg::Play(id) => {
-                    glib::spawn_future_local(async move {
-                        if let Err(e) = player::play_track_id(&id).await {
-                            log::error!("failed to play track error={e:#}");
-                        }
-                    });
+                    if !live::guest_refuses() {
+                        glib::spawn_future_local(async move {
+                            if let Err(e) = player::play_track_id(&id).await {
+                                log::error!("failed to play track error={e:#}");
+                                player::toasts().notify(&i18n::tr("This track could not be played"));
+                            }
+                        });
+                    }
                 }
                 link::Arg::Route(route) => router::navigate(&route),
             }

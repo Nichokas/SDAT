@@ -14,16 +14,23 @@ struct SDATApp: App {
     private func open(_ text: String) {
         let chrome = Chrome.shared
         func show(_ route: Route) { chrome.showPlayer = false; chrome.push(route) }
-        switch parseLink(text: text) {
+        let link: SdatLink
+        do { link = try parseLink(text: text) } catch {
+            chrome.flash(error as? LinkError == .NeedsUpdate ? "Update SDAT to open this link" : "This link isn't valid")
+            return
+        }
+        switch link {
         case .join(let invite): live.open(invite)
         case .album(let id): show(.album(id))
         case .artist(let id): show(.artist(id))
         case .playlist(let id): show(.playlist(id))
         case .track(let id):
             Task {
-                do { Player.shared.play([try await track(id: id)]) } catch { chrome.flash(friendlyMessage(error)) }
+                do {
+                    let t = try await track(id: id)
+                    if t.streamable { Player.shared.play([t]) } else { chrome.flash("This track isn't available") }
+                } catch { chrome.flash(friendlyMessage(error)) }
             }
-        case nil: chrome.flash("This link isn't valid")
         }
     }
 

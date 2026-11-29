@@ -28,6 +28,7 @@ import com.nichokas.sdat.ui.kit.SdatTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import uniffi.tonearm_ffi.LinkException
 import uniffi.tonearm_ffi.SdatLink
 import uniffi.tonearm_ffi.parseLink
 import uniffi.tonearm_ffi.track
@@ -87,15 +88,24 @@ class MainActivity : ComponentActivity() {
         val text = intent.dataString ?: return
         val app = application as SdatApp
         if (!app.session.signedIn) return
-        when (val link = parseLink(text)) {
-            null -> Chrome.flash("This link isn't valid")
+        val link = try {
+            parseLink(text)
+        } catch (e: LinkException) {
+            Chrome.flash(if (e is LinkException.NeedsUpdate) "Update SDAT to open this link" else "This link isn't valid")
+            return
+        }
+        when (link) {
             is SdatLink.Join -> Live.open(link.invite)
             is SdatLink.Album -> show(Route.Album(link.id))
             is SdatLink.Artist -> show(Route.Artist(link.id))
             is SdatLink.Playlist -> show(Route.Playlist(link.id))
             is SdatLink.Track -> Chrome.actionScope.launch {
                 try {
-                    app.playback.play(listOf(track(link.id)))
+                    val t = track(link.id)
+                    when {
+                        !t.streamable -> Chrome.flash("This track isn't available")
+                        !Live.guestRefuses() -> app.playback.play(listOf(t))
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
