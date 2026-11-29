@@ -42,6 +42,8 @@ import com.nichokas.sdat.core.Preferences
 import com.nichokas.sdat.core.Route
 import com.nichokas.sdat.core.Secrets
 import com.nichokas.sdat.core.Session
+import com.nichokas.sdat.core.Stats
+import com.nichokas.sdat.core.statsUser
 import com.nichokas.sdat.ui.kit.AlertButton
 import com.nichokas.sdat.ui.kit.AlertButtonLayout
 import com.nichokas.sdat.ui.kit.AlertButtonRole
@@ -78,6 +80,9 @@ fun RootView(session: Session, playback: Playback, prefs: Preferences, secrets: 
     val stacks = rememberSaveableStateHolder()
     val mixes = Discover.mixes
     LaunchedEffect(mixes) { playback.resumeInfinite(mixes) }
+    // The stats take a while to load, so they start with the app rather than when their tab opens.
+    val statsName = statsUser(secrets.lastFmUser)
+    LaunchedEffect(statsName) { statsName?.let { Stats.period(it).load() } }
     Box(Modifier.fillMaxSize().background(colors.frame)) {
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f)) {

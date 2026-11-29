@@ -77,11 +77,15 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
 import kotlin.math.round
+import uniffi.tonearm_ffi.Decade
 import uniffi.tonearm_ffi.Leaderboard
+import uniffi.tonearm_ffi.Mainstream
 import uniffi.tonearm_ffi.MatchKind
 import uniffi.tonearm_ffi.MusicalMatch
-import uniffi.tonearm_ffi.StatsDetails
+import uniffi.tonearm_ffi.StatsDiscovery
+import uniffi.tonearm_ffi.StatsGenres
 import uniffi.tonearm_ffi.StatsItem
+import uniffi.tonearm_ffi.StatsListening
 import uniffi.tonearm_ffi.StatsOverview
 import uniffi.tonearm_ffi.StatsPeriodKind
 
@@ -154,18 +158,17 @@ private fun LazyListScope.statsSections(
     onLeaderboard: () -> Unit,
 ) {
     val kind = selection.kind
-    val details = sections.details
     item(key = "summary") { Summary(kind, overview, clock) }
-    item(key = "facts") { Facts(kind, overview, details, clock) }
-    item(key = "clock") { Section(details, "Listening clock", 270.dp, onRetry) { ClockCard(kind, it, clock) } }
-    item(key = "genres") { Section(details, "Genres", 150.dp, onRetry) { GenresCard(kind, it) } }
+    item(key = "facts") { Facts(kind, overview, sections.listening, clock) }
+    item(key = "clock") { Section(sections.listening, "Listening clock", 270.dp, onRetry) { ClockCard(kind, it, clock) } }
+    item(key = "genres") { Section(sections.genres, "Genres", 150.dp, onRetry) { GenresCard(kind, it) } }
     if (overview.topArtists.isNotEmpty()) item(key = "artists") { TopList("Top artists", overview.topArtists) { ArtistItem(it) } }
     if (overview.topAlbums.isNotEmpty()) item(key = "albums") { AlbumShelf(overview.topAlbums) }
     if (overview.topTracks.isNotEmpty()) item(key = "tracks") { TopList("Top tracks", overview.topTracks) { TrackItem(it) } }
-    item(key = "discoveries") { Section(details, "Discoveries", 120.dp, onRetry) { DiscoveriesCard(kind, it) } }
-    item(key = "fingerprint") { Section(details, "Listening fingerprint", 260.dp, onRetry) { FingerprintCard(kind, it) } }
-    item(key = "decades") { Section(details, "Music by decade", 160.dp, onRetry) { DecadesCard(it) } }
-    item(key = "mainstream") { Section(details, "Mainstream score", 90.dp, onRetry) { MainstreamCard(kind, it) } }
+    item(key = "discoveries") { Section(sections.discovery, "Discoveries", 120.dp, onRetry) { DiscoveriesCard(kind, it) } }
+    item(key = "fingerprint") { Section(sections.discovery, "Listening fingerprint", 260.dp, onRetry) { FingerprintCard(kind, it) } }
+    item(key = "decades") { Section(sections.decades, "Music by decade", 160.dp, onRetry) { DecadesCard(it) } }
+    item(key = "mainstream") { Section(sections.mainstream, "Mainstream score", 90.dp, onRetry) { MainstreamCard(kind, it) } }
     item(key = "friends") { Section(sections.leaderboard, "Friends", 210.dp, onRetry) { FriendsCard(it, onLeaderboard) } }
     val matches = sections.leaderboard
     if (matches !is Load.Ready || matches.value.matches.isNotEmpty()) {
@@ -335,12 +338,12 @@ private fun CountRow(symbol: String, title: String, value: UInt, previous: UInt,
 }
 
 @Composable
-private fun Facts(kind: StatsPeriodKind, overview: StatsOverview, details: Load<StatsDetails>, clock: StatsClock) {
+private fun Facts(kind: StatsPeriodKind, overview: StatsOverview, listening: Load<StatsListening>, clock: StatsClock) {
     val now = clock.nowMs / 1000
     val last = StatsFmt.previous(kind)
-    val loaded = details.value
-    // Waiting for the details shows placeholders; a failed load leaves dashes, its cards below say why.
-    val pending = details is Load.Loading
+    val loaded = listening.value
+    // Waiting for the listening shows placeholders; a failed load leaves dashes, the clock card below says why.
+    val pending = listening is Load.Loading
     val busiest = overview.buckets.maxByOrNull { it.scrobbles }?.takeIf { it.scrobbles > 0u }
     val peakHour = loaded?.hours?.let { h -> h.indices.maxByOrNull { h[it] }?.takeIf { h[it] > 0u } }
     val peakSub = when {
@@ -398,11 +401,11 @@ private fun Fact(modifier: Modifier, symbol: String, label: String, pending: Boo
 }
 
 @Composable
-private fun ClockCard(kind: StatsPeriodKind, details: StatsDetails, clock: StatsClock) {
-    val hours = details.hours
+private fun ClockCard(kind: StatsPeriodKind, listening: StatsListening, clock: StatsClock) {
+    val hours = listening.hours
     val peak = hours.indices.maxByOrNull { hours[it] }?.takeIf { hours[it] > 0u }
     val trailing = peak?.let {
-        StatsFmt.hourSpan(it, clock.is24Hour).let { span -> if (details.hoursSampled) "Busiest $span" else "Busiest $span · ${StatsFmt.count(hours[it])}" }
+        StatsFmt.hourSpan(it, clock.is24Hour).let { span -> if (listening.hoursSampled) "Busiest $span" else "Busiest $span · ${StatsFmt.count(hours[it])}" }
     }
     StatsCard("Listening clock", trailing = trailing, padding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 12.dp)) {
         val quarters = listOf(0, 6, 12, 18).map { StatsFmt.hour(it, clock.is24Hour) }
@@ -413,24 +416,24 @@ private fun ClockCard(kind: StatsPeriodKind, details: StatsDetails, clock: Stats
             peak?.let { "Listening clock: scrobbles per hour of the day, busiest ${StatsFmt.hourSpan(it, clock.is24Hour)}" } ?: "Listening clock: no scrobbles",
             Modifier.align(Alignment.CenterHorizontally),
         )
-        if (details.hoursSampled) Text("From a sample of this ${StatsFmt.unit(kind)}’s scrobbles", style = SdatType.caption1, color = SdatTheme.colors.secondaryContent)
+        if (listening.hoursSampled) Text("From a sample of this ${StatsFmt.unit(kind)}’s scrobbles", style = SdatType.caption1, color = SdatTheme.colors.secondaryContent)
     }
 }
 
 @Composable
-private fun GenresCard(kind: StatsPeriodKind, details: StatsDetails) {
+private fun GenresCard(kind: StatsPeriodKind, genres: StatsGenres) {
     val colors = SdatTheme.colors
-    StatsCard("Genres", trailing = StatsFmt.genreSpan(kind, details.genrePoints.size)) {
-        if (details.genres.isEmpty()) {
+    StatsCard("Genres", trailing = StatsFmt.genreSpan(kind, genres.points.size)) {
+        if (genres.series.isEmpty()) {
             Text("Last.fm has no tags for these artists yet.", style = SdatType.subheadline, color = colors.secondaryContent)
             return@StatsCard
         }
         GenreLines(
-            details.genres.map { it.shares },
+            genres.series.map { it.shares },
             colors.chart,
-            "Top genres over the ${StatsFmt.genreSpan(kind, details.genrePoints.size).lowercase()}: " + details.genres.joinToString { it.name },
+            "Top genres over the ${StatsFmt.genreSpan(kind, genres.points.size).lowercase()}: " + genres.series.joinToString { it.name },
         )
-        FlowLegend(details.genres.mapIndexed { i, g -> g.name to colors.chart[i % colors.chart.size] })
+        FlowLegend(genres.series.mapIndexed { i, g -> g.name to colors.chart[i % colors.chart.size] })
     }
 }
 
@@ -507,9 +510,9 @@ private fun AlbumShelf(albums: List<StatsItem>) {
 }
 
 @Composable
-private fun DiscoveriesCard(kind: StatsPeriodKind, details: StatsDetails) {
+private fun DiscoveriesCard(kind: StatsPeriodKind, discovery: StatsDiscovery) {
     val colors = SdatTheme.colors
-    val d = details.discoveries
+    val d = discovery.discoveries
     StatsCard("Discoveries", trailing = "New to you this ${StatsFmt.unit(kind)}") {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for ((share, label) in listOf(d.newArtists to "new artists", d.newAlbums to "new albums", d.newTracks to "new tracks")) {
@@ -539,7 +542,7 @@ private fun DiscoveriesCard(kind: StatsPeriodKind, details: StatsDetails) {
 private fun percent(share: Float) = "${round(share * 100).toInt()}%"
 
 @Composable
-private fun FingerprintCard(kind: StatsPeriodKind, details: StatsDetails) {
+private fun FingerprintCard(kind: StatsPeriodKind, discovery: StatsDiscovery) {
     val colors = SdatTheme.colors
     StatsCard(null, Modifier, padding = PaddingValues(16.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -549,7 +552,7 @@ private fun FingerprintCard(kind: StatsPeriodKind, details: StatsDetails) {
                 LegendKey(DpSize(4.dp, 14.dp), colors.content, StatsFmt.previous(kind))
             }
         }
-        for (metric in details.fingerprint) {
+        for (metric in discovery.fingerprint) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(Modifier.fillMaxWidth()) {
                     Text(StatsFmt.fingerprintLabel(metric.kind), Modifier.weight(1f), style = SdatType.subheadline)
@@ -577,10 +580,9 @@ private fun LegendKey(swatch: DpSize, color: Color, label: String) {
 }
 
 @Composable
-private fun DecadesCard(details: StatsDetails) {
+private fun DecadesCard(decades: List<Decade>) {
     val colors = SdatTheme.colors
     StatsCard("Music by decade", trailing = "Scrobbles") {
-        val decades = details.decades
         if (decades.isEmpty()) {
             Text("No release years found for these albums.", style = SdatType.subheadline, color = colors.secondaryContent)
             return@StatsCard
@@ -601,9 +603,8 @@ private fun DecadesCard(details: StatsDetails) {
 }
 
 @Composable
-private fun MainstreamCard(kind: StatsPeriodKind, details: StatsDetails) {
+private fun MainstreamCard(kind: StatsPeriodKind, m: Mainstream) {
     val colors = SdatTheme.colors
-    val m = details.mainstream
     StatsCard(null) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("Mainstream score", Modifier.weight(1f), style = SdatType.headline)

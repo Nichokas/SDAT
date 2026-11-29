@@ -22,8 +22,10 @@ import uniffi.tonearm_ffi.MatchKind
 import uniffi.tonearm_ffi.MusicalMatch
 import uniffi.tonearm_ffi.StatsBucket
 import uniffi.tonearm_ffi.StatsCount
-import uniffi.tonearm_ffi.StatsDetails
+import uniffi.tonearm_ffi.StatsDiscovery
+import uniffi.tonearm_ffi.StatsGenres
 import uniffi.tonearm_ffi.StatsItem
+import uniffi.tonearm_ffi.StatsListening
 import uniffi.tonearm_ffi.StatsOverview
 import uniffi.tonearm_ffi.StatsRange
 
@@ -60,19 +62,25 @@ object StatsFixtures {
 
     private fun genre(name: String, vararg shares: Int) = GenreSeries(name, shares.map { it / 400f })
 
-    val details = StatsDetails(
+    val listening = StatsListening(
         hours = listOf(8, 3, 1, 0, 0, 0, 2, 6, 14, 20, 22, 24, 28, 14, 19, 31, 52, 48, 45, 63, 57, 41, 30, 17).map { it.toUInt() },
         hoursSampled = false,
         listeningSecs = (3 * DAY + 3 * 3600).toULong(),
         previousListeningSecs = (2 * DAY + 6 * 3600).toULong(),
-        genrePoints = (7 downTo 0).map { monday - it * 7 * DAY },
-        genres = listOf(
+    )
+
+    val genres = StatsGenres(
+        points = (7 downTo 0).map { monday - it * 7 * DAY },
+        series = listOf(
             genre("pop", 70, 74, 80, 77, 85, 88, 82, 89),
             genre("electronic", 42, 48, 55, 50, 61, 58, 66, 72),
             genre("indie", 60, 57, 52, 55, 49, 51, 47, 49),
             genre("rock", 35, 40, 38, 44, 41, 46, 50, 44),
             genre("female vocalists", 20, 22, 25, 24, 28, 30, 29, 31),
         ),
+    )
+
+    val discovery = StatsDiscovery(
         discoveries = Discoveries(0.18f, 0.30f, 0.28f, artist("Wren Okafor", 14)),
         fingerprint = listOf(
             FingerprintMetric(FingerprintKind.CONSISTENCY, 57f, 81f),
@@ -81,11 +89,13 @@ object StatsFixtures {
             FingerprintMetric(FingerprintKind.CONCENTRATION, 25f, 61f),
             FingerprintMetric(FingerprintKind.REPLAY_RATE, 22f, 32f),
         ),
-        decades = listOf(1970 to 22, 1980 to 41, 1990 to 96, 2000 to 133, 2010 to 310, 2020 to 682).map { (year, n) ->
-            Decade(year.toUShort(), n.toUInt(), if (year == 2020) "Harbour Lights" else "")
-        },
-        mainstream = Mainstream(47f, 47f, "Wren Okafor"),
     )
+
+    val decades = listOf(1970 to 22, 1980 to 41, 1990 to 96, 2000 to 133, 2010 to 310, 2020 to 682).map { (year, n) ->
+        Decade(year.toUShort(), n.toUInt(), if (year == 2020) "Harbour Lights" else "")
+    }
+
+    val mainstream = Mainstream(47f, 47f, "Wren Okafor")
 
     private fun friend(name: String, scrobbles: Int, artists: Int, rank: Int, previous: Int, top: String, playing: String? = null) =
         FriendStats(name, null, name == "rj", scrobbles.toUInt(), artists.toUInt(), rank.toUInt(), previous.toUInt(), top, playing)
@@ -108,14 +118,12 @@ object StatsFixtures {
         ),
     )
 
-    val loaded = StatsSections(Load.Ready(overview), Load.Ready(details), Load.Ready(leaderboard), clock.nowMs - 2 * 60_000)
-    val loadingDetails = StatsSections(Load.Ready(overview), updatedAt = clock.nowMs)
-    val failedDetails = StatsSections(
-        Load.Ready(overview),
-        Load.Failed("Last.fm: Rate limit exceeded"),
-        Load.Failed("Can't reach Last.fm. Check your connection."),
-        clock.nowMs,
+    val loaded = StatsSections(
+        Load.Ready(overview), Load.Ready(listening), Load.Ready(genres), Load.Ready(discovery), Load.Ready(decades),
+        Load.Ready(mainstream), Load.Ready(leaderboard), clock.nowMs - 2 * 60_000,
     )
+    val loadingSections = StatsSections(Load.Ready(overview), Load.Ready(listening), updatedAt = clock.nowMs)
+    val failedSection = loaded.copy(genres = Load.Failed("Last.fm: Rate limit exceeded"), updatedAt = clock.nowMs)
     val failed = StatsSections(Load.Failed("Something went wrong. Please try again."))
 }
 
@@ -138,8 +146,8 @@ internal fun ConnectPreview(pending: Boolean = false, error: String? = null) = T
 @Preview(heightDp = 4200) @Composable private fun StatsLoadedPreview() = StatsPreview(StatsFixtures.loaded)
 @Preview(heightDp = 4200) @Composable private fun StatsLightPreview() = StatsPreview(StatsFixtures.loaded, dark = false)
 @Preview @Composable private fun StatsLoadingPreview() = StatsPreview(StatsSections())
-@Preview(heightDp = 2400) @Composable private fun StatsLoadingDetailsPreview() = StatsPreview(StatsFixtures.loadingDetails)
-@Preview(heightDp = 2400) @Composable private fun StatsFailedDetailsPreview() = StatsPreview(StatsFixtures.failedDetails)
+@Preview(heightDp = 2400) @Composable private fun StatsLoadingSectionsPreview() = StatsPreview(StatsFixtures.loadingSections)
+@Preview(heightDp = 4200) @Composable private fun StatsFailedSectionPreview() = StatsPreview(StatsFixtures.failedSection)
 @Preview @Composable private fun StatsFailedPreview() = StatsPreview(StatsFixtures.failed)
 @Preview @Composable private fun StatsConnectPreview() = ConnectPreview()
 @Preview @Composable private fun StatsConnectingPreview() = ConnectPreview(pending = true)
