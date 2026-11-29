@@ -99,15 +99,28 @@ struct LiveScannerSheet: View {
     private enum CameraAccess { case checking, authorized, denied }
     @Environment(\.dismiss) private var dismiss
     @State private var access: CameraAccess = .checking
+    @State private var playlistLink: String?
 
     var body: some View {
+        // A root sheet can't present over this one, so a playlist invitation turns it into the join sheet.
+        if let playlistLink {
+            JoinPlaylistSheet(link: playlistLink, onJoined: { Live.shared.showSheet = false })
+        } else {
+            scanner
+        }
+    }
+
+    private var scanner: some View {
         NavigationStack {
             Group {
                 switch access {
                 case .checking:
                     ProgressView()
                 case .authorized:
-                    QRScanner { Live.shared.open($0) }.ignoresSafeArea()
+                    QRScanner { code in
+                        if let link = playlistInviteLink(scanned: code) { playlistLink = link } else { Live.shared.open(code) }
+                    }
+                    .ignoresSafeArea()
                 case .denied:
                     ContentUnavailableView("Camera access needed", systemImage: "camera",
                         description: Text("Allow camera access for SDAT in Settings to scan invitations."))
@@ -125,6 +138,12 @@ struct LiveScannerSheet: View {
             }
         }
     }
+}
+
+/// The TIDAL link of a scanned collaborative playlist invitation, nil for anything else.
+func playlistInviteLink(scanned text: String) -> String? {
+    if case .playlistInvite(let link)? = try? parseLink(text: text) { return link }
+    return nil
 }
 
 /// Minimal AVFoundation QR reader; reports only SDAT invitations.
@@ -174,7 +193,7 @@ struct QRScanner: UIViewControllerRepresentable {
 
         func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput objs: [AVMetadataObject], from c: AVCaptureConnection) {
             guard !done, let code = (objs.first as? AVMetadataMachineReadableCodeObject)?.stringValue,
-                  liveIsInvite(text: code) else { return }
+                  liveIsInvite(text: code) || playlistInviteLink(scanned: code) != nil else { return }
             done = true
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             onCode(code)

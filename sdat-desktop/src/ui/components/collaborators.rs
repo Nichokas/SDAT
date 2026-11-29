@@ -62,12 +62,12 @@ pub fn present(window: &adw::ApplicationWindow, playlist: &Playlist) {
     copy.connect_activated(move |_| {
         let toasts = overlay.clone();
         with_invite(&list, &id, &shared, &overlay, move |invite| {
+            // Closed while the invitation was created, the clipboard may hold something newer.
+            let Some(toasts) = toasts.upgrade() else { return };
             if let Some(display) = gdk::Display::default() {
                 display.clipboard().set_text(&invite.link);
             }
-            if let Some(toasts) = toasts.upgrade() {
-                toasts.add_toast(adw::Toast::new(&tr("Copied invitation link")));
-            }
+            toasts.add_toast(adw::Toast::new(&tr("Copied invitation link")));
         });
     });
     let qr = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_top(12).visible(false).build();

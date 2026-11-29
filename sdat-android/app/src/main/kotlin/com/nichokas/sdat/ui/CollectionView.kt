@@ -111,7 +111,7 @@ fun CollectionView() {
         isRefreshing = remote.refreshing,
         onRefresh = { scope.launch { remote.load(manual = true) } },
         actions = {
-            IconButton({ Live.showScanner = true }) { SdatIcon("qrcode.viewfinder", "Scan Listen Together invitation", size = 20.dp) }
+            IconButton({ Live.showScanner = true }) { SdatIcon("qrcode.viewfinder", "Scan an invitation", size = 20.dp) }
         },
     ) {
         item(key = "sections") {

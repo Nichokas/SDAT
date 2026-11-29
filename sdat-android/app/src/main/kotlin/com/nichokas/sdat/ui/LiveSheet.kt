@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.nichokas.sdat.core.Chrome
 import com.nichokas.sdat.core.Live
 import com.nichokas.sdat.core.LiveMode
 import com.nichokas.sdat.ui.kit.BottomSheet
@@ -141,6 +142,14 @@ private fun ShareRow(invite: String) {
     })
 }
 
+/** A playlist invitation opens the join sheet in place of the scanner and the Listen Together sheet. */
+private fun openScanned(text: String) {
+    val link = playlistInviteLink(text) ?: return Live.open(text)
+    Live.showScanner = false
+    Live.showSheet = false
+    Chrome.joinPlaylistLink = link
+}
+
 /**
  * Apps targeting Android 17 reach the local network only with this permission; without it iroh falls back to a relay
  * (slower, still in sync). Asked when a session starts or is joined, as iOS's local network prompt.
@@ -176,7 +185,7 @@ fun ScannerSheet(onDismiss: () -> Unit) {
     BottomSheet(onDismissRequest = onDismiss, title = "Scan invitation") {
         when {
             granted -> AndroidView(
-                factory = { QrScannerView(it, Live::open) },
+                factory = { QrScannerView(it, ::openScanned) },
                 modifier = Modifier.fillMaxSize(),
                 onRelease = QrScannerView::release,
             )
