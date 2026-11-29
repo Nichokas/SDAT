@@ -99,7 +99,7 @@ fn connect_page() -> gtk::Widget {
             }
             match result {
                 // The stored name replaces this page.
-                Ok(Some(_)) => settings::set_enable_lastfm(true),
+                Ok(Some(_)) => settings::enable_lastfm_unless_chosen(),
                 Ok(None) => {}
                 Err(e) => {
                     log::error!("Last.fm login failed error={e:#}");
