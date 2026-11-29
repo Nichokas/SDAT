@@ -206,9 +206,11 @@ pub fn meter(fraction: f32, marker: Option<f32>, height: i32) -> gtk::DrawingAre
         cr.set_source_color(&with_alpha(&fg, 0.1));
         rounded(cr, 0.0, pad, w, bar, bar / 2.0);
         fill(cr);
-        cr.set_source_color(&accent());
-        rounded(cr, 0.0, pad, (w * fraction).max(bar), bar, bar / 2.0);
-        fill(cr);
+        if fraction > 0.0 {
+            cr.set_source_color(&accent());
+            rounded(cr, 0.0, pad, (w * fraction).max(bar), bar, bar / 2.0);
+            fill(cr);
+        }
         if let Some(m) = marker {
             cr.set_source_color(&fg);
             rounded(cr, (w * m - 1.5).clamp(0.0, w - 3.0), 0.0, 3.0, h, 1.5);

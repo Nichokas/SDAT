@@ -31,7 +31,7 @@ fn root() -> adw::Bin {
     let shown = RefCell::new(None::<String>);
     // The page's own handlers hold it weakly, so this keeps it alive until the user changes.
     let page = RefCell::new(None::<Rc<Page>>);
-    settings::connect_changed(&settings::scrobbling(), "lastfm-user", move |_| {
+    let handler = settings::connect_changed(&settings::scrobbling(), "lastfm-user", move |_| {
         let Some(bin) = weak.upgrade() else { return };
         let user = settings::lastfm_user();
         if shown.borrow().as_ref() == Some(&user) {
@@ -46,6 +46,13 @@ fn root() -> adw::Bin {
             let p = Page::new(user);
             bin.set_child(Some(&p.widget));
             page.replace(Some(p));
+        }
+    });
+    // Signing in or out drops the kept pages; without this the handler would keep the old page alive.
+    let handler = RefCell::new(Some(handler));
+    bin.connect_destroy(move |_| {
+        if let Some(h) = handler.take() {
+            settings::scrobbling().disconnect(h);
         }
     });
     bin

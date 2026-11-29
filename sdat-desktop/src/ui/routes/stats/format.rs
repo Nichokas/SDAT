@@ -162,7 +162,7 @@ pub fn fingerprint_note(kind: FingerprintKind, period: PeriodKind) -> String {
     match kind {
         FingerprintKind::Consistency => format!("How evenly you listen across the {}", unit(period)),
         FingerprintKind::DiscoveryRate => "Share of scrobbles from artists new to you".into(),
-        FingerprintKind::Variance => "How much your days differ from each other".into(),
+        FingerprintKind::Variance => format!("How much your {} differ from each other", if period == PeriodKind::Year { "months" } else { "days" }),
         FingerprintKind::Concentration => "How much your top artists dominate".into(),
         FingerprintKind::ReplayRate => "How often you play the same track again".into(),
     }
@@ -245,7 +245,8 @@ pub fn ranking(entries: &[FriendStats], by: RankBy) -> Vec<RankedFriend<'_>> {
                 .collect()
         }
         RankBy::Artists => {
-            rows.sort_by(|a, b| b.artists.cmp(&a.artists).then_with(|| a.name.cmp(&b.name)));
+            // Ties in the core's order, so every client shows the same places.
+            rows.sort_by(|a, b| b.artists.cmp(&a.artists).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
             rows.into_iter()
                 .zip(1..)
                 .map(|(f, rank)| RankedFriend { friend: f, rank, value: f.artists, moved: None })
@@ -396,6 +397,8 @@ mod tests {
     fn notes() {
         assert_eq!(genre_span(PeriodKind::Week, 8), "Last 8 weeks");
         assert_eq!(fingerprint_note(FingerprintKind::Consistency, PeriodKind::Month), "How evenly you listen across the month");
+        assert_eq!(fingerprint_note(FingerprintKind::Variance, PeriodKind::Week), "How much your days differ from each other");
+        assert_eq!(fingerprint_note(FingerprintKind::Variance, PeriodKind::Year), "How much your months differ from each other");
         assert_eq!(score_change(47.4, Some(46.6), PeriodKind::Week, 0), Some("Same as last week".into()));
         assert_eq!(score_change(50.0, Some(45.0), PeriodKind::Year, 0), Some("Up 5 from last year".into()));
         assert_eq!(score_change(40.0, Some(45.0), PeriodKind::Week, 2), Some("Down 5 from previous week".into()));
@@ -424,9 +427,9 @@ mod tests {
 
     #[test]
     fn standing_by_artists_has_no_movement() {
-        let entries = [friend("Maya", false, 1433, 200, 2, 1), friend("rj", true, 1284, 312, 3, 5), friend("Ana", false, 10, 200, 4, 4)];
+        let entries = [friend("Maya", false, 1433, 200, 2, 1), friend("rj", true, 1284, 312, 3, 5), friend("bea", false, 5, 200, 5, 5), friend("Ana", false, 10, 200, 4, 4)];
         let rows = ranking(&entries, RankBy::Artists);
-        assert_eq!(rows.iter().map(|r| (r.friend.name.as_str(), r.rank)).collect::<Vec<_>>(), [("rj", 1), ("Ana", 2), ("Maya", 3)]);
+        assert_eq!(rows.iter().map(|r| (r.friend.name.as_str(), r.rank)).collect::<Vec<_>>(), [("rj", 1), ("Ana", 2), ("bea", 3), ("Maya", 4)]);
         let s = standing(&rows, RankBy::Artists, PeriodKind::Week, 0).unwrap();
         assert_eq!(s.detail, "Ahead of Ana by 112 artists");
     }
