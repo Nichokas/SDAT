@@ -20,11 +20,17 @@ import com.nichokas.sdat.core.Downloads
 import com.nichokas.sdat.core.Handoff
 import com.nichokas.sdat.core.Live
 import com.nichokas.sdat.core.NavState
+import com.nichokas.sdat.core.Route
+import com.nichokas.sdat.core.friendlyMessage
 import com.nichokas.sdat.ui.LocalTrackPlayer
 import com.nichokas.sdat.ui.RootView
 import com.nichokas.sdat.ui.kit.SdatTheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import uniffi.tonearm_ffi.SdatLink
+import uniffi.tonearm_ffi.parseLink
+import uniffi.tonearm_ffi.track
 
 class MainActivity : ComponentActivity() {
     private var controller: ListenableFuture<MediaController>? = null
@@ -78,8 +84,30 @@ class MainActivity : ComponentActivity() {
     private fun openLink(intent: Intent) {
         // Reopened from Recents, the task replays the link that started it, which would leave the current session.
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
-        val link = intent.dataString ?: return
-        if ((application as SdatApp).session.signedIn) Live.open(link)
+        val text = intent.dataString ?: return
+        val app = application as SdatApp
+        if (!app.session.signedIn) return
+        when (val link = parseLink(text)) {
+            null -> Chrome.flash("This link isn't valid")
+            is SdatLink.Join -> Live.open(link.invite)
+            is SdatLink.Album -> show(Route.Album(link.id))
+            is SdatLink.Artist -> show(Route.Artist(link.id))
+            is SdatLink.Playlist -> show(Route.Playlist(link.id))
+            is SdatLink.Track -> Chrome.actionScope.launch {
+                try {
+                    app.playback.play(listOf(track(link.id)))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Chrome.flash(friendlyMessage(e))
+                }
+            }
+        }
+    }
+
+    private fun show(route: Route) {
+        Chrome.showPlayer = false
+        Chrome.push(route)
     }
 
     // A connected controller is what creates PlaybackService, and the service goes foreground only once a stream
