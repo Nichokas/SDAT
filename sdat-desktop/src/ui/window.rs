@@ -61,13 +61,15 @@ pub fn toast(msg: &str) {
 }
 
 /// A toast that stays until dismissed, with a button that runs `on_click`.
-pub fn toast_with_button(msg: &str, button: &str, on_click: impl Fn() + 'static) {
+pub fn toast_with_button(msg: &str, button: &str, on_click: impl Fn() + 'static) -> adw::Toast {
+    let t = adw::Toast::builder().title(msg).button_label(button).timeout(0).build();
+    t.connect_button_clicked(move |_| on_click());
     TOASTS.with_borrow(|overlay| {
-        let Some(overlay) = overlay else { return };
-        let t = adw::Toast::builder().title(msg).button_label(button).timeout(0).build();
-        t.connect_button_clicked(move |_| on_click());
-        overlay.add_toast(t);
+        if let Some(overlay) = overlay {
+            overlay.add_toast(t.clone());
+        }
     });
+    t
 }
 
 fn accel(app: &adw::Application, action: &str, accels: &[String]) {

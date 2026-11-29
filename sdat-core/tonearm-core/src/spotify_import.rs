@@ -120,6 +120,9 @@ pub fn import_liked_songs(source: &SpotifyPlaylist, progress: &dyn Fn(Progress),
         bail!("Spotify no longer has these songs.");
     }
     let (found, mut missing) = match_tracks(&source.tracks, progress, cancelled)?;
+    if cancelled() {
+        return Err(cancelled_error());
+    }
     let account = api::account()?;
     let Some((favourites, _)) = api::favourite_ids(account.user_id(), "")? else { bail!("TIDAL did not list your favourite tracks.") };
     let mut seen: HashSet<&str> = favourites.track.iter().map(String::as_str).collect();

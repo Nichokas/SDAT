@@ -50,6 +50,8 @@ struct Indicator {
 thread_local! {
     static RUN: RefCell<Option<Run>> = const { RefCell::new(None) };
     static INDICATOR: RefCell<Option<Indicator>> = const { RefCell::new(None) };
+    /// The toast with the last import's result, which belongs to the account that ran it.
+    static RESULT: RefCell<Option<adw::Toast>> = const { RefCell::new(None) };
 }
 
 fn running() -> bool {
@@ -188,7 +190,7 @@ fn playlist_done(result: anyhow::Result<Report>) {
     // A failed import may have created its playlist too.
     super::add_to_playlist::forget();
     match result {
-        Ok(report) => toast_with_button(&playlist_summary(&report), &tr("Details"), move || present_playlist_report(&report)),
+        Ok(report) => show_result(toast_with_button(&playlist_summary(&report), &tr("Details"), move || present_playlist_report(&report))),
         Err(e) => failed(&e, &tr("Could not import the playlist")),
     }
 }
@@ -199,8 +201,14 @@ fn liked_songs_done(result: anyhow::Result<LikedSongsReport>) {
     router::refresh();
     super::favourite_button::recheck_track_favourites();
     match result {
-        Ok(report) => toast_with_button(&liked_songs_summary(&report), &tr("Details"), move || present_liked_songs_report(&report)),
+        Ok(report) => show_result(toast_with_button(&liked_songs_summary(&report), &tr("Details"), move || present_liked_songs_report(&report))),
         Err(e) => failed(&e, &tr("Could not import the Liked Songs")),
+    }
+}
+
+fn show_result(toast: adw::Toast) {
+    if let Some(previous) = RESULT.replace(Some(toast)) {
+        previous.dismiss();
     }
 }
 
@@ -294,11 +302,17 @@ pub fn indicator() -> gtk::Widget {
     let popover = gtk::Popover::builder().child(&content).build();
 
     let button = gtk::MenuButton::builder().child(&pie).popover(&popover).visible(false).build();
-    // Signing out stops the import: what it would still write belongs to the account.
+    // Signing out stops the import and hides its result: both belong to the account.
     on_state(state::signed_in_changed(), &button, |_, signed_in| {
-        if !*signed_in && let Some(run) = RUN.take() {
+        if *signed_in {
+            return;
+        }
+        if let Some(run) = RUN.take() {
             run.cancelled.store(true, Ordering::SeqCst);
             hide_indicator();
+        }
+        if let Some(result) = RESULT.take() {
+            result.dismiss();
         }
     });
     INDICATOR.set(Some(Indicator { button: button.clone(), pie, fraction, title, detail, bar, cancel }));
