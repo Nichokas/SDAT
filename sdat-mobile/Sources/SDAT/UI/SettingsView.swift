@@ -24,12 +24,20 @@ struct SettingsView: View {
                 Button("Log out", role: .destructive) { confirmLogout = true }
             }
 
-            Section("Playback") {
+            Section {
                 qualityRow("Streaming quality", selection: Binding(
                     get: { prefs.streamingQuality },
                     set: { prefs.streamingQuality = $0; player.reloadQuality() }
                 ))
                 Toggle("Preload next tracks", isOn: $prefs.preloadNext)
+                Picker("Normalize volume", selection: Binding(
+                    get: { prefs.volumeNormalization },
+                    set: { prefs.volumeNormalization = $0; player.normalize() }
+                )) {
+                    ForEach(VolumeNormalization.allCases) { Text($0.label).tag($0) }
+                }
+            } header: { Text("Playback") } footer: {
+                Text("Evens out loudness between tracks with TIDAL's loudness data. Automatic keeps an album's own balance while you play the album. Tracks are only turned down, never up.")
             }
 
             Section("Downloads") {
