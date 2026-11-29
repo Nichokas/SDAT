@@ -224,6 +224,11 @@ fn len(chart: &Chart) -> u32 {
     chart.entries.len() as u32
 }
 
+/// `range` cut off at `now`, so that pages read one after another describe the same scrobbles while new ones arrive.
+fn so_far(range: Range, now: i64) -> Range {
+    Range { to: range.to.min(now), ..range }
+}
+
 fn bar_ranges(period: Period, now: i64) -> Result<Vec<Range>> {
     period::buckets(period, now).ok_or_else(out_of_range)
 }
@@ -242,7 +247,7 @@ fn counted(ranges: &[Range], scrobbles: &[fetch::Scrobble]) -> Vec<Bucket> {
 /// The bars of `period`, counted from the range's scrobbles when they fit on fewer pages than there are bars, else
 /// one total per bar. `page_one` is the range's first page when the caller already has it.
 fn bars(user: &str, period: Period, now: i64, total: u32, page_one: Option<&[fetch::Scrobble]>) -> Result<Vec<Bucket>> {
-    let (range, ranges) = (range_of(period, now)?, bar_ranges(period, now)?);
+    let (range, ranges) = (so_far(range_of(period, now)?, now), bar_ranges(period, now)?);
     let pages = total.div_ceil(fetch::RECENT_PAGE);
     if pages as usize >= ranges.iter().filter(|b| b.from <= now).count() {
         return bucket_totals(user, &ranges, now);
@@ -293,7 +298,7 @@ pub fn overview(user: &str, period: Period) -> Result<Overview> {
             let previous_total = s.spawn(|| fetch::total(user, previous_range));
             let charts = ChartKind::ALL.map(|k| s.spawn(move || fetch::chart(user, k, range)));
             let previous_charts = ChartKind::ALL.map(|k| s.spawn(move || fetch::chart(user, k, previous_range)));
-            let recent = fetch::recent(user, range, 1, fetch::RECENT_PAGE);
+            let recent = fetch::recent(user, so_far(range, now), 1, fetch::RECENT_PAGE);
             (recent, join(previous_total), charts.map(join), previous_charts.map(join))
         });
         let recent = recent?;
@@ -453,7 +458,7 @@ pub fn details(user: &str, period: Period) -> Result<Details> {
     let this_year = chrono::DateTime::from_timestamp(now + i64::from(period.utc_offset_secs), 0).map_or(2000, |d| d.year());
     cached(&DETAILS, user, range, now, || {
         let (clock, previous_total, charts, previous_artists, previous_tracks) = thread::scope(|s| {
-            let clock = s.spawn(|| clock(user, range, period.utc_offset_secs));
+            let clock = s.spawn(|| clock(user, so_far(range, now), period.utc_offset_secs));
             let previous_total = s.spawn(|| fetch::total(user, previous_range));
             let charts = ChartKind::ALL.map(|k| s.spawn(move || fetch::chart(user, k, range)));
             let previous_artists = s.spawn(|| fetch::chart(user, ChartKind::Artist, previous_range));
