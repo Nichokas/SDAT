@@ -650,6 +650,24 @@ fileprivate struct FfiConverterString: FfiConverter {
     }
 }
 
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterData: FfiConverterRustBuffer {
+    typealias SwiftType = Data
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Data {
+        let len: Int32 = try readInt(&buf)
+        return Data(try readBytes(&buf, count: Int(len)))
+    }
+
+    public static func write(_ value: Data, into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        writeBytes(&buf, value)
+    }
+}
+
 
 
 
@@ -2333,6 +2351,152 @@ public func FfiConverterTypeLibraryTransfer_lift(_ handle: UInt64) throws -> Lib
 #endif
 public func FfiConverterTypeLibraryTransfer_lower(_ value: LibraryTransfer) -> UInt64 {
     return FfiConverterTypeLibraryTransfer.lower(value)
+}
+
+
+
+
+
+
+/**
+ * An import of the Liked Songs in a Spotify data export into the favourite tracks.
+ */
+public protocol LikedSongsImportProtocol: AnyObject, Sendable {
+    
+    func cancel() 
+    
+    /**
+     * Runs the import; `Cancelled` after [`Self::cancel`], at any stage.
+     */
+    func run(listener: ImportListener) async throws  -> LikedSongsReport
+    
+}
+/**
+ * An import of the Liked Songs in a Spotify data export into the favourite tracks.
+ */
+open class LikedSongsImport: LikedSongsImportProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_tonearm_ffi_fn_clone_likedsongsimport(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_tonearm_ffi_fn_free_likedsongsimport(handle, $0) }
+    }
+
+    
+
+    
+open func cancel()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_method_likedsongsimport_cancel(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Runs the import; `Cancelled` after [`Self::cancel`], at any stage.
+     */
+open func run(listener: ImportListener)async throws  -> LikedSongsReport  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_method_likedsongsimport_run(
+                        self.uniffiCloneHandle(),FfiConverterTypeImportListener_lower(listener)
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeLikedSongsReport_lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLikedSongsImport: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = LikedSongsImport
+
+    public static func lift(_ handle: UInt64) throws -> LikedSongsImport {
+        return LikedSongsImport(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: LikedSongsImport) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LikedSongsImport {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: LikedSongsImport, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLikedSongsImport_lift(_ handle: UInt64) throws -> LikedSongsImport {
+    return try FfiConverterTypeLikedSongsImport.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLikedSongsImport_lower(_ value: LikedSongsImport) -> UInt64 {
+    return FfiConverterTypeLikedSongsImport.lower(value)
 }
 
 
@@ -6867,6 +7031,92 @@ public func FfiConverterTypeLeaderboard_lower(_ value: Leaderboard) -> RustBuffe
 }
 
 
+public struct LikedSongsReport: Equatable, Hashable {
+    /**
+     * Tracks added to the favourites.
+     */
+    public var added: UInt32
+    /**
+     * Matched tracks the favourites already had.
+     */
+    public var already: UInt32
+    /**
+     * `Artist – Title` of each song TIDAL does not have or refused to add.
+     */
+    public var missing: [String]
+    /**
+     * Entries that are not catalogue tracks (local files) or that Spotify no longer has.
+     */
+    public var skipped: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Tracks added to the favourites.
+         */added: UInt32, 
+        /**
+         * Matched tracks the favourites already had.
+         */already: UInt32, 
+        /**
+         * `Artist – Title` of each song TIDAL does not have or refused to add.
+         */missing: [String], 
+        /**
+         * Entries that are not catalogue tracks (local files) or that Spotify no longer has.
+         */skipped: UInt32) {
+        self.added = added
+        self.already = already
+        self.missing = missing
+        self.skipped = skipped
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LikedSongsReport: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLikedSongsReport: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LikedSongsReport {
+        return
+            try LikedSongsReport(
+                added: FfiConverterUInt32.read(from: &buf), 
+                already: FfiConverterUInt32.read(from: &buf), 
+                missing: FfiConverterSequenceString.read(from: &buf), 
+                skipped: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LikedSongsReport, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.added, into: &buf)
+        FfiConverterUInt32.write(value.already, into: &buf)
+        FfiConverterSequenceString.write(value.missing, into: &buf)
+        FfiConverterUInt32.write(value.skipped, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLikedSongsReport_lift(_ buf: RustBuffer) throws -> LikedSongsReport {
+    return try FfiConverterTypeLikedSongsReport.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLikedSongsReport_lower(_ value: LikedSongsReport) -> RustBuffer {
+    return FfiConverterTypeLikedSongsReport.lower(value)
+}
+
+
 public struct LiveDiagnostics: Equatable, Hashable {
     public var path: LivePath
     public var pathRttMs: Int64?
@@ -9550,15 +9800,15 @@ public func FfiConverterTypeHandoffRepeat_lower(_ value: HandoffRepeat) -> RustB
 public enum ImportStage: Equatable, Hashable {
     
     /**
-     * Reading the playlist from Spotify.
+     * Reading the tracks from Spotify.
      */
     case reading
     /**
-     * Finding its tracks on TIDAL.
+     * Finding them on TIDAL.
      */
     case matching
     /**
-     * Writing the TIDAL playlist.
+     * Writing the TIDAL playlist or favourites.
      */
     case saving
 
@@ -12226,6 +12476,14 @@ public func spotifyImport(link: String) -> SpotifyImport  {
     )
 })
 }
+public func spotifyLikedSongsImport(library: Data) -> LikedSongsImport  {
+    return try!  FfiConverterTypeLikedSongsImport_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_func_spotify_liked_songs_import(
+        FfiConverterData.lower(library),uniffiCallStatus
+    )
+})
+}
 public func addToPlaylist(playlistId: String, trackId: String)async throws   {
     return
         try  await uniffiRustCallAsync(
@@ -12949,6 +13207,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_func_spotify_import() != 5713) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_tonearm_ffi_checksum_func_spotify_liked_songs_import() != 34994) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_tonearm_ffi_checksum_func_add_to_playlist() != 46053) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -13130,6 +13391,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_importlistener_on_progress() != 26625) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_method_likedsongsimport_cancel() != 56423) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_method_likedsongsimport_run() != 39500) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_spotifyimport_cancel() != 45886) {

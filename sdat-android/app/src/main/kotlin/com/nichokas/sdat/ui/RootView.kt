@@ -116,7 +116,8 @@ fun RootView(session: Session, playback: Playback, prefs: Preferences, secrets: 
                     }
                 }
             }
-            // Below the page rather than over it, so the banner never hides a list's last rows.
+            // Below the page rather than over it, so neither hides a list's last rows.
+            if (!nav.inSettings) SpotifyImportPill()
             if (!nav.inSettings) HandoffBanner(Modifier.fillMaxWidth().background(colors.sheet))
             // Settings hides the bar; the sheet still runs under the gesture area.
             if (nav.inSettings) Box(Modifier.fillMaxWidth().background(colors.sheet).navigationBarsPadding())
@@ -125,6 +126,7 @@ fun RootView(session: Session, playback: Playback, prefs: Preferences, secrets: 
         if (!nav.inSettings) MiniFanOverlay(playback)
         // After the bottom chrome, so the picker opens over the player sheet too.
         Chrome.playlistPickerTrack?.let { PlaylistPicker(it) { Chrome.playlistPickerTrack = null } }
+        SpotifyImportSheets()
         if (Live.showSheet) LiveSheet()
         if (Live.showScanner) ScannerSheet { Live.showScanner = false }
         if (crashReporting.shouldAsk) CrashReportsPrompt(crashReporting)

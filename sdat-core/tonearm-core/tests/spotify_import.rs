@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use tonearm_core::auth::{self, TokenStore};
 use tonearm_core::config::{self, Config};
-use tonearm_core::playlist_import::{Stage, import_playlist};
+use tonearm_core::spotify_import::{Stage, import_playlist};
 use tonearm_core::spotify::{SpotifyPlaylist, SpotifyTrack};
 
 struct Local(String);
