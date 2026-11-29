@@ -398,7 +398,8 @@ fn base_title(title: &str) -> String {
 /// The release year of the first hit by `artist` with the title `name`, or with it editions aside when none has it
 /// exactly: stripping alone would take "Weezer (Blue Album)" for "Weezer (Green Album)".
 pub fn release_year(hits: &[Album], artist: &str, name: &str) -> Option<i32> {
-    let by_artist: Vec<&Album> = hits.iter().filter(|a| a.artists.iter().any(|x| x.name.eq_ignore_ascii_case(artist))).collect();
+    let artist = artist.to_lowercase();
+    let by_artist: Vec<&Album> = hits.iter().filter(|a| a.artists.iter().any(|x| x.name.to_lowercase() == artist)).collect();
     let (exact, base) = (name.to_lowercase(), base_title(name));
     by_artist
         .iter()

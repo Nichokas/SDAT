@@ -219,6 +219,10 @@ fn release_year_needs_the_album_title_not_just_the_artist() {
     let hits = [album("Harbour Kids", "Harbour Kids (Blue Album)", 1994), album("Harbour Kids", "Harbour Kids (Green Album)", 2001)];
     assert_eq!(fetch::release_year(&hits, "Harbour Kids", "harbour kids (green album)"), Some(2001));
     assert_eq!(fetch::release_year(&hits, "Harbour Kids", "Harbour Kids (Red Album)"), Some(1994));
+    let hits = [album("Nova Reyes", "Ölfus", 2015)];
+    assert_eq!(fetch::release_year(&hits, "NOVA REYES", "ÖLFUS"), Some(2015));
+    let hits = [album("Öra", "Ölfus", 2015)];
+    assert_eq!(fetch::release_year(&hits, "ÖRA", "Ölfus"), Some(2015));
 }
 
 fn friend(name: &str, scrobbles: u32) -> FriendStats {
