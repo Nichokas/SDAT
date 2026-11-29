@@ -271,6 +271,9 @@ pub fn listenbrainz_url() -> String {
 pub fn enable_lastfm() -> bool {
     scrobbling().boolean("enable-lastfm")
 }
+pub fn set_enable_lastfm(on: bool) {
+    warn_on_err("enable-lastfm", scrobbling().set_boolean("enable-lastfm", on));
+}
 pub fn lastfm_token() -> String {
     scrobbling().string("lastfm-token").into()
 }

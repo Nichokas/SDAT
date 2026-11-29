@@ -278,7 +278,11 @@ fn build_content_header() -> gtk::Widget {
         .title(&tr("Collection"))
         .icon("library-symbolic")
         .tooltip(&tr("Navigate to Collection"));
-    let default_toolbar = spacing(hstack(&[home.button.upcast_ref(), explore.button.upcast_ref(), collection.button.upcast_ref()]), 3);
+    let stats = RouteButton::new("stats", true).title(&tr("Stats")).icon("stats-symbolic").tooltip(&tr("Navigate to Stats"));
+    let default_toolbar = spacing(
+        hstack(&[home.button.upcast_ref(), explore.button.upcast_ref(), collection.button.upcast_ref(), stats.button.upcast_ref()]),
+        3,
+    );
 
     let header = adw::HeaderBar::new();
     header.set_show_start_title_buttons(false);
@@ -1161,7 +1165,7 @@ fn present_preferences(window: &adw::ApplicationWindow) {
 /// Port of LastFm.Configure: token, browser auth, poll every 5s for a session.
 /// Returns the user name, or `None` when the user cancelled.
 #[expect(clippy::many_single_char_names, reason = "short-lived clones captured by GTK closures")]
-async fn lastfm_configure(window: Option<adw::ApplicationWindow>) -> anyhow::Result<Option<String>> {
+pub(crate) async fn lastfm_configure(window: Option<adw::ApplicationWindow>) -> anyhow::Result<Option<String>> {
     let token = api::run(crate::scrobbling::lastfm_get_token).await?;
     let uri = crate::scrobbling::lastfm_auth_url(&token);
     let cancelled = Rc::new(std::cell::Cell::new(false));
