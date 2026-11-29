@@ -100,9 +100,12 @@ def json_object(text: str) -> dict | None:
 
 
 def parse_macroscope(reviewer: str, output: Output) -> Result:
-    ignored = (json_object(output.stdout) or {}).get("error_code") == "all_files_ignored"
-    if ignored and output.exit_code == 0:
+    error = json_object(output.stdout) or {}
+    if error.get("error_code") == "all_files_ignored" and output.exit_code == 0:
         return Result(reviewer, Status.SKIPPED, note="Every changed file is ignored by Macroscope.")
+    # A diff of only images or binaries has nothing Macroscope reads, and the CLI reports it as an error.
+    if str(error.get("error", "")).startswith("no objects found"):
+        return Result(reviewer, Status.SKIPPED, note="No changed file is one Macroscope reviews.")
     findings = []
     status = ""
     note = ""

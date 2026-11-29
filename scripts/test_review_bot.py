@@ -50,6 +50,11 @@ class ParseTests(unittest.TestCase):
         failed = parse_macroscope("macroscope", Output(stdout, "review_session_id=x", 1))
         self.assertIs(failed.status, Status.FAILED)
 
+    def test_macroscope_skips_a_diff_without_supported_files(self):
+        stdout = '{"error": "no objects found - check if there are any changes to supported files"}'
+        result = parse_macroscope("macroscope", Output(stdout, "review_session_id=x", 1))
+        self.assertIs(result.status, Status.SKIPPED)
+
     def test_macroscope_flags_partial_coverage(self):
         stderr = 'review_coverage={"status":"partial"}\nissue_status=completed'
         result = parse_macroscope("macroscope", Output("", stderr, 0))
