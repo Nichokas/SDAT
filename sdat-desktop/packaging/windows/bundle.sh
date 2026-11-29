@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Builds dist/SDAT-windows-x86_64.zip: the app plus every runtime file it loads, laid out as one relocatable prefix.
+# Run from the repository root in an MSYS2 UCRT64 shell. GLib, GTK, gdk-pixbuf, GIO and GStreamer find their data,
+# modules and plugins relative to their own DLLs in <prefix>/bin, so the zip runs from any folder.
+set -euo pipefail
+
+[[ ${MSYSTEM:-} == UCRT64 ]] || { echo "run this in an MSYS2 UCRT64 shell" >&2; exit 1; }
+src=$MSYSTEM_PREFIX
+dist=dist/SDAT
+zip_file=dist/SDAT-windows-x86_64.zip
+
+# playbin3 -> playback; rgvolume, rglimiter -> replaygain (src/player/replaygain.rs);
+# DASH and HLS manifests -> adaptivedemux2 (dashdemux2, hlsdemux2; src/player/audio_cache.rs on_element_added);
+# https -> soup (souphttpsrc, which needs glib-networking); fMP4 -> isomp4; FLAC -> flac + audioparsers;
+# AAC -> audioparsers + faad; output -> autodetect + wasapi2 or directsound.
+plugins=(
+  coreelements typefindfunctions playback audioconvert audioresample volume
+  audioparsers isomp4 flac replaygain soup autodetect directsound
+  adaptivedemux2 faad wasapi2
+)
+checked_elements=(
+  playbin3 decodebin3 filesrc souphttpsrc dashdemux2 hlsdemux2 qtdemux
+  flacparse flacdec aacparse faad rgvolume rglimiter audioconvert audioresample volume identity autoaudiosink
+)
+
+cargo build -p sdat-desktop --release --locked
+target=$(cargo metadata --format-version 1 --no-deps | sed -nE 's/.*"target_directory":"([^"]*)".*/\1/p' | sed 's#\\\\#/#g')
+exe=$target/release/sdat-desktop.exe
+
+rm -rf dist
+mkdir -p "$dist/bin" "$dist/lib/gstreamer-1.0" "$dist/lib/gio/modules" "$dist/share/glib-2.0/schemas" "$dist/share/icons"
+cp "$exe" "$dist/bin/"
+
+# The binary's build-time schema directory is a path on this machine, so the app needs these beside it.
+cp "$src"/share/glib-2.0/schemas/*.gschema.xml "$dist/share/glib-2.0/schemas/"
+cp sdat-desktop/internal/settings/com.nichokas.SDAT.Desktop.gschema.xml sdat-desktop/internal/settings/dev.dergs.Tonearm.gschema.xml "$dist/share/glib-2.0/schemas/"
+glib-compile-schemas "$dist/share/glib-2.0/schemas"
+
+cp -r "$src/share/icons/Adwaita" "$src/share/icons/hicolor" "$dist/share/icons/"
+if [[ -d $src/etc/fonts ]]; then
+  mkdir -p "$dist/etc"
+  cp -r "$src/etc/fonts" "$dist/etc/"
+fi
+
+for p in "${plugins[@]}"; do
+  [[ -f $src/lib/gstreamer-1.0/libgst$p.dll ]] || { echo "missing GStreamer plugin: $p" >&2; exit 1; }
+  cp "$src/lib/gstreamer-1.0/libgst$p.dll" "$dist/lib/gstreamer-1.0/"
+done
+cp "$src"/lib/gio/modules/*.dll "$dist/lib/gio/modules/"
+
+# gdk-pixbuf resolves relative paths in loaders.cache against the prefix, so strip everything before lib\.
+loaders=lib/gdk-pixbuf-2.0/2.10.0/loaders
+mkdir -p "$dist/$loaders"
+cp "$src/$loaders"/*.dll "$dist/$loaders/"
+gdk-pixbuf-query-loaders "$dist/$loaders"/*.dll \
+  | sed -E 's#^"(.*[\\/])?lib([\\/]+)gdk-pixbuf-2\.0#"lib\2gdk-pixbuf-2.0#' > "$dist/${loaders%/loaders}/loaders.cache"
+if grep -Eq '^"([A-Za-z]:|/)' "$dist/${loaders%/loaders}/loaders.cache"; then
+  echo "loaders.cache still holds absolute paths" >&2
+  exit 1
+fi
+
+# Everything in the prefix that loads code at run time must be scanned, not only the executable.
+roots=("$dist/bin/sdat-desktop.exe" "$dist/lib/gstreamer-1.0"/*.dll "$dist/lib/gio/modules"/*.dll "$dist/$loaders"/*.dll)
+deps=$(ntldd -R "${roots[@]}")
+if missing=$(grep -E '=> not found' <<<"$deps" | grep -vE 'api-ms-win-|ext-ms-' | sort -u) && [[ -n $missing ]]; then
+  echo "unresolved DLLs:" >&2
+  echo "$missing" >&2
+  exit 1
+fi
+src_win=$(cygpath -m "$src")
+sed -nE 's/^[[:space:]]*[^[:space:]]+ => (.+) \(0x[0-9a-fA-F]+\)[[:space:]]*$/\1/p' <<<"$deps" | sort -u | while read -r dll; do
+  dll=$(cygpath -m "$dll")
+  # Windows' own DLLs (kernel32, ucrtbase, ...) are on every machine; only this prefix's are bundled.
+  if [[ ${dll,,} == "${src_win,,}"/* && ! -e $dist/bin/${dll##*/} ]]; then
+    cp "$dll" "$dist/bin/"
+  fi
+done
+
+# Run the tools from the bundle with only Windows' own folders on PATH: this proves the DLL set is complete and
+# that schemas and plugins are found by relocation.
+tools=(gsettings.exe gst-inspect-1.0.exe gst-launch-1.0.exe)
+for t in "${tools[@]}"; do cp "$src/bin/$t" "$dist/bin/"; done
+clean=(env -i "SYSTEMROOT=${SYSTEMROOT:?}" PATH=/c/Windows/System32 "GST_REGISTRY=$(cygpath -m "$PWD")/dist/registry.bin")
+schemas=$("${clean[@]}" "$dist/bin/gsettings.exe" list-schemas)
+grep -qx com.nichokas.SDAT.Desktop <<<"$schemas"
+grep -qx dev.dergs.Tonearm <<<"$schemas"
+for e in "${checked_elements[@]}"; do
+  "${clean[@]}" "$dist/bin/gst-inspect-1.0.exe" --exists "$e" || { echo "GStreamer element not found in the bundle: $e" >&2; exit 1; }
+done
+# TLS through glib-networking's gio module, the one thing a plain element check cannot show.
+MSYS2_ARG_CONV_EXCL='*' timeout 60 "${clean[@]}" "$dist/bin/gst-launch-1.0.exe" -q souphttpsrc location=https://example.com/ num-buffers=1 '!' fakesink
+for t in "${tools[@]}"; do rm "$dist/bin/$t"; done
+rm -f dist/registry.bin
+
+(cd dist && zip -qr "${zip_file#dist/}" SDAT)
+echo "wrote $zip_file"

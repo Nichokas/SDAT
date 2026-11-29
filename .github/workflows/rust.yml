@@ -90,6 +90,13 @@ jobs:
             mingw-w64-ucrt-x86_64-gstreamer
             mingw-w64-ucrt-x86_64-gst-plugins-base
             mingw-w64-ucrt-x86_64-gst-plugins-good
+            mingw-w64-ucrt-x86_64-gst-plugins-bad
+            mingw-w64-ucrt-x86_64-glib-networking
+            mingw-w64-ucrt-x86_64-adwaita-icon-theme
+            mingw-w64-ucrt-x86_64-hicolor-icon-theme
+            mingw-w64-ucrt-x86_64-librsvg
+            mingw-w64-ucrt-x86_64-ntldd
+            zip
       - name: Put the UCRT64 toolchain on PATH
         run: Add-Content $env:GITHUB_PATH "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin"
       - uses: actions/checkout@v4
@@ -101,3 +108,11 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test core and desktop app
         run: cargo test -p tonearm-core -p sdat-desktop --locked
+      - name: Bundle the portable zip
+        shell: msys2 {0}
+        run: sdat-desktop/packaging/windows/bundle.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SDAT-windows-x86_64
+          path: dist/SDAT-windows-x86_64.zip
+          if-no-files-found: error

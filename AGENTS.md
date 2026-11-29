@@ -27,7 +27,7 @@ Notes for coding agents working on SDAT, a TIDAL player for Fedora (GTK), iPhone
 
 ## CI (`.github/workflows/`)
 
-- `rust.yml` – core and desktop tests (desktop in a Fedora container, and on Windows with MSYS2 UCRT64).
+- `rust.yml` – core and desktop tests (desktop in a Fedora container, and on Windows with MSYS2 UCRT64); the Windows job also builds the portable zip `SDAT-windows-x86_64` (`sdat-desktop/packaging/windows/bundle.sh`) and uploads it as a workflow artifact. Releases do not attach it yet.
 - `ios-build.yml` – builds the unsigned `.ipa` and its dSYM on macOS; on `v*` tags attaches the `.ipa` to the release and uploads the dSYM to Sentry (`SENTRY_AUTH_TOKEN` secret, `SENTRY_ORG` and `SENTRY_PROJECT_IOS` variables).
 - `android-build.yml` – Gradle build, lint and unit tests.
 - `android-release.yml` – signed per-ABI release APKs for an `android-v*` release, called by `release.yml`.
