@@ -4,8 +4,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.IOException
+import java.time.DayOfWeek
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.temporal.TemporalAdjusters
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -87,13 +91,15 @@ class PeriodStats(
         refreshing = refresh
         return scope.launch {
             try {
-                val overview = section(sections.overview, refresh, { sections = sections.copy(overview = it) }) { source.overview(user, period) }
+                val shown = sections.overview
+                val overview = section(shown, refresh, { sections = sections.copy(overview = it) }) { source.overview(user, period) }
                 if (overview is Load.Failed) {
                     // The rest waits for the overview, so a page showing only them (the leaderboard) gets its error too.
                     sections = sections.copy(details = sections.details.orFailed(overview), leaderboard = sections.leaderboard.orFailed(overview))
                 }
-                if (overview !is Load.Ready) return@launch
-                if (refresh || sections.updatedAt == null) sections = sections.copy(updatedAt = clock())
+                // A failed refresh hands back what was shown: it keeps its time, and the rest would fail the same way.
+                if (overview !is Load.Ready || (refresh && overview === shown)) return@launch
+                if (overview !== shown || sections.updatedAt == null) sections = sections.copy(updatedAt = clock())
                 coroutineScope {
                     launch { section(sections.details, refresh, { sections = sections.copy(details = it) }) { source.details(user, period) } }
                     launch { section(sections.leaderboard, refresh, { sections = sections.copy(leaderboard = it) }) { source.leaderboard(user, period) } }
@@ -133,12 +139,24 @@ class StatsStore(
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     var selection by mutableStateOf(StatsSelection())
-    private val periods = mutableMapOf<Pair<String, StatsPeriod>, PeriodStats>()
+    private val periods = mutableMapOf<Triple<String, StatsPeriod, LocalDate>, PeriodStats>()
 
-    /** The selected period of [user]; the caller starts its [PeriodStats.load]. */
+    /**
+     * The selected period of [user]; the caller starts its [PeriodStats.load]. Keyed by when the current period
+     * started too, because an offset names a different week, month or year once a new one begins.
+     */
     fun period(user: String, utcOffsetSecs: Int = localUtcOffset()): PeriodStats {
         val period = StatsPeriod(selection.kind, selection.offset, utcOffsetSecs)
-        return periods.getOrPut(user to period) { PeriodStats(user, period, scope, source, onRefreshError, clock) }
+        val today = Instant.ofEpochMilli(clock()).atOffset(ZoneOffset.ofTotalSeconds(utcOffsetSecs)).toLocalDate()
+        return periods.getOrPut(Triple(user, period, currentStart(selection.kind, today))) {
+            PeriodStats(user, period, scope, source, onRefreshError, clock)
+        }
+    }
+
+    private fun currentStart(kind: StatsPeriodKind, today: LocalDate): LocalDate = when (kind) {
+        StatsPeriodKind.WEEK -> today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        StatsPeriodKind.MONTH -> today.withDayOfMonth(1)
+        StatsPeriodKind.YEAR -> today.withDayOfYear(1)
     }
 }
 

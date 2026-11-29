@@ -20,14 +20,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -50,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.nichokas.sdat.core.Chrome
 import com.nichokas.sdat.core.Fmt
 import com.nichokas.sdat.core.Load
+import com.nichokas.sdat.core.Preferences
 import com.nichokas.sdat.core.RankBy
 import com.nichokas.sdat.core.RankedFriend
 import com.nichokas.sdat.core.Route
@@ -96,10 +98,9 @@ internal fun rememberStatsClock(utcOffsetSecs: Int): StatsClock {
 
 /** The Stats tab root: Connect until a Last.fm name is stored, then the selected period. */
 @Composable
-fun StatsView(secrets: Secrets) {
-    var user by remember { mutableStateOf(statsUser(secrets.get(Secrets.LASTFM_USER))) }
-    val connect = rememberLastFmConnect(secrets) { user = statsUser(it) }
-    val name = user ?: return StatsConnectPage(connect.pending, connect.error, connect::start)
+fun StatsView(prefs: Preferences, secrets: Secrets) {
+    val connect = rememberLastFmConnect(prefs, secrets)
+    val name = statsUser(secrets.lastFmUser) ?: return StatsConnectPage(connect.pending, connect.error, connect::start)
     val stats = Stats.period(name)
     LaunchedEffect(stats) { stats.load() }
     StatsPage(
@@ -727,7 +728,8 @@ fun StatsConnectPage(pending: Boolean, error: String?, onConnect: () -> Unit) {
     val colors = SdatTheme.colors
     SheetPage("Stats", onNavigateBack = null) {
         Column(
-            Modifier.fillMaxSize().padding(horizontal = 32.dp),
+            // Scrolls so the Connect button stays reachable in landscape and split screen.
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 32.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterVertically),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {

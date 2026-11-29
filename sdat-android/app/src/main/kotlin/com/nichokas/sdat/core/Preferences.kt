@@ -123,9 +123,20 @@ class Secrets(context: Context) {
 
     fun get(key: String): String? = d.getString(key, null)?.let(Vault::decrypt)
 
-    fun set(key: String, value: String?) = d.edit { if (value == null) remove(key) else putString(key, Vault.encrypt(value)) }
+    private val lastFmName by lazy { mutableStateOf(get(LASTFM_USER)) }
 
-    fun clear() = d.edit(commit = true) { clear() }
+    /** Observable, so Settings and Stats follow a connect, a disconnect and the scrobbler forgetting a rejected session. */
+    val lastFmUser: String? get() = lastFmName.value
+
+    fun set(key: String, value: String?) {
+        d.edit { if (value == null) remove(key) else putString(key, Vault.encrypt(value)) }
+        if (key == LASTFM_USER) lastFmName.value = value
+    }
+
+    fun clear() {
+        d.edit(commit = true) { clear() }
+        lastFmName.value = null
+    }
 
     companion object {
         const val LASTFM_SESSION = "lastfm.session"

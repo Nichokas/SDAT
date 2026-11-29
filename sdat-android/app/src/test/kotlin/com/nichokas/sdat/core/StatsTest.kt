@@ -62,7 +62,8 @@ private class FakeSource : StatsSource {
 class StatsTest {
     private val flashes = mutableListOf<String>()
     private val source = FakeSource()
-    private fun CoroutineScope.store() = StatsStore(this, source, { flashes += it }, clock = { 1_000L })
+    private var now = 1_000L
+    private fun CoroutineScope.store() = StatsStore(this, source, { flashes += it }, clock = { now })
 
     @Test fun loadsTheOverviewThenTheRest() = runBlocking {
         val stats = store().period("rj", utcOffsetSecs = 0)
@@ -117,6 +118,30 @@ class StatsTest {
         assertEquals(Load.Ready(details), stats.sections.details)
         assertEquals(listOf("Something went wrong. Please try again."), flashes)
         assertTrue(!stats.refreshing)
+    }
+
+    @Test fun aFailedRefreshKeepsTheTimeOfTheShownOverview() = runBlocking {
+        val stats = store().period("rj", 0)
+        stats.load()?.join()
+        now = 5_000L
+        source.overviews += IllegalStateException()
+        source.calls.clear()
+        stats.load(refresh = true)?.join()
+        assertEquals(1_000L, stats.sections.updatedAt)
+        assertEquals(listOf("overview rj WEEK 0"), source.calls)
+        assertEquals(listOf("Something went wrong. Please try again."), flashes)
+        stats.load(refresh = true)?.join()
+        assertEquals(5_000L, stats.sections.updatedAt)
+    }
+
+    @Test fun aNewWeekIsNotServedFromTheLastOne() = runBlocking {
+        val store = store()
+        now = 1_795_996_800_000L // Monday 30 Nov 2026 00:00 UTC
+        val thisWeek = store.period("rj", 0)
+        now += 6 * 86_400_000L
+        assertSame(thisWeek, store.period("rj", 0))
+        now += 86_400_000L
+        assertNotSame(thisWeek, store.period("rj", 0))
     }
 
     @Test fun lastFmNetworkTroubleNamesLastFm() = runBlocking {

@@ -92,7 +92,7 @@ fun RootView(session: Session, playback: Playback, prefs: Preferences, secrets: 
                     CompositionLocalProvider(LocalRootActions provides rootActions) {
                         TabStack(nav.tab, nav.stack) { route ->
                             when (route) {
-                                null -> TabRoot(nav.tab, session, playback, secrets)
+                                null -> TabRoot(nav.tab, session, playback, prefs, secrets)
                                 Route.Settings -> SettingsView(session, prefs, secrets, crashReporting, playback::setStreamingQuality, playback::setPreloadNext, onBack = Chrome::pop)
                                 Route.Diagnostics -> DiagnosticsView(crashReporting, onBack = Chrome::pop)
                                 Route.Country -> CountryView(onBack = Chrome::pop)
@@ -148,10 +148,10 @@ private fun TabStack(tab: AppTab, stack: List<Destination>, page: @Composable (R
 private fun contentKey(key: Any): Any = if (key is Destination) key.id else key.toString()
 
 @Composable
-private fun TabRoot(tab: AppTab, session: Session, playback: Playback, secrets: Secrets) = when (tab) {
+private fun TabRoot(tab: AppTab, session: Session, playback: Playback, prefs: Preferences, secrets: Secrets) = when (tab) {
     AppTab.Discover -> DiscoverView(session, onPlay = playback::playDiscover)
     AppTab.Search -> SearchView()
-    AppTab.Stats -> StatsView(secrets)
+    AppTab.Stats -> StatsView(prefs, secrets)
     AppTab.Collection -> CollectionView()
 }
 

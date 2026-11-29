@@ -59,7 +59,7 @@ import uniffi.tonearm_ffi.Leaderboard
 /** The friends leaderboard for the Stats tab's selected period, pushed from its header and friends card. */
 @Composable
 fun LeaderboardView(secrets: Secrets) {
-    val user = remember { statsUser(secrets.get(Secrets.LASTFM_USER)) }
+    val user = statsUser(secrets.lastFmUser)
     if (user == null) {
         LaunchedEffect(Unit) { Chrome.pop() }
         return
@@ -130,7 +130,8 @@ fun LeaderboardPage(
                 val rows = ranking(leaderboard.value.entries, rankBy)
                 standing(rows, rankBy, selection.kind)?.let { s -> item(key = "standing") { StandingCard(s) } }
                 val lead = rows.firstOrNull()?.value?.takeIf { it > 0u } ?: 1u
-                rows.forEach { row -> item(key = row.friend.name) { RankRow(row, lead, rankBy) } }
+                // Prefixed: a Last.fm name like "standing" would collide with the section keys and crash the list.
+                rows.forEach { row -> item(key = "friend:${row.friend.name}") { RankRow(row, lead, rankBy) } }
             }
         }
     }

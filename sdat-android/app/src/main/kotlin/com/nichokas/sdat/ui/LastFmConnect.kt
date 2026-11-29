@@ -8,11 +8,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.nichokas.sdat.core.Preferences
 import com.nichokas.sdat.core.Secrets
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -28,13 +28,18 @@ class LastFmConnect internal constructor(
     private val scope: CoroutineScope,
     private val context: Context,
 ) {
+    private var starting by mutableStateOf(false)
+
     /** From the tap until the browser hands back and the session is checked. */
-    val pending: Boolean get() = token.value != null
+    val pending: Boolean get() = starting || token.value != null
     var error by mutableStateOf<String?>(null)
         private set
 
+    /** Ignored while an attempt is pending: a second one would clear the first one's token when it fails. */
     fun start() {
+        if (pending) return
         error = null
+        starting = true
         scope.launch {
             try {
                 val auth = lastfmBeginAuth()
@@ -46,6 +51,8 @@ class LastFmConnect internal constructor(
             } catch (e: Exception) {
                 error = e.message ?: e.javaClass.simpleName
                 token.value = null
+            } finally {
+                starting = false
             }
         }
     }
@@ -54,8 +61,8 @@ class LastFmConnect internal constructor(
         if (token.value != null) browserOpened.value = true
     }
 
-    /** After the browser: stores the session and name, or says why there is none. */
-    internal fun resumed(secrets: Secrets, onConnected: (String) -> Unit) {
+    /** After the browser: stores the session and name and turns Last.fm scrobbling on, or says why there is none. */
+    internal fun resumed(prefs: Preferences, secrets: Secrets) {
         val pending = token.value
         if (pending == null || !browserOpened.value) return
         browserOpened.value = false
@@ -67,8 +74,8 @@ class LastFmConnect internal constructor(
                 } else {
                     secrets.set(Secrets.LASTFM_SESSION, session.sessionKey)
                     secrets.set(Secrets.LASTFM_USER, session.name)
+                    prefs.scrobbleLastFm = true
                     error = null
-                    onConnected(session.name)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -81,18 +88,16 @@ class LastFmConnect internal constructor(
     }
 }
 
-/** [onConnected] gets the Last.fm name once the session is stored. */
 @Composable
-fun rememberLastFmConnect(secrets: Secrets, onConnected: (String) -> Unit): LastFmConnect {
+fun rememberLastFmConnect(prefs: Preferences, secrets: Secrets): LastFmConnect {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val token = rememberSaveable { mutableStateOf<String?>(null) }
     val browserOpened = rememberSaveable { mutableStateOf(false) }
     val connect = remember(context, scope) { LastFmConnect(token, browserOpened, scope, context) }
-    val connected by rememberUpdatedState(onConnected)
     // Reads the state live: the browser can pause the app before a recomposition would restart a keyed effect.
     LifecycleResumeEffect(connect) {
-        connect.resumed(secrets) { connected(it) }
+        connect.resumed(prefs, secrets)
         onPauseOrDispose { connect.paused() }
     }
     return connect
