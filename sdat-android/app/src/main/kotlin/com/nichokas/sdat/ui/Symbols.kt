@@ -50,6 +50,7 @@ val symbols: Map<String, String> = mapOf(
     "person.badge.plus" to "person_add",
     "play.fill" to "play_arrow",
     "plus" to "add",
+    "qrcode" to "qr_code",
     "qrcode.viewfinder" to "qr_code_scanner",
     "repeat" to "repeat",
     "repeat.1" to "repeat_one",

@@ -7,6 +7,8 @@ pub enum SdatLink {
     Album { id: String },
     Artist { id: String },
     Playlist { id: String },
+    /// The TIDAL invitation link, for the join sheet's field.
+    PlaylistInvite { link: String },
     /// The canonical invitation, for `LiveGuest.join`.
     Join { invite: String },
 }
@@ -27,6 +29,7 @@ pub fn parse_link(text: String) -> Result<SdatLink, LinkError> {
         Ok(Link::Album(id)) => SdatLink::Album { id },
         Ok(Link::Artist(id)) => SdatLink::Artist { id },
         Ok(Link::Playlist(id)) => SdatLink::Playlist { id },
+        Ok(Link::PlaylistInvite(invite)) => SdatLink::PlaylistInvite { link: invite.url() },
         Ok(Link::Join(t)) => SdatLink::Join { invite: t.to_url() },
         Err(e) if e.needs_update() => return Err(LinkError::NeedsUpdate),
         Err(_) => return Err(LinkError::Damaged),

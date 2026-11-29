@@ -10,6 +10,8 @@ use tonearm_core::live::ticket::{SCHEME_PREFIX, Ticket, TicketError};
 pub enum Arg {
     /// A Listen Together invitation; holds the normalized `sdat://join/` URL.
     Join(String),
+    /// A collaborative playlist invitation; holds its `https://tidal.com/` link.
+    JoinPlaylist(String),
     /// An `sdat://` URL this app cannot open.
     BadLink(LinkError),
     /// A track id to play.
@@ -31,6 +33,7 @@ pub fn classify(arg: &str) -> Arg {
         Ok(Link::Album(id)) => Arg::Route(format!("album/{id}")),
         Ok(Link::Artist(id)) => Arg::Route(format!("artist/{id}")),
         Ok(Link::Playlist(id)) => Arg::Route(format!("playlist/{id}")),
+        Ok(Link::PlaylistInvite(invite)) => Arg::JoinPlaylist(invite.url()),
         Err(LinkError::NotSdat) => match s.strip_prefix("tidal://track/") {
             Some(id) => Arg::Play(id.to_string()),
             None => Arg::Route(s.to_string()),
@@ -111,6 +114,11 @@ mod tests {
         assert_eq!(classify("sdat://artist/3"), Arg::Route("artist/3".into()));
         assert_eq!(classify("sdat://playlist/ab-12"), Arg::Route("playlist/ab-12".into()));
         assert_eq!(classify("sdat://settings"), Arg::BadLink(LinkError::Unsupported));
+    }
+
+    #[test]
+    fn playlist_invitation_opens_the_join_dialog() {
+        assert_eq!(classify("sdat://playlist/ab-12/invite?code=x%2By"), Arg::JoinPlaylist("https://tidal.com/playlist/ab-12/invite?code=x%2By".into()));
     }
 
     #[test]

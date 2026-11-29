@@ -85,6 +85,19 @@ pub fn render_qr(data: &str) -> Option<gdk::Texture> {
     Some(gdk::MemoryTexture::new(size as i32, size as i32, gdk::MemoryFormat::R8g8b8a8, &bytes, size * 4).upcast())
 }
 
+/// A QR code of `data` on a rounded tile, `size` pixels wide.
+pub fn qr_picture(data: &str, size: i32) -> gtk::AspectFrame {
+    let img = gtk::Image::new();
+    img.set_pixel_size(size);
+    match render_qr(data) {
+        Some(t) => img.set_paintable(Some(&t)),
+        None => log::error!("could not render a QR code"),
+    }
+    let frame = gtk::AspectFrame::new(0.5, 0.5, 1.0, true);
+    frame.set_child(Some(&img));
+    frame.background("alpha(var(--view-fg-color), 0.1)").halign(gtk::Align::Center).corner_radius(10).overflow_hidden()
+}
+
 pub fn new_linking(window: Option<gtk::Window>, code: &str, link: &str, cancel: Rc<dyn Fn()>) -> adw::AlertDialog {
     let link = if link.contains("://") { link.to_string() } else { format!("https://{link}") };
     let qr = gtk::Image::new();

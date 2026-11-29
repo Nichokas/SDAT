@@ -40,6 +40,8 @@ final class Chrome {
     var showPlayer = false
     /// Track waiting for the "Add to playlist" picker.
     var playlistPickerTrack: Track?
+    /// Collaborative playlist invitation opened from a `sdat://` link, waiting for the join sheet.
+    var joinPlaylistLink: IdentURL?
     var toast: String?
 
     var path: [Route] { paths[tab] ?? [] }

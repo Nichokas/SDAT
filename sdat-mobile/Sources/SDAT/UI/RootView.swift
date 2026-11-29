@@ -44,6 +44,8 @@ struct RootView: View {
         // While the player is up, PlayerSheet presents the picker: a second sheet here would replace it.
         .sheet(item: Binding(get: { chrome.showPlayer ? nil : chrome.playlistPickerTrack },
                              set: { chrome.playlistPickerTrack = $0 })) { t in PlaylistPicker(track: t) }
+        .sheet(item: Binding(get: { chrome.showPlayer ? nil : chrome.joinPlaylistLink },
+                             set: { chrome.joinPlaylistLink = $0 })) { JoinPlaylistSheet(link: $0.url.absoluteString) }
         .sheet(item: $importer.sheet) { kind in
             switch kind {
             case .playlist: SpotifyImportSheet()

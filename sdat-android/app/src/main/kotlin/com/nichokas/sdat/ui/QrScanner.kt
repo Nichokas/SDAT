@@ -33,7 +33,10 @@ import com.google.zxing.qrcode.QRCodeReader
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import kotlin.math.abs
+import uniffi.tonearm_ffi.LinkException
+import uniffi.tonearm_ffi.SdatLink
 import uniffi.tonearm_ffi.liveIsInvite
+import uniffi.tonearm_ffi.parseLink
 
 /**
  * Coordinates surface validity and release between the UI thread and the camera thread.
@@ -378,7 +381,7 @@ class QrScannerView(context: Context, private val onCode: (String) -> Unit) : Fr
             } finally {
                 qr.reset()
             }
-            if (text != null && liveIsInvite(text)) {
+            if (text != null && (liveIsInvite(text) || playlistInviteLink(text) != null)) {
                 done = true
                 post {
                     if (gate.released) return@post
@@ -390,4 +393,11 @@ class QrScannerView(context: Context, private val onCode: (String) -> Unit) : Fr
             image.close()
         }
     }
+}
+
+/** The TIDAL link of a scanned collaborative playlist invitation, null for anything else. */
+fun playlistInviteLink(scanned: String): String? = try {
+    (parseLink(scanned) as? SdatLink.PlaylistInvite)?.link
+} catch (_: LinkException) {
+    null
 }

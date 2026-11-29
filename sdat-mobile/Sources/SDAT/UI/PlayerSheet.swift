@@ -26,6 +26,8 @@ struct PlayerSheet: View {
                                     set: { if !$0 { Live.shared.showSheet = false } })) { LiveSheet() }
         .sheet(item: Binding(get: { Chrome.shared.showPlayer ? Chrome.shared.playlistPickerTrack : nil },
                              set: { Chrome.shared.playlistPickerTrack = $0 })) { t in PlaylistPicker(track: t) }
+        .sheet(item: Binding(get: { Chrome.shared.showPlayer ? Chrome.shared.joinPlaylistLink : nil },
+                             set: { Chrome.shared.joinPlaylistLink = $0 })) { JoinPlaylistSheet(link: $0.url.absoluteString) }
         .toastOverlay(Chrome.shared.toast)
         .presentationDragIndicator(.visible)
         .presentationBackground(Color(.systemBackground))

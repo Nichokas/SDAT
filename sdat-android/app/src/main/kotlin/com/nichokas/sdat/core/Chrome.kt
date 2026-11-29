@@ -25,6 +25,9 @@ object Chrome {
 
     /** Track waiting for the "Add to playlist" picker. */
     var playlistPickerTrack by mutableStateOf<Track?>(null)
+
+    /** Collaborative playlist invitation opened from a `sdat://` link, waiting for the join sheet. */
+    var joinPlaylistLink by mutableStateOf<String?>(null)
     var toast by mutableStateOf<String?>(null)
         private set
 
@@ -49,6 +52,7 @@ object Chrome {
         toastJob?.cancel()
         toast = null
         playlistPickerTrack = null
+        joinPlaylistLink = null
         actionScope.coroutineContext.cancelChildren()
     }
 

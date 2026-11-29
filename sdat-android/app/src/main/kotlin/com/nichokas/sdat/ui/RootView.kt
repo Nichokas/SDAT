@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -127,6 +128,11 @@ fun RootView(session: Session, playback: Playback, prefs: Preferences, secrets: 
         // After the bottom chrome, so the picker opens over the player sheet too.
         Chrome.playlistPickerTrack?.let { PlaylistPicker(it) { Chrome.playlistPickerTrack = null } }
         SpotifyImportSheets()
+        // Keyed, so a second link opened while the sheet is up starts over with that one; a join of the first that
+        // finishes later must not close it.
+        Chrome.joinPlaylistLink?.let { link ->
+            key(link) { JoinPlaylistSheet(link) { if (Chrome.joinPlaylistLink == link) Chrome.joinPlaylistLink = null } }
+        }
         if (Live.showSheet) LiveSheet()
         if (Live.showScanner) ScannerSheet { Live.showScanner = false }
         if (crashReporting.shouldAsk) CrashReportsPrompt(crashReporting)

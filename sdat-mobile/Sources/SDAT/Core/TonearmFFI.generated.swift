@@ -8082,6 +8082,10 @@ public struct PlaylistInvite: Equatable, Hashable {
      * The link to share: `https://tidal.com/playlist/<id>/invite?code=<code>`.
      */
     public var link: String
+    /**
+     * The same invitation as a `sdat://` link that opens SDAT, for a QR code.
+     */
+    public var sdatLink: String
     public var expiresAtUnix: Int64
 
     // Default memberwise initializers are never public by default, so we
@@ -8089,8 +8093,12 @@ public struct PlaylistInvite: Equatable, Hashable {
     public init(
         /**
          * The link to share: `https://tidal.com/playlist/<id>/invite?code=<code>`.
-         */link: String, expiresAtUnix: Int64) {
+         */link: String, 
+        /**
+         * The same invitation as a `sdat://` link that opens SDAT, for a QR code.
+         */sdatLink: String, expiresAtUnix: Int64) {
         self.link = link
+        self.sdatLink = sdatLink
         self.expiresAtUnix = expiresAtUnix
     }
 
@@ -8111,12 +8119,14 @@ public struct FfiConverterTypePlaylistInvite: FfiConverterRustBuffer {
         return
             try PlaylistInvite(
                 link: FfiConverterString.read(from: &buf), 
+                sdatLink: FfiConverterString.read(from: &buf), 
                 expiresAtUnix: FfiConverterInt64.read(from: &buf)
         )
     }
 
     public static func write(_ value: PlaylistInvite, into buf: inout [UInt8]) {
         FfiConverterString.write(value.link, into: &buf)
+        FfiConverterString.write(value.sdatLink, into: &buf)
         FfiConverterInt64.write(value.expiresAtUnix, into: &buf)
     }
 }
@@ -10943,6 +10953,11 @@ public enum SdatLink: Equatable, Hashable {
     case playlist(id: String
     )
     /**
+     * The TIDAL invitation link, for the join sheet's field.
+     */
+    case playlistInvite(link: String
+    )
+    /**
      * The canonical invitation, for `LiveGuest.join`.
      */
     case join(invite: String
@@ -10980,7 +10995,10 @@ public struct FfiConverterTypeSdatLink: FfiConverterRustBuffer {
         case 4: return .playlist(id: try FfiConverterString.read(from: &buf)
         )
         
-        case 5: return .join(invite: try FfiConverterString.read(from: &buf)
+        case 5: return .playlistInvite(link: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 6: return .join(invite: try FfiConverterString.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -11011,8 +11029,13 @@ public struct FfiConverterTypeSdatLink: FfiConverterRustBuffer {
             FfiConverterString.write(id, into: &buf)
             
         
-        case let .join(invite):
+        case let .playlistInvite(link):
             writeInt(&buf, Int32(5))
+            FfiConverterString.write(link, into: &buf)
+            
+        
+        case let .join(invite):
+            writeInt(&buf, Int32(6))
             FfiConverterString.write(invite, into: &buf)
             
         }
