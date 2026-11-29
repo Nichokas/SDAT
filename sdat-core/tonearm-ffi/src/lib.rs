@@ -10,6 +10,7 @@
 
 mod audio_cache;
 mod auth;
+mod collab;
 mod convert;
 mod country;
 mod diag;
@@ -24,6 +25,7 @@ mod transfer;
 
 pub use audio_cache::*;
 pub use auth::*;
+pub use collab::*;
 pub use convert::*;
 pub use country::*;
 pub use diag::*;

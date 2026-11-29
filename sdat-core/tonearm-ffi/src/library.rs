@@ -224,7 +224,7 @@ pub struct OwnPlaylist {
     pub track_count: i64,
 }
 
-/// The user's own playlists (targets of "Add to playlist").
+/// The playlists the user can edit, its own then those it joined as a collaborator (targets of "Add to playlist").
 #[uniffi::export]
 pub async fn own_playlists() -> Result<Vec<OwnPlaylist>, FfiError> {
     Ok(run(api::own_playlists).await?.into_iter().map(|p| OwnPlaylist { id: p.id, name: p.name, track_count: p.number_of_items }).collect())
