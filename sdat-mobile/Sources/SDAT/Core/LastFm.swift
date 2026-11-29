@@ -14,7 +14,7 @@ final class LastFmAccount {
     private(set) var connecting = false
     private(set) var error: String?
     @ObservationIgnored private var pending: LastFmAuth?
-    /// Bumped by `reload()`, so a sign-in still in flight after a disconnect or an erase stores nothing.
+    /// Bumped by `reset()`, so a sign-in still in flight after a disconnect or an erase stores nothing.
     @ObservationIgnored private var attempt = 0
 
     /// Last.fm names cannot contain a dot, so the old "Last.fm" fallback means the name is unknown.
@@ -78,16 +78,21 @@ final class LastFmAccount {
     func disconnect() {
         Keychain.set("lastfm.session", nil)
         Keychain.set("lastfm.user", nil)
-        reload()
+        reset()
         StatsStore.shared.reset()
     }
 
-    /// Reads the Keychain again, after a disconnect, an erase or a session Last.fm rejected, and drops a sign-in
-    /// in flight.
-    func reload() {
+    /// After a disconnect or an erase: drops a sign-in in flight, closes its sheet and reads the Keychain again.
+    func reset() {
         attempt &+= 1
         pending = nil
+        authPage = nil
         connecting = false
+        reload()
+    }
+
+    /// Reads the Keychain again. A session Last.fm rejected only calls this, so a reconnect under way survives.
+    func reload() {
         name = Self.storedName()
         hasSession = Keychain.get("lastfm.session") != nil
         error = nil
