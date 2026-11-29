@@ -82,7 +82,7 @@ fn quoted(s: &[u8], i: usize) -> Option<(usize, usize)> {
     (start < end).then_some((start, end))
 }
 
-/// `key`, an optional closing quote, then `=` or `:` and the value. A bare `code` is taken only from
+/// `key`, an optional closing quote or bracket (`filter[code]=`, also percent-encoded), then `=` or `:` and the value. A bare `code` is taken only from
 /// `code=value`, so prose such as "error code: 401" and JSON numbers such as `"code":401` stay readable.
 fn key_value(s: &[u8], after_key: usize, is_code: bool) -> Option<(usize, usize)> {
     let mut i = after_key;
@@ -90,6 +90,10 @@ fn key_value(s: &[u8], after_key: usize, is_code: bool) -> Option<(usize, usize)
     if quoted_key {
         i = skip(s, i, |b| b == b'\\');
         i += usize::from(matches!(s.get(i), Some(b'"' | b'\'')));
+    } else if s.get(i) == Some(&b']') {
+        i += 1;
+    } else if s.get(i..i + 3).is_some_and(|p| p.eq_ignore_ascii_case(b"%5d")) {
+        i += 3;
     }
     i = if quoted_key { skip_json_space(s, i) } else { skip(s, i, |b| b.is_ascii_whitespace()) };
     let sep = *s.get(i)?;
@@ -152,7 +156,8 @@ fn secret_at(s: &[u8], lower: &[u8], i: usize) -> Option<(usize, usize)> {
         return header_value(s, i + "authorization".len());
     }
     let (key, len) = KEYS.iter().find_map(|k| key_len(rest, k).map(|len| (*k, len)))?;
-    if WORD_KEYS.contains(&key) && i > 0 && (lower[i - 1].is_ascii_alphanumeric() || lower[i - 1] == b'_') {
+    let in_word = i > 0 && (lower[i - 1].is_ascii_alphanumeric() || lower[i - 1] == b'_') && !lower[..i].ends_with(b"%5b");
+    if WORD_KEYS.contains(&key) && in_word {
         return None;
     }
     key_value(s, i + len, key == "code")
@@ -214,6 +219,16 @@ mod tests {
         );
         assert_eq!(redact("client_secret=s3cr3t password=hunter2"), "client_secret=<redacted> password=<redacted>");
         assert_eq!(redact("ACCESS_TOKEN=Tok"), "ACCESS_TOKEN=<redacted>");
+    }
+
+    #[test]
+    fn bracketed_query_keys() {
+        assert_eq!(
+            redact("GET /v2/collaborationInvites?filter[code]=25446328-55b9&include=x"),
+            "GET /v2/collaborationInvites?filter[code]=<redacted>&include=x"
+        );
+        assert_eq!(redact("invites?filter%5Bcode%5D=25446328-55b9&x=1"), "invites?filter%5Bcode%5D=<redacted>&x=1");
+        assert_eq!(redact("filter%5bcode%5d=abc"), "filter%5bcode%5d=<redacted>");
     }
 
     #[test]

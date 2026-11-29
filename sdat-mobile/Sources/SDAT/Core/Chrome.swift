@@ -72,6 +72,7 @@ final class OwnPlaylists {
         if let l = try? await ownPlaylists(), gen == generation { list = l; loaded = true }
     }
     func contains(_ id: String) -> Bool { list.contains { $0.id == id } }
+    func owns(_ id: String) -> Bool { list.contains { $0.id == id && $0.owned } }
     func reset() { generation &+= 1; list = []; loaded = false }
 }
 

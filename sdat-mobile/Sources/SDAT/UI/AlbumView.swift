@@ -104,25 +104,27 @@ struct PlaylistView: View {
     @State private var paginationError: String?
     @State private var loadAttempt = 0
     @State private var own = OwnPlaylists.shared
+    @State private var showCollaborators = false
 
     var body: some View {
         ZStack {
             if let pl {
                 DetailPage(
                     title: pl.title,
-                    subtitle: own.contains(pl.id) ? "My playlist" : [pl.creator, pl.isMix ? "Mix" : "Playlist"].compactMap { $0 }.joined(separator: " · "),
+                    subtitle: own.owns(pl.id) ? "My playlist" : [pl.creator, pl.isMix ? "Mix" : "Playlist"].compactMap { $0 }.joined(separator: " · "),
                     subtitleRoute: nil,
                     cover: pl.coverUrlLarge ?? pl.coverUrl,
                     mosaic: mosaicCovers,
                     tracks: tracks,
                     loadingMore: loadingMore,
                     footer: [Fmt.summary(count: pl.trackCount, secs: pl.durationSecs), Fmt.updated(pl.updatedAt)].compactMap { $0 }.joined(separator: "\n"),
-                    favourite: own.contains(pl.id) ? nil : (pl.isMix ? .mix : .playlist, pl.id),
+                    favourite: own.owns(pl.id) ? nil : (pl.isMix ? .mix : .playlist, pl.id),
                     numbered: false,
                     ownPlaylistId: own.contains(pl.id) ? pl.id : nil,
                     onRemoved: { itemId in tracks.removeAll { $0.playlistItemId == itemId } },
                     paginationError: paginationError,
-                    onRetryMore: pager == nil ? nil : retry
+                    onRetryMore: pager == nil ? nil : retry,
+                    onCollaborators: own.contains(pl.id) ? { showCollaborators = true } : nil
                 )
             } else if let error {
                 ContentUnavailableView {
@@ -137,6 +139,11 @@ struct PlaylistView: View {
             }
         }
         .task(id: loadAttempt) { await load() }
+        .sheet(isPresented: $showCollaborators) {
+            if let pl {
+                CollaboratorsSheet(playlistId: pl.id, name: pl.title, cover: pl.coverUrl, trackCount: pl.trackCount)
+            }
+        }
     }
 
     private var mosaicCovers: [String] {
@@ -209,6 +216,7 @@ struct DetailPage: View {
     let onRemoved: (String) -> Void
     var paginationError: String? = nil
     var onRetryMore: (() -> Void)? = nil
+    var onCollaborators: (() -> Void)? = nil
     @Environment(Player.self) private var player
     @State private var isFav = false
 
@@ -265,6 +273,10 @@ struct DetailPage: View {
                     if !Live.shared.userEnqueue(tracks) { for t in tracks { player.addToQueue(t) } }
                 }
                 DownloadButton(tracks: tracks)
+                if let onCollaborators {
+                    Divider()
+                    Button("Collaborators", systemImage: "person.2", action: onCollaborators)
+                }
                 if let favourite {
                     Button(isFav ? "Remove from Collection" : "Add to Collection", systemImage: isFav ? "star.slash" : "star") { toggleFav(favourite) }
                 }

@@ -7,7 +7,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import uniffi.tonearm_ffi.OwnPlaylist
 import uniffi.tonearm_ffi.ownPlaylists
 
-/** The user's own playlists: their pages say "My playlist", offer removing tracks and hide the favourite button. */
+/** The playlists the user can edit, owned or joined. Their pages offer removing tracks; owned ones also say "My playlist" and hide the favourite button. */
 object OwnPlaylists {
     var list by mutableStateOf(emptyList<OwnPlaylist>())
         private set
@@ -17,6 +17,8 @@ object OwnPlaylists {
     private var generation = 0
 
     fun contains(id: String) = list.any { it.id == id }
+
+    fun owns(id: String) = list.any { it.id == id && it.owned }
 
     suspend fun load(force: Boolean = false) {
         if (loaded && !force) return

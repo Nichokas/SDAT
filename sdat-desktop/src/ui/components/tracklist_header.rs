@@ -143,7 +143,7 @@ fn template(cover: crate::model::Cover, title: &str, subtitle: &str, description
     bin.upcast()
 }
 
-fn queue_menu(label: &str, target: &str) -> gtk::PopoverMenu {
+fn queue_model(label: &str, target: &str) -> gio::Menu {
     let menu = gio::Menu::new();
     let next = gio::MenuItem::new(Some(&tr("Play Next")), Some("win.player.play-next"));
     next.set_action_and_target_value(Some("win.player.play-next"), Some(&target.to_variant()));
@@ -151,7 +151,36 @@ fn queue_menu(label: &str, target: &str) -> gtk::PopoverMenu {
     let item = gio::MenuItem::new(Some(label), Some("win.player.queue"));
     item.set_action_and_target_value(Some("win.player.queue"), Some(&target.to_variant()));
     menu.append_item(&item);
-    gtk::PopoverMenu::from_model(Some(&menu))
+    menu
+}
+
+fn queue_menu(label: &str, target: &str) -> gtk::PopoverMenu {
+    gtk::PopoverMenu::from_model(Some(&queue_model(label, target)))
+}
+
+/// Adds "Collaborators…" to a playlist's menu once the user's playlists show they can edit it.
+fn add_collaborators_item(model: &gio::Menu, popover: &gtk::PopoverMenu, playlist: &Playlist) {
+    if playlist.info.is_mix() {
+        return;
+    }
+    let section = gio::Menu::new();
+    model.append_section(None, &section);
+    let open = gio::SimpleAction::new("open", None);
+    let shown = playlist.clone();
+    open.connect_activate(move |_, _| {
+        if let Some(window) = crate::ui::window::window() {
+            super::collaborators::present(&window, &shown);
+        }
+    });
+    let group = gio::SimpleActionGroup::new();
+    group.add_action(&open);
+    popover.insert_action_group("collaborators", Some(&group));
+    let section = section.downgrade();
+    super::add_to_playlist::when_editable(&playlist.info.id, move |editable| {
+        if editable && let Some(section) = section.upgrade() {
+            section.append(Some(&tr("Collaborators…")), Some("collaborators.open"));
+        }
+    });
 }
 
 fn year(d: Option<String>) -> String {
@@ -213,7 +242,9 @@ pub fn playlist(p: &Playlist, play: impl Fn() + 'static, shuffle: impl Fn() + 's
     } else {
         format!("{} Track ({})", p.count, format_duration(p.info.duration))
     };
-    let popover = queue_menu(&tr("Add Playlist to Queue"), &format!("playlist/{}", p.info.id));
+    let model = queue_model(&tr("Add Playlist to Queue"), &format!("playlist/{}", p.info.id));
+    let popover = gtk::PopoverMenu::from_model(Some(&model));
+    add_collaborators_item(&model, &popover, p);
     template(
         p.info.cover(154),
         &p.info.title,

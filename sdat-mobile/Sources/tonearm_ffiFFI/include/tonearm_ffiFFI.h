@@ -1077,6 +1077,31 @@ uint64_t uniffi_tonearm_ffi_fn_func_start_device_login(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_CREATE_PLAYLIST_INVITE
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_CREATE_PLAYLIST_INVITE
+uint64_t uniffi_tonearm_ffi_fn_func_create_playlist_invite(RustBuffer playlist_id
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_JOIN_PLAYLIST
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_JOIN_PLAYLIST
+uint64_t uniffi_tonearm_ffi_fn_func_join_playlist(RustBuffer invite_id, RustBuffer playlist_id
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_PARSE_INVITE_LINK
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_PARSE_INVITE_LINK
+RustBuffer uniffi_tonearm_ffi_fn_func_parse_invite_link(RustBuffer text, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_PLAYLIST_COLLABORATORS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_PLAYLIST_COLLABORATORS
+uint64_t uniffi_tonearm_ffi_fn_func_playlist_collaborators(RustBuffer playlist_id
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_PLAYLIST_INVITE_PREVIEW
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_PLAYLIST_INVITE_PREVIEW
+uint64_t uniffi_tonearm_ffi_fn_func_playlist_invite_preview(RustBuffer code
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_AUTOMATIC_COUNTRY
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_AUTOMATIC_COUNTRY
 uint64_t uniffi_tonearm_ffi_fn_func_automatic_country(void
@@ -1751,6 +1776,36 @@ uint16_t uniffi_tonearm_ffi_checksum_func_session_changed(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_START_DEVICE_LOGIN
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_START_DEVICE_LOGIN
 uint16_t uniffi_tonearm_ffi_checksum_func_start_device_login(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_CREATE_PLAYLIST_INVITE
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_CREATE_PLAYLIST_INVITE
+uint16_t uniffi_tonearm_ffi_checksum_func_create_playlist_invite(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_JOIN_PLAYLIST
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_JOIN_PLAYLIST
+uint16_t uniffi_tonearm_ffi_checksum_func_join_playlist(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_PARSE_INVITE_LINK
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_PARSE_INVITE_LINK
+uint16_t uniffi_tonearm_ffi_checksum_func_parse_invite_link(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_PLAYLIST_COLLABORATORS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_PLAYLIST_COLLABORATORS
+uint16_t uniffi_tonearm_ffi_checksum_func_playlist_collaborators(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_PLAYLIST_INVITE_PREVIEW
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_PLAYLIST_INVITE_PREVIEW
+uint16_t uniffi_tonearm_ffi_checksum_func_playlist_invite_preview(void
     
 );
 #endif

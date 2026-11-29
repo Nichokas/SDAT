@@ -11,6 +11,7 @@ pub mod api;
 pub mod audio_cache;
 pub mod auth;
 pub mod cache;
+pub mod collab;
 pub mod config;
 pub mod country;
 pub mod diag;

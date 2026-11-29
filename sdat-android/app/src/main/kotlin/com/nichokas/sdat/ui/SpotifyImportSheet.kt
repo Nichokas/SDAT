@@ -181,7 +181,7 @@ private fun LikedSongsImportSheet(onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun SheetColumn(content: @Composable ColumnScope.() -> Unit) {
+internal fun SheetColumn(content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).navigationBarsPadding(), content = content)
 }
 

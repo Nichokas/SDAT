@@ -344,7 +344,7 @@ extension View {
                 case .collectionTracks: PagedTracks(title: "Tracks", makePager: { collectionTracks() }, favourites: true).id(Favs.shared.revision)
                 case .collectionAlbums: PagedAlbums(title: "Albums", makePager: { collectionAlbums() }).id(Favs.shared.revision)
                 case .collectionArtists: PagedArtists(title: "Artists", makePager: { collectionArtists() }).id(Favs.shared.revision)
-                case .collectionPlaylists: PagedPlaylists(title: "Playlists", makePager: { collectionPlaylists() }).id(Favs.shared.revision)
+                case .collectionPlaylists: CollectionPlaylistsPage()
                 case .explore(let path, let title): ExploreView(path: path, title: title)
                 }
             }

@@ -17,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -193,5 +194,13 @@ fun CollectionArtistsView() {
 @Composable
 fun CollectionPlaylistsView() {
     val loader = rememberRetained(Favs.revision) { collectionPlaylists().let { p -> PagedLoader(pager = p, next = p::nextPage) } }
-    SdatPage("Playlists", onBack = Chrome::pop) { paged(loader, { it.id }) { items, i -> PlaylistRow(items[i]) } }
+    var showJoin by remember { mutableStateOf(false) }
+    SdatPage(
+        "Playlists",
+        onBack = Chrome::pop,
+        actions = {
+            IconButton({ showJoin = true }) { SdatIcon("person.2", "Join a shared playlist", size = 20.dp, tint = SdatTheme.colors.accent) }
+        },
+    ) { paged(loader, { it.id }) { items, i -> PlaylistRow(items[i]) } }
+    if (showJoin) JoinPlaylistSheet { showJoin = false }
 }

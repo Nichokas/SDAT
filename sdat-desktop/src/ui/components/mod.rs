@@ -1,8 +1,10 @@
 //! Port of `internal/ui/components`.
 
 pub mod add_to_playlist;
+pub mod collaborators;
 pub mod favourite_button;
 pub mod horizontal_list;
+pub mod join_playlist;
 pub mod library_transfer;
 pub mod linking;
 pub mod media_card;
@@ -93,6 +95,23 @@ pub fn render_cover(cover: Cover, target: impl Fn(gdk::Paintable) + 'static) -> 
         media.play();
     });
     token
+}
+
+/// A rounded square cover of `size` pixels that shows the placeholder until the artwork is rendered.
+pub fn cover_frame(cover: Cover, size: i32, radius: i32) -> gtk::AspectFrame {
+    let img = gtk::Image::from_paintable(Some(&imgutil::missing_album()));
+    img.set_pixel_size(size);
+    img.connect_realize(move |i| {
+        let w = i.downgrade();
+        render_cover(cover.clone(), move |p| {
+            if let Some(i) = w.upgrade() {
+                i.set_paintable(Some(&p));
+            }
+        });
+    });
+    let frame = gtk::AspectFrame::new(0.5, 0.5, 1.0, true);
+    frame.set_child(Some(&img));
+    frame.corner_radius(radius).overflow_hidden().valign(gtk::Align::Center)
 }
 
 pub fn auth_required(description: &str) -> adw::StatusPage {

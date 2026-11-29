@@ -6854,6 +6854,63 @@ public func FfiConverterTypeImportReport_lower(_ value: ImportReport) -> RustBuf
 
 
 /**
+ * The playlist and invite code of a TIDAL invitation link.
+ */
+public struct InviteLink: Equatable, Hashable {
+    public var playlistId: String
+    public var code: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(playlistId: String, code: String) {
+        self.playlistId = playlistId
+        self.code = code
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension InviteLink: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeInviteLink: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> InviteLink {
+        return
+            try InviteLink(
+                playlistId: FfiConverterString.read(from: &buf), 
+                code: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: InviteLink, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.playlistId, into: &buf)
+        FfiConverterString.write(value.code, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeInviteLink_lift(_ buf: RustBuffer) throws -> InviteLink {
+    return try FfiConverterTypeInviteLink.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeInviteLink_lower(_ value: InviteLink) -> RustBuffer {
+    return FfiConverterTypeInviteLink.lower(value)
+}
+
+
+/**
  * Last.fm web authorisation: open `url`, then [`lastfm_finish_auth`] with `token`.
  */
 public struct LastFmAuth: Equatable, Hashable {
@@ -7740,13 +7797,21 @@ public struct OwnPlaylist: Equatable, Hashable {
     public var id: String
     public var name: String
     public var trackCount: Int64
+    /**
+     * False for a playlist the user joined as a collaborator.
+     */
+    public var owned: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, name: String, trackCount: Int64) {
+    public init(id: String, name: String, trackCount: Int64, 
+        /**
+         * False for a playlist the user joined as a collaborator.
+         */owned: Bool) {
         self.id = id
         self.name = name
         self.trackCount = trackCount
+        self.owned = owned
     }
 
     
@@ -7767,7 +7832,8 @@ public struct FfiConverterTypeOwnPlaylist: FfiConverterRustBuffer {
             try OwnPlaylist(
                 id: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
-                trackCount: FfiConverterInt64.read(from: &buf)
+                trackCount: FfiConverterInt64.read(from: &buf), 
+                owned: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -7775,6 +7841,7 @@ public struct FfiConverterTypeOwnPlaylist: FfiConverterRustBuffer {
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterInt64.write(value.trackCount, into: &buf)
+        FfiConverterBool.write(value.owned, into: &buf)
     }
 }
 
@@ -7939,6 +8006,209 @@ public func FfiConverterTypePlaylist_lift(_ buf: RustBuffer) throws -> Playlist 
 #endif
 public func FfiConverterTypePlaylist_lower(_ value: Playlist) -> RustBuffer {
     return FfiConverterTypePlaylist.lower(value)
+}
+
+
+/**
+ * A person who can edit a playlist.
+ */
+public struct PlaylistCollaborator: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    public var isOwner: Bool
+    public var isYou: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, isOwner: Bool, isYou: Bool) {
+        self.id = id
+        self.name = name
+        self.isOwner = isOwner
+        self.isYou = isYou
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PlaylistCollaborator: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePlaylistCollaborator: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PlaylistCollaborator {
+        return
+            try PlaylistCollaborator(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                isOwner: FfiConverterBool.read(from: &buf), 
+                isYou: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PlaylistCollaborator, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterBool.write(value.isOwner, into: &buf)
+        FfiConverterBool.write(value.isYou, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePlaylistCollaborator_lift(_ buf: RustBuffer) throws -> PlaylistCollaborator {
+    return try FfiConverterTypePlaylistCollaborator.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePlaylistCollaborator_lower(_ value: PlaylistCollaborator) -> RustBuffer {
+    return FfiConverterTypePlaylistCollaborator.lower(value)
+}
+
+
+/**
+ * An invitation to share.
+ */
+public struct PlaylistInvite: Equatable, Hashable {
+    /**
+     * The link to share: `https://tidal.com/playlist/<id>/invite?code=<code>`.
+     */
+    public var link: String
+    public var expiresAtUnix: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The link to share: `https://tidal.com/playlist/<id>/invite?code=<code>`.
+         */link: String, expiresAtUnix: Int64) {
+        self.link = link
+        self.expiresAtUnix = expiresAtUnix
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PlaylistInvite: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePlaylistInvite: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PlaylistInvite {
+        return
+            try PlaylistInvite(
+                link: FfiConverterString.read(from: &buf), 
+                expiresAtUnix: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PlaylistInvite, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.link, into: &buf)
+        FfiConverterInt64.write(value.expiresAtUnix, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePlaylistInvite_lift(_ buf: RustBuffer) throws -> PlaylistInvite {
+    return try FfiConverterTypePlaylistInvite.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePlaylistInvite_lower(_ value: PlaylistInvite) -> RustBuffer {
+    return FfiConverterTypePlaylistInvite.lower(value)
+}
+
+
+/**
+ * What an invitation leads to, to show before joining.
+ */
+public struct PlaylistInvitePreview: Equatable, Hashable {
+    public var inviteId: String
+    public var playlistId: String
+    public var name: String
+    public var trackCount: Int64
+    /**
+     * Empty when TIDAL names no owner.
+     */
+    public var ownerName: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(inviteId: String, playlistId: String, name: String, trackCount: Int64, 
+        /**
+         * Empty when TIDAL names no owner.
+         */ownerName: String) {
+        self.inviteId = inviteId
+        self.playlistId = playlistId
+        self.name = name
+        self.trackCount = trackCount
+        self.ownerName = ownerName
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PlaylistInvitePreview: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePlaylistInvitePreview: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PlaylistInvitePreview {
+        return
+            try PlaylistInvitePreview(
+                inviteId: FfiConverterString.read(from: &buf), 
+                playlistId: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                trackCount: FfiConverterInt64.read(from: &buf), 
+                ownerName: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PlaylistInvitePreview, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.inviteId, into: &buf)
+        FfiConverterString.write(value.playlistId, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterInt64.write(value.trackCount, into: &buf)
+        FfiConverterString.write(value.ownerName, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePlaylistInvitePreview_lift(_ buf: RustBuffer) throws -> PlaylistInvitePreview {
+    return try FfiConverterTypePlaylistInvitePreview.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePlaylistInvitePreview_lower(_ value: PlaylistInvitePreview) -> RustBuffer {
+    return FfiConverterTypePlaylistInvitePreview.lower(value)
 }
 
 
@@ -11169,6 +11439,30 @@ fileprivate struct FfiConverterOptionTypeHandoffElsewhere: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeInviteLink: FfiConverterRustBuffer {
+    typealias SwiftType = InviteLink?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeInviteLink.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeInviteLink.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeLastFmSession: FfiConverterRustBuffer {
     typealias SwiftType = LastFmSession?
 
@@ -11985,6 +12279,31 @@ fileprivate struct FfiConverterSequenceTypePlaylist: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypePlaylistCollaborator: FfiConverterRustBuffer {
+    typealias SwiftType = [PlaylistCollaborator]
+
+    public static func write(_ value: [PlaylistCollaborator], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePlaylistCollaborator.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PlaylistCollaborator] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PlaylistCollaborator]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePlaylistCollaborator.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeRecentItem: FfiConverterRustBuffer {
     typealias SwiftType = [RecentItem]
 
@@ -12294,6 +12613,85 @@ public func startDeviceLogin()async throws  -> DeviceLogin  {
             completeFunc: ffi_tonearm_ffi_rust_future_complete_u64,
             freeFunc: ffi_tonearm_ffi_rust_future_free_u64,
             liftFunc: FfiConverterTypeDeviceLogin_lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+/**
+ * Creates an invitation to one of the user's own playlists.
+ */
+public func createPlaylistInvite(playlistId: String)async throws  -> PlaylistInvite  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_func_create_playlist_invite(FfiConverterString.lower(playlistId)
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypePlaylistInvite_lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+/**
+ * Joins the playlist and adds it to the collection. Joining again is harmless.
+ */
+public func joinPlaylist(inviteId: String, playlistId: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_func_join_playlist(FfiConverterString.lower(inviteId),FfiConverterString.lower(playlistId)
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_void,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_void,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+/**
+ * The invitation link in pasted text, `None` when there is none.
+ */
+public func parseInviteLink(text: String) -> InviteLink?  {
+    return try!  FfiConverterOptionTypeInviteLink.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_func_parse_invite_link(
+        FfiConverterString.lower(text),uniffiCallStatus
+    )
+})
+}
+/**
+ * The owners of a playlist, then its other collaborators.
+ */
+public func playlistCollaborators(playlistId: String)async throws  -> [PlaylistCollaborator]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_func_playlist_collaborators(FfiConverterString.lower(playlistId)
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypePlaylistCollaborator.lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+/**
+ * Looks up the invitation with this code (from [`parse_invite_link`]).
+ */
+public func playlistInvitePreview(code: String)async throws  -> PlaylistInvitePreview  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_func_playlist_invite_preview(FfiConverterString.lower(code)
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypePlaylistInvitePreview_lift,
             errorHandler: FfiConverterTypeFfiError_lift
         )
 }
@@ -12632,7 +13030,7 @@ public func isFavourite(kind: FavouriteKind, id: String)async throws  -> Bool  {
         )
 }
 /**
- * The user's own playlists (targets of "Add to playlist").
+ * The playlists the user can edit, its own then those it joined as a collaborator (targets of "Add to playlist").
  */
 public func ownPlaylists()async throws  -> [OwnPlaylist]  {
     return
@@ -13156,6 +13554,21 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_func_start_device_login() != 8078) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_tonearm_ffi_checksum_func_create_playlist_invite() != 28075) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_join_playlist() != 8977) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_parse_invite_link() != 16656) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_playlist_collaborators() != 42145) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_playlist_invite_preview() != 8297) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_tonearm_ffi_checksum_func_automatic_country() != 54933) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -13246,7 +13659,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_func_is_favourite() != 22826) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_func_own_playlists() != 9839) {
+    if (uniffi_tonearm_ffi_checksum_func_own_playlists() != 22884) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_playlist() != 36536) {
