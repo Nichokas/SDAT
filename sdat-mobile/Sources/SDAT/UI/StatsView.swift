@@ -55,28 +55,28 @@ struct StatsPageView: View {
     @ViewBuilder
     private func loaded(_ o: StatsOverview) -> some View {
         SummaryCard(overview: o, selection: selection)
-        QuickFacts(overview: o, details: page.details, selection: selection)
-        LoadCard(title: "Listening clock", state: page.details, height: 270, retry: { retry(.details) }) { d in
-            ClockCard(details: d)
+        QuickFacts(overview: o, listening: page.listening, selection: selection)
+        LoadCard(title: "Listening clock", state: page.listening, height: 270, retry: { retry(.listening) }) { l in
+            ClockCard(listening: l)
         }
-        LoadCard(title: "Genres", state: page.details, retry: { retry(.details) }) { d in
-            GenresCard(details: d, kind: selection.kind, current: selection.offset == 0)
+        LoadCard(title: "Genres", state: page.genres, retry: { retry(.genres) }) { g in
+            GenresCard(genres: g, kind: selection.kind, current: selection.offset == 0)
         }
         TopArtists(items: o.topArtists)
         TopAlbums(items: o.topAlbums)
         TopTracks(items: o.topTracks)
-        LoadCard(title: "Discoveries", state: page.details, retry: { retry(.details) }) { d in
+        LoadCard(title: "Discoveries", state: page.discovery, retry: { retry(.discovery) }) { d in
             DiscoveriesCard(discoveries: d.discoveries, selection: selection)
         }
         .padding(.top, 8)
-        LoadCard(title: "Listening fingerprint", state: page.details, height: 220, retry: { retry(.details) }) { d in
+        LoadCard(title: "Listening fingerprint", state: page.discovery, height: 220, retry: { retry(.discovery) }) { d in
             FingerprintCard(metrics: d.fingerprint, selection: selection)
         }
-        LoadCard(title: "Music by decade", state: page.details, retry: { retry(.details) }) { d in
-            DecadesCard(decades: d.decades)
+        LoadCard(title: "Music by decade", state: page.decades, retry: { retry(.decades) }) { d in
+            DecadesCard(decades: d)
         }
-        LoadCard(title: "Mainstream score", state: page.details, height: 40, retry: { retry(.details) }) { d in
-            MainstreamCard(mainstream: d.mainstream, selection: selection)
+        LoadCard(title: "Mainstream score", state: page.mainstream, height: 40, retry: { retry(.mainstream) }) { m in
+            MainstreamCard(mainstream: m, selection: selection)
         }
         LoadCard(title: friendsTitle, state: page.leaderboard, height: 180, retry: { retry(.leaderboard) }) { lb in
             FriendsCard(title: friendsTitle, leaderboard: lb)
@@ -203,7 +203,7 @@ private struct SummaryCard: View {
 
 private struct QuickFacts: View {
     let overview: StatsOverview
-    let details: Load<StatsDetails>
+    let listening: Load<StatsListening>
     let selection: StatsSelection
 
     var body: some View {
@@ -211,14 +211,14 @@ private struct QuickFacts: View {
         StatsCard {
             LazyVGrid(columns: cols, alignment: .leading, spacing: 16) {
                 Fact(icon: "headphones", label: "Listening time",
-                     value: fromDetails { StatsFmt.duration($0.listeningSecs) },
-                     sub: fromDetails { "\(selection.previousTitle) \(StatsFmt.duration($0.previousListeningSecs))" })
+                     value: fromListening { StatsFmt.duration($0.listeningSecs) },
+                     sub: fromListening { "\(selection.previousTitle) \(StatsFmt.duration($0.previousListeningSecs))" })
                 Fact(icon: "chart.bar", label: "Daily average", value: average(overview.scrobbles.value, overview.range),
                      sub: "scrobbles · \(selection.previousName) \(average(overview.scrobbles.previous, overview.previousRange))")
                 mostActive
                 Fact(icon: "clock", label: "Busiest hour",
-                     value: fromDetails { d in StatsFmt.peak(d.hours).map(StatsFmt.hour) ?? "–" },
-                     sub: fromDetails { d in StatsFmt.peak(d.hours).map { StatsFmt.scrobbles(d.hours[$0]) } ?? "" })
+                     value: fromListening { d in StatsFmt.peak(d.hours).map(StatsFmt.hour) ?? "–" },
+                     sub: fromListening { d in StatsFmt.peak(d.hours).map { StatsFmt.scrobbles(d.hours[$0]) } ?? "" })
             }
         }
     }
@@ -241,9 +241,9 @@ private struct QuickFacts: View {
         (Int(scrobbles) / StatsFmt.days(range)).formatted()
     }
 
-    /// `nil` keeps the placeholder while the details load; a dash stands in when they failed.
-    private func fromDetails(_ f: (StatsDetails) -> String) -> String? {
-        switch details {
+    /// `nil` keeps the placeholder while the listening loads; a dash stands in when it failed.
+    private func fromListening(_ f: (StatsListening) -> String) -> String? {
+        switch listening {
         case .loading: nil
         case .failed: "–"
         case .loaded(let d): f(d)
@@ -272,17 +272,17 @@ private struct Fact: View {
 }
 
 private struct ClockCard: View {
-    let details: StatsDetails
+    let listening: StatsListening
 
     var body: some View {
-        let peak = StatsFmt.peak(details.hours)
+        let peak = StatsFmt.peak(listening.hours)
         StatsCard(spacing: 4) {
             CardHeader(title: "Listening clock",
-                       detail: peak.map { "Busiest \(StatsFmt.hourSpan($0)) · \(details.hours[$0].formatted())" })
-            ClockFace(hours: details.hours)
+                       detail: peak.map { "Busiest \(StatsFmt.hourSpan($0)) · \(listening.hours[$0].formatted())" })
+            ClockFace(hours: listening.hours)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
-            if details.hoursSampled {
+            if listening.hoursSampled {
                 Text("From a sample of this period's scrobbles.").font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -290,32 +290,32 @@ private struct ClockCard: View {
 }
 
 private struct GenresCard: View {
-    let details: StatsDetails
+    let genres: StatsGenres
     let kind: StatsPeriodKind
     let current: Bool
 
     var body: some View {
         StatsCard(spacing: 10) {
-            CardHeader(title: "Genres", detail: "Last \(details.genrePoints.count) \(kind.noun)s")
-            if details.genres.isEmpty {
+            CardHeader(title: "Genres", detail: "Last \(genres.points.count) \(kind.noun)s")
+            if genres.series.isEmpty {
                 Text("Last.fm has no tags for these artists yet.").font(.subheadline).foregroundStyle(.secondary)
             } else {
-                GenreChart(points: details.genrePoints, genres: details.genres)
+                GenreChart(points: genres.points, genres: genres.series)
                 HStack {
-                    if let first = details.genrePoints.first { Text(start(first)) }
+                    if let first = genres.points.first { Text(start(first)) }
                     Spacer()
                     if current {
                         Text("This \(kind.noun)")
-                    } else if let last = details.genrePoints.last {
+                    } else if let last = genres.points.last {
                         Text(start(last))
                     }
                 }
                 .font(.caption).foregroundStyle(.secondary)
                 FlowLayout(spacing: 14) {
-                    ForEach(details.genres.indices, id: \.self) { i in
+                    ForEach(genres.series.indices, id: \.self) { i in
                         HStack(spacing: 6) {
                             Circle().fill(StatsPalette.series[i % StatsPalette.series.count]).frame(width: 8, height: 8)
-                            Text(details.genres[i].name)
+                            Text(genres.series[i].name)
                         }
                         .font(.footnote).foregroundStyle(.secondary)
                     }

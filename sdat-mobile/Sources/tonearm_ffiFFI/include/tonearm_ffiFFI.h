@@ -1344,9 +1344,29 @@ int8_t uniffi_tonearm_ffi_fn_func_should_scrobble(uint64_t listened_secs, uint32
 uint64_t uniffi_tonearm_ffi_fn_func_lastfm_leaderboard(RustBuffer user, RustBuffer period
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_DETAILS
-#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_DETAILS
-uint64_t uniffi_tonearm_ffi_fn_func_lastfm_stats_details(RustBuffer user, RustBuffer period
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_DECADES
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_DECADES
+uint64_t uniffi_tonearm_ffi_fn_func_lastfm_stats_decades(RustBuffer user, RustBuffer period
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_DISCOVERY
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_DISCOVERY
+uint64_t uniffi_tonearm_ffi_fn_func_lastfm_stats_discovery(RustBuffer user, RustBuffer period
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_GENRES
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_GENRES
+uint64_t uniffi_tonearm_ffi_fn_func_lastfm_stats_genres(RustBuffer user, RustBuffer period
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_LISTENING
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_LISTENING
+uint64_t uniffi_tonearm_ffi_fn_func_lastfm_stats_listening(RustBuffer user, RustBuffer period
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_MAINSTREAM
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_MAINSTREAM
+uint64_t uniffi_tonearm_ffi_fn_func_lastfm_stats_mainstream(RustBuffer user, RustBuffer period
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_OVERVIEW
@@ -2033,9 +2053,33 @@ uint16_t uniffi_tonearm_ffi_checksum_func_lastfm_leaderboard(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_STATS_DETAILS
-#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_STATS_DETAILS
-uint16_t uniffi_tonearm_ffi_checksum_func_lastfm_stats_details(void
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_STATS_DECADES
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_STATS_DECADES
+uint16_t uniffi_tonearm_ffi_checksum_func_lastfm_stats_decades(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_STATS_DISCOVERY
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_STATS_DISCOVERY
+uint16_t uniffi_tonearm_ffi_checksum_func_lastfm_stats_discovery(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_STATS_GENRES
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_STATS_GENRES
+uint16_t uniffi_tonearm_ffi_checksum_func_lastfm_stats_genres(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_STATS_LISTENING
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_STATS_LISTENING
+uint16_t uniffi_tonearm_ffi_checksum_func_lastfm_stats_listening(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_STATS_MAINSTREAM
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_STATS_MAINSTREAM
+uint16_t uniffi_tonearm_ffi_checksum_func_lastfm_stats_mainstream(void
     
 );
 #endif

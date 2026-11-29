@@ -15,16 +15,20 @@ struct StatsSelection: Hashable {
     var offset: UInt32 = 0
 }
 
-/// Everything shown for one user and period. The overview loads first; details and the leaderboard
-/// load together once it is in.
+/// Everything shown for one user and period.
 struct StatsPage {
     var overview: Load<StatsOverview> = .loading
-    var details: Load<StatsDetails> = .loading
+    var listening: Load<StatsListening> = .loading
+    var genres: Load<StatsGenres> = .loading
+    var discovery: Load<StatsDiscovery> = .loading
+    var decades: Load<[Decade]> = .loading
+    var mainstream: Load<Mainstream> = .loading
     var leaderboard: Load<Leaderboard> = .loading
     var updatedAt: Date?
 }
 
-enum StatsSection { case overview, details, leaderboard }
+/// In page order, which is the order they load in.
+enum StatsSection: CaseIterable { case overview, listening, genres, discovery, decades, mainstream, leaderboard }
 
 /// Stats per user and period, kept in memory while the app runs. Pull to refresh loads one again.
 @MainActor @Observable
@@ -77,16 +81,11 @@ final class StatsStore {
 
     func retry(_ section: StatsSection, _ user: String) {
         let key = self.key(for: user)
-        switch section {
-        case .overview:
+        if section == .overview {
             pages[key] = StatsPage()
             Task { await run(key) }
-        case .details:
-            pages[key]?.details = .loading
-            Task { _ = await fetch(key, \.details, lastfmStatsDetails(user:period:)) }
-        case .leaderboard:
-            pages[key]?.leaderboard = .loading
-            Task { _ = await fetch(key, \.leaderboard, lastfmLeaderboard(user:period:)) }
+        } else {
+            Task { _ = await load(section, key, fromScratch: true) }
         }
     }
 
@@ -96,17 +95,30 @@ final class StatsStore {
         selection = StatsSelection()
     }
 
+    /// One section after the other: the core sends only a few Last.fm requests at a time, so the cards
+    /// further up would otherwise wait for lookups made for the ones below.
     private func run(_ key: Key) async {
-        guard await fetch(key, \.overview, lastfmStatsOverview(user:period:)) else { return }
+        guard await load(.overview, key) else { return }
         pages[key]?.updatedAt = Date()
-        let details = Task { await fetch(key, \.details, lastfmStatsDetails(user:period:)) }
-        let leaderboard = Task { await fetch(key, \.leaderboard, lastfmLeaderboard(user:period:)) }
-        _ = await (details.value, leaderboard.value)
+        for section in StatsSection.allCases.dropFirst() { _ = await load(section, key) }
+    }
+
+    private func load(_ section: StatsSection, _ key: Key, fromScratch: Bool = false) async -> Bool {
+        switch section {
+        case .overview: return await fetch(key, \.overview, fromScratch, lastfmStatsOverview(user:period:))
+        case .listening: return await fetch(key, \.listening, fromScratch, lastfmStatsListening(user:period:))
+        case .genres: return await fetch(key, \.genres, fromScratch, lastfmStatsGenres(user:period:))
+        case .discovery: return await fetch(key, \.discovery, fromScratch, lastfmStatsDiscovery(user:period:))
+        case .decades: return await fetch(key, \.decades, fromScratch, lastfmStatsDecades(user:period:))
+        case .mainstream: return await fetch(key, \.mainstream, fromScratch, lastfmStatsMainstream(user:period:))
+        case .leaderboard: return await fetch(key, \.leaderboard, fromScratch, lastfmLeaderboard(user:period:))
+        }
     }
 
     /// Stores the answer in `section`. A failed refresh keeps the data already shown and flashes the error.
-    private func fetch<T>(_ key: Key, _ section: WritableKeyPath<StatsPage, Load<T>>,
+    private func fetch<T>(_ key: Key, _ section: WritableKeyPath<StatsPage, Load<T>>, _ fromScratch: Bool,
                           _ call: (String, StatsPeriod) async throws -> T) async -> Bool {
+        if fromScratch { pages[key]?[keyPath: section] = .loading }
         requests &+= 1
         let request = requests
         latest[key, default: [:]][section] = request
