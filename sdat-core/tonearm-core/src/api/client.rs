@@ -663,7 +663,7 @@ pub fn favourite_remove(user_id: &str, kind: &str, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// One of the signed-in user's own (editable) playlists.
+/// A playlist the signed-in user can edit: one it owns or collaborates on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnPlaylist {
     pub id: String,
@@ -707,9 +707,8 @@ pub fn parse_own_playlists(bytes: &[u8]) -> Result<CursorPage<openapi::PlaylistD
     Ok((r.data.into_iter().filter(|p| p.type_ == "playlists" && !p.id.is_empty()).collect(), next))
 }
 
-/// One page of the playlists the account owns (read-only).
-pub fn owned_playlists_page(account: &Account, cursor: Option<String>) -> Result<CursorPage<openapi::PlaylistData>> {
-    let mut q = vec![("filter[owners.id]", "me".to_owned())];
+fn playlists_page(account: &Account, filter: &'static str, cursor: Option<String>) -> Result<CursorPage<openapi::PlaylistData>> {
+    let mut q = vec![(filter, "me".to_owned())];
     q.extend(cursor_query(cursor));
     let resp = account.send(&Method::GET, &openapi("/v2/playlists"), &q, |rb| rb)?;
     if resp.status() != StatusCode::OK {
@@ -718,11 +717,37 @@ pub fn owned_playlists_page(account: &Account, cursor: Option<String>) -> Result
     parse_own_playlists(&resp.bytes()?)
 }
 
-/// Lists the playlists owned by the signed-in user (read-only).
+/// One page of the playlists the account owns (read-only).
+pub fn owned_playlists_page(account: &Account, cursor: Option<String>) -> Result<CursorPage<openapi::PlaylistData>> {
+    playlists_page(account, "filter[owners.id]", cursor)
+}
+
+/// One page of the playlists the account collaborates on, the ones it joined by invite.
+pub fn collaborator_playlists_page(account: &Account, cursor: Option<String>) -> Result<CursorPage<openapi::PlaylistData>> {
+    playlists_page(account, "filter[collaborators.id]", cursor)
+}
+
+/// The owned playlists, then the joined ones the owned list does not repeat.
+fn editable_playlists(owned: Vec<openapi::PlaylistData>, joined: Vec<openapi::PlaylistData>) -> Vec<OwnPlaylist> {
+    let mut seen = std::collections::HashSet::new();
+    owned
+        .into_iter()
+        .chain(joined)
+        .filter(|p| seen.insert(p.id.clone()))
+        .map(|p| OwnPlaylist { id: p.id, name: p.attributes.name, number_of_items: p.attributes.number_of_items })
+        .collect()
+}
+
+/// Lists the playlists the signed-in user can edit: the ones it owns, then the ones it collaborates on.
 pub fn own_playlists() -> Result<Vec<OwnPlaylist>> {
     let account = account()?;
-    let playlists = all_pages(|cursor| owned_playlists_page(&account, cursor))?;
-    Ok(playlists.into_iter().map(|p| OwnPlaylist { id: p.id, name: p.attributes.name, number_of_items: p.attributes.number_of_items }).collect())
+    let owned = all_pages(|cursor| owned_playlists_page(&account, cursor))?;
+    // Without the joined playlists the owned ones still are valid "Add to playlist" targets.
+    let joined = all_pages(|cursor| collaborator_playlists_page(&account, cursor)).unwrap_or_else(|e| {
+        log::warn!("listing collaborator playlists: {e}");
+        Vec::new()
+    });
+    Ok(editable_playlists(owned, joined))
 }
 
 /// One page of the IDs of the tracks in a playlist, in playlist order; videos are left out.
@@ -973,6 +998,13 @@ mod playlist_tests {
         let (list, next) = parse_own_playlists(br#"{"data":[],"links":{"self":"/playlists"}}"#).unwrap();
         assert!(list.is_empty());
         assert!(next.is_none());
+    }
+
+    #[test]
+    fn editable_playlists_list_owned_first_without_repeats() {
+        let playlist = |id: &str, name: &str| openapi::PlaylistData { id: id.into(), attributes: openapi::PlaylistAttributes { name: name.into(), ..Default::default() }, ..Default::default() };
+        let all = editable_playlists(vec![playlist("a", "Mine"), playlist("b", "Also mine")], vec![playlist("c", "Joined"), playlist("a", "Mine, as collaborator")]);
+        assert_eq!(all.iter().map(|p| (p.id.as_str(), p.name.as_str())).collect::<Vec<_>>(), [("a", "Mine"), ("b", "Also mine"), ("c", "Joined")]);
     }
 
     #[test]
