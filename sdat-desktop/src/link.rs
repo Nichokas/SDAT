@@ -1,6 +1,7 @@
-//! Command-line / URL arguments: `sdat://join/<ticket>`, `tidal://track/<id>`
-//! or an in-app route.
+//! Command-line / URL arguments: `sdat://` links, `tidal://track/<id>` or an
+//! in-app route.
 
+use tonearm_core::link::{Link, LinkError};
 use tonearm_core::live::ticket::{SCHEME_PREFIX, Ticket, TicketError};
 
 /// What a URL passed on the command line (or by the desktop's scheme
@@ -9,10 +10,10 @@ use tonearm_core::live::ticket::{SCHEME_PREFIX, Ticket, TicketError};
 pub enum Arg {
     /// A Listen Together invitation; holds the normalized `sdat://join/` URL.
     Join(String),
-    /// An `sdat://` URL that is not a usable invitation.
-    BadInvitation(TicketError),
-    /// `tidal://track/<id>`.
-    TidalTrack(String),
+    /// An `sdat://` URL this app cannot open.
+    BadLink(LinkError),
+    /// A track id to play.
+    Play(String),
     /// Anything else is an in-app route.
     Route(String),
 }
@@ -24,16 +25,18 @@ fn has_prefix(s: &str, prefix: &str) -> bool {
 /// Classifies one URL argument.
 pub fn classify(arg: &str) -> Arg {
     let s = arg.trim();
-    if has_prefix(s, "sdat://") {
-        return match parse_invitation(s) {
-            Ok(url) => Arg::Join(url),
-            Err(e) => Arg::BadInvitation(e),
-        };
+    match Link::parse(s) {
+        Ok(Link::Join(t)) => Arg::Join(t.to_url()),
+        Ok(Link::Track(id)) => Arg::Play(id),
+        Ok(Link::Album(id)) => Arg::Route(format!("album/{id}")),
+        Ok(Link::Artist(id)) => Arg::Route(format!("artist/{id}")),
+        Ok(Link::Playlist(id)) => Arg::Route(format!("playlist/{id}")),
+        Err(LinkError::NotSdat) => match s.strip_prefix("tidal://track/") {
+            Some(id) => Arg::Play(id.to_string()),
+            None => Arg::Route(s.to_string()),
+        },
+        Err(e) => Arg::BadLink(e),
     }
-    if let Some(id) = s.strip_prefix("tidal://track/") {
-        return Arg::TidalTrack(id.to_string());
-    }
-    Arg::Route(s.to_string())
 }
 
 /// Validates pasted text or a URL and returns the canonical
@@ -84,26 +87,35 @@ mod tests {
 
     #[test]
     fn other_sdat_urls_are_not_invitations() {
-        assert_eq!(classify("sdat://settings"), Arg::BadInvitation(TicketError::NotInvitation));
+        assert_eq!(parse_invitation("sdat://track/1"), Err(TicketError::NotInvitation));
         assert_eq!(parse_invitation("https://example.com/join/abc"), Err(TicketError::NotInvitation));
     }
 
     #[test]
     fn damaged_invitation() {
-        assert_eq!(classify("sdat://join/"), Arg::BadInvitation(TicketError::Malformed));
-        assert_eq!(classify("sdat://join/!!!"), Arg::BadInvitation(TicketError::Malformed));
+        assert_eq!(classify("sdat://join/"), Arg::BadLink(LinkError::Invitation(TicketError::Malformed)));
+        assert_eq!(classify("sdat://join/!!!"), Arg::BadLink(LinkError::Invitation(TicketError::Malformed)));
     }
 
     #[test]
     fn newer_protocol_is_rejected() {
         let mut t = ticket();
         t.v = tonearm_core::live::PROTO_VERSION + 1;
-        assert_eq!(classify(&t.to_url()), Arg::BadInvitation(TicketError::TooNew));
+        assert_eq!(classify(&t.to_url()), Arg::BadLink(LinkError::Invitation(TicketError::TooNew)));
+    }
+
+    #[test]
+    fn sdat_links_open_their_page() {
+        assert_eq!(classify("sdat://track/7"), Arg::Play("7".into()));
+        assert_eq!(classify("sdat://album/42"), Arg::Route("album/42".into()));
+        assert_eq!(classify("sdat://artist/3"), Arg::Route("artist/3".into()));
+        assert_eq!(classify("sdat://playlist/ab-12"), Arg::Route("playlist/ab-12".into()));
+        assert_eq!(classify("sdat://settings"), Arg::BadLink(LinkError::Unsupported));
     }
 
     #[test]
     fn existing_arguments_keep_working() {
-        assert_eq!(classify("tidal://track/12345"), Arg::TidalTrack("12345".into()));
+        assert_eq!(classify("tidal://track/12345"), Arg::Play("12345".into()));
         assert_eq!(classify("album/42"), Arg::Route("album/42".into()));
     }
 }
