@@ -82,11 +82,18 @@ class StatsFormatTest {
         assertEquals(42u, StatsFmt.dailyAverage(42u, week, at(2026, 11, 23)))
     }
 
+    @Test fun comparisonsNameThePeriodBeforeTheSelectedOne() {
+        assertEquals("Last week", StatsFmt.previous(StatsPeriodKind.WEEK, 0u))
+        assertEquals("Previous month", StatsFmt.previous(StatsPeriodKind.MONTH, 1u))
+        assertEquals("Previous year", StatsFmt.previous(StatsPeriodKind.YEAR, 3u))
+    }
+
     @Test fun scoreChangesNameThePreviousPeriod() {
-        assertEquals("Same as last week", StatsFmt.scoreChange(47.2f, 46.9f, StatsPeriodKind.WEEK))
-        assertEquals("Up 5 from last month", StatsFmt.scoreChange(52f, 47f, StatsPeriodKind.MONTH))
-        assertEquals("Down 3 from last year", StatsFmt.scoreChange(44f, 47f, StatsPeriodKind.YEAR))
-        assertNull(StatsFmt.scoreChange(44f, null, StatsPeriodKind.YEAR))
+        assertEquals("Same as last week", StatsFmt.scoreChange(47.2f, 46.9f, StatsPeriodKind.WEEK, 0u))
+        assertEquals("Up 5 from last month", StatsFmt.scoreChange(52f, 47f, StatsPeriodKind.MONTH, 0u))
+        assertEquals("Down 3 from last year", StatsFmt.scoreChange(44f, 47f, StatsPeriodKind.YEAR, 0u))
+        assertEquals("Down 5 from previous week", StatsFmt.scoreChange(40f, 45f, StatsPeriodKind.WEEK, 2u))
+        assertNull(StatsFmt.scoreChange(44f, null, StatsPeriodKind.YEAR, 0u))
     }
 
     @Test fun anUnknownLastFmNameAsksToConnect() {
@@ -123,7 +130,7 @@ class LeaderboardTest {
     }
 
     @Test fun theStandingSaysWhoIsAheadAndHowFar() {
-        val s = standing(ranking(entries, RankBy.Scrobbles), RankBy.Scrobbles, StatsPeriodKind.WEEK)!!
+        val s = standing(ranking(entries, RankBy.Scrobbles), RankBy.Scrobbles, StatsPeriodKind.WEEK, 0u)!!
         assertEquals("3rd", s.place)
         assertEquals("You’re 3rd of 4", s.headline)
         assertEquals("Up 2 places since last week", s.movement)
@@ -131,7 +138,7 @@ class LeaderboardTest {
     }
 
     @Test fun theLeaderIsAheadOfTheSecond() {
-        val s = standing(ranking(entries, RankBy.Artists), RankBy.Artists, StatsPeriodKind.MONTH)!!
+        val s = standing(ranking(entries, RankBy.Artists), RankBy.Artists, StatsPeriodKind.MONTH, 0u)!!
         assertEquals("1st", s.place)
         assertNull(s.movement)
         assertEquals("Ahead of Sam by 24 artists", s.gap)
@@ -139,15 +146,20 @@ class LeaderboardTest {
 
     @Test fun aTieSaysSo() {
         val tied = listOf(friend("Ana", 10, 5, 1, 1), friend("rj", 10, 5, 2, 3, you = true))
-        val s = standing(ranking(tied, RankBy.Scrobbles), RankBy.Scrobbles, StatsPeriodKind.WEEK)!!
+        val s = standing(ranking(tied, RankBy.Scrobbles), RankBy.Scrobbles, StatsPeriodKind.WEEK, 0u)!!
         assertEquals("Tied with Ana", s.gap)
         assertEquals("Up 1 place since last week", s.movement)
     }
 
     @Test fun aloneThereIsNobodyToCompareWith() {
-        val s = standing(ranking(listOf(friend("rj", 10, 5, 1, 1, you = true)), RankBy.Scrobbles), RankBy.Scrobbles, StatsPeriodKind.WEEK)!!
+        val s = standing(ranking(listOf(friend("rj", 10, 5, 1, 1, you = true)), RankBy.Scrobbles), RankBy.Scrobbles, StatsPeriodKind.WEEK, 0u)!!
         assertEquals("Same place as last week", s.movement)
         assertNull(s.gap)
+    }
+
+    @Test fun anEarlierPeriodsMovementIsSinceThePeriodBeforeIt() {
+        val s = standing(ranking(entries, RankBy.Scrobbles), RankBy.Scrobbles, StatsPeriodKind.WEEK, 3u)!!
+        assertEquals("Up 2 places since previous week", s.movement)
     }
 
     @Test fun thePreviewKeepsTheUserInItsLastRow() {

@@ -128,7 +128,7 @@ fun LeaderboardPage(
             is Load.Failed -> item(key = "failed") { PageError(leaderboard.message, onRetry) }
             is Load.Ready -> {
                 val rows = ranking(leaderboard.value.entries, rankBy)
-                standing(rows, rankBy, selection.kind)?.let { s -> item(key = "standing") { StandingCard(s) } }
+                standing(rows, rankBy, selection.kind, selection.offset)?.let { s -> item(key = "standing") { StandingCard(s) } }
                 val lead = rows.firstOrNull()?.value?.takeIf { it > 0u } ?: 1u
                 // Prefixed: a Last.fm name like "standing" would collide with the section keys and crash the list.
                 rows.forEach { row -> item(key = "friend:${row.friend.name}") { RankRow(row, lead, rankBy) } }

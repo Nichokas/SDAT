@@ -158,17 +158,17 @@ private fun LazyListScope.statsSections(
     onLeaderboard: () -> Unit,
 ) {
     val kind = selection.kind
-    item(key = "summary") { Summary(kind, overview, clock) }
-    item(key = "facts") { Facts(kind, overview, sections.listening, clock) }
+    item(key = "summary") { Summary(selection, overview, clock) }
+    item(key = "facts") { Facts(selection, overview, sections.listening, clock) }
     item(key = "clock") { Section(sections.listening, "Listening clock", 270.dp, onRetry) { ClockCard(kind, it, clock) } }
     item(key = "genres") { Section(sections.genres, "Genres", 150.dp, onRetry) { GenresCard(kind, it) } }
     if (overview.topArtists.isNotEmpty()) item(key = "artists") { TopList("Top artists", overview.topArtists) { ArtistItem(it) } }
     if (overview.topAlbums.isNotEmpty()) item(key = "albums") { AlbumShelf(overview.topAlbums) }
     if (overview.topTracks.isNotEmpty()) item(key = "tracks") { TopList("Top tracks", overview.topTracks) { TrackItem(it) } }
     item(key = "discoveries") { Section(sections.discovery, "Discoveries", 120.dp, onRetry) { DiscoveriesCard(kind, it) } }
-    item(key = "fingerprint") { Section(sections.discovery, "Listening fingerprint", 260.dp, onRetry) { FingerprintCard(kind, it) } }
+    item(key = "fingerprint") { Section(sections.discovery, "Listening fingerprint", 260.dp, onRetry) { FingerprintCard(selection, it) } }
     item(key = "decades") { Section(sections.decades, "Music by decade", 160.dp, onRetry) { DecadesCard(it) } }
-    item(key = "mainstream") { Section(sections.mainstream, "Mainstream score", 90.dp, onRetry) { MainstreamCard(kind, it) } }
+    item(key = "mainstream") { Section(sections.mainstream, "Mainstream score", 90.dp, onRetry) { MainstreamCard(selection, it) } }
     item(key = "friends") { Section(sections.leaderboard, "Friends", 210.dp, onRetry) { FriendsCard(it, onLeaderboard) } }
     val matches = sections.leaderboard
     if (matches !is Load.Ready || matches.value.matches.isNotEmpty()) {
@@ -286,7 +286,8 @@ private fun OverviewSkeleton() {
 }
 
 @Composable
-private fun Summary(kind: StatsPeriodKind, overview: StatsOverview, clock: StatsClock) {
+private fun Summary(selection: StatsSelection, overview: StatsOverview, clock: StatsClock) {
+    val kind = selection.kind
     val colors = SdatTheme.colors
     val scrobbles = overview.scrobbles
     StatsCard(null, padding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp)) {
@@ -295,7 +296,7 @@ private fun Summary(kind: StatsPeriodKind, overview: StatsOverview, clock: Stats
                 Text(StatsFmt.count(scrobbles.value), style = SdatType.largeTitle, color = colors.content)
                 Text(if (scrobbles.value == 1u) "scrobble" else "scrobbles", style = SdatType.subheadline, color = colors.secondaryContent)
             }
-            StatsFmt.change(scrobbles.value, scrobbles.previous)?.let { ChangePill(it, kind) }
+            StatsFmt.change(scrobbles.value, scrobbles.previous)?.let { ChangePill(it, StatsFmt.previous(kind, selection.offset)) }
         }
         val labels = overview.buckets.map { StatsFmt.bucketLabel(kind, it.from, clock.zone) }
         val busiest = overview.buckets.maxByOrNull { it.scrobbles }?.takeIf { it.scrobbles > 0u }
@@ -311,7 +312,7 @@ private fun Summary(kind: StatsPeriodKind, overview: StatsOverview, clock: Stats
 }
 
 @Composable
-private fun ChangePill(percent: Int, kind: StatsPeriodKind) {
+private fun ChangePill(percent: Int, previous: String) {
     val colors = SdatTheme.colors
     Row(
         Modifier.height(32.dp).clip(capsule).background(colors.fill).padding(start = 10.dp, end = 12.dp),
@@ -319,7 +320,7 @@ private fun ChangePill(percent: Int, kind: StatsPeriodKind) {
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         SdatIcon(if (percent >= 0) "chart.line.uptrend.xyaxis" else "chart.line.downtrend.xyaxis", null, size = 18.dp, tint = colors.accent)
-        Text("${if (percent < 0) -percent else percent}% vs ${StatsFmt.previous(kind).lowercase()}", style = SdatType.subheadline.copy(fontWeight = FontWeight.Medium))
+        Text("${if (percent < 0) -percent else percent}% vs ${previous.lowercase()}", style = SdatType.subheadline.copy(fontWeight = FontWeight.Medium))
     }
 }
 
@@ -338,9 +339,10 @@ private fun CountRow(symbol: String, title: String, value: UInt, previous: UInt,
 }
 
 @Composable
-private fun Facts(kind: StatsPeriodKind, overview: StatsOverview, listening: Load<StatsListening>, clock: StatsClock) {
+private fun Facts(selection: StatsSelection, overview: StatsOverview, listening: Load<StatsListening>, clock: StatsClock) {
+    val kind = selection.kind
     val now = clock.nowMs / 1000
-    val last = StatsFmt.previous(kind)
+    val last = StatsFmt.previous(kind, selection.offset)
     val loaded = listening.value
     // Waiting for the listening shows placeholders; a failed load leaves dashes, the clock card below says why.
     val pending = listening is Load.Loading
@@ -542,14 +544,15 @@ private fun DiscoveriesCard(kind: StatsPeriodKind, discovery: StatsDiscovery) {
 private fun percent(share: Float) = "${round(share * 100).toInt()}%"
 
 @Composable
-private fun FingerprintCard(kind: StatsPeriodKind, discovery: StatsDiscovery) {
+private fun FingerprintCard(selection: StatsSelection, discovery: StatsDiscovery) {
+    val kind = selection.kind
     val colors = SdatTheme.colors
     StatsCard(null, Modifier, padding = PaddingValues(16.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text("Listening fingerprint", style = SdatType.headline)
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 LegendKey(DpSize(14.dp, 6.dp), colors.accent, "You")
-                LegendKey(DpSize(4.dp, 14.dp), colors.content, StatsFmt.previous(kind))
+                LegendKey(DpSize(4.dp, 14.dp), colors.content, StatsFmt.previous(kind, selection.offset))
             }
         }
         for (metric in discovery.fingerprint) {
@@ -603,7 +606,7 @@ private fun DecadesCard(decades: List<Decade>) {
 }
 
 @Composable
-private fun MainstreamCard(kind: StatsPeriodKind, m: Mainstream) {
+private fun MainstreamCard(selection: StatsSelection, m: Mainstream) {
     val colors = SdatTheme.colors
     StatsCard(null) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -613,7 +616,7 @@ private fun MainstreamCard(kind: StatsPeriodKind, m: Mainstream) {
         Meter(m.score / 100f)
         Row(Modifier.fillMaxWidth()) {
             Text("Obscure", style = SdatType.caption1, color = colors.secondaryContent)
-            Text(StatsFmt.scoreChange(m.score, m.previous, kind).orEmpty(), Modifier.weight(1f), style = SdatType.caption1, color = colors.secondaryContent, textAlign = TextAlign.Center)
+            Text(StatsFmt.scoreChange(m.score, m.previous, selection.kind, selection.offset).orEmpty(), Modifier.weight(1f), style = SdatType.caption1, color = colors.secondaryContent, textAlign = TextAlign.Center)
             Text("Mainstream", style = SdatType.caption1, color = colors.secondaryContent)
         }
         m.mostObscureArtist?.let {
