@@ -76,27 +76,32 @@ sed -nE 's/^[[:space:]]*[^[:space:]]+ => (.+) \(0x[0-9a-fA-F]+\)[[:space:]]*$/\1
   fi
 done
 
+PS4='+ $(date +%T) '
+set -x
 # Run the tools from the bundle with only Windows' own folders on PATH: this proves the DLL set is complete and
 # that schemas and plugins are found by relocation.
 tools=(gsettings.exe gst-inspect-1.0.exe gst-launch-1.0.exe)
 for t in "${tools[@]}"; do cp "$src/bin/$t" "$dist/bin/"; done
 clean=(env -i "SYSTEMROOT=${SYSTEMROOT:?}" PATH=/c/Windows/System32 "GST_REGISTRY=$(cygpath -m "$PWD")/dist/registry.bin")
-schemas=$("${clean[@]}" "$dist/bin/gsettings.exe" list-schemas)
+schemas=$(timeout 60 "${clean[@]}" "$dist/bin/gsettings.exe" list-schemas)
 grep -qx com.nichokas.SDAT.Desktop <<<"$schemas"
 grep -qx dev.dergs.Tonearm <<<"$schemas"
-# The app takes no flags and stays open, so a launch that is still running after 20 s passes (timeout's 124).
-# Its output goes to a file because the session bus it spawns would hold the step's pipes open after it ends.
-status=0
-timeout 20 "${clean[@]}" "$dist/bin/sdat-desktop.exe" </dev/null >dist/launch.log 2>&1 || status=$?
+# The app takes no flags and stays open, so it passes when it is still running after 20 s. Its output goes to a
+# file, and it is killed by image name, because the msys wrapper does not pass signals on to a native process.
+"${clean[@]}" "$dist/bin/sdat-desktop.exe" </dev/null >dist/launch.log 2>&1 &
+sleep 20
+running=$(tasklist //FI "IMAGENAME eq sdat-desktop.exe" //NH)
+taskkill //F //T //IM sdat-desktop.exe >/dev/null 2>&1 || true
 taskkill //F //IM gdbus.exe >/dev/null 2>&1 || true
-if [[ $status != 124 ]]; then
+wait || true
+if [[ $running != *sdat-desktop.exe* ]]; then
   cat dist/launch.log >&2
-  echo "the bundled app exited with $status during its first 20 s" >&2
+  echo "the bundled app did not survive its first 20 s" >&2
   exit 1
 fi
 rm dist/launch.log
 for e in "${checked_elements[@]}"; do
-  "${clean[@]}" "$dist/bin/gst-inspect-1.0.exe" --exists "$e" || { echo "GStreamer element not found in the bundle: $e" >&2; exit 1; }
+  timeout 120 "${clean[@]}" "$dist/bin/gst-inspect-1.0.exe" --exists "$e" || { echo "GStreamer element not found in the bundle: $e" >&2; exit 1; }
 done
 # TLS through glib-networking's gio module, the one thing a plain element check cannot show.
 # Three tries, so a network blip on the runner does not fail the build.
@@ -107,6 +112,7 @@ for try in 1 2 3; do
 done
 for t in "${tools[@]}"; do rm "$dist/bin/$t"; done
 rm -f dist/registry.bin
+set +x
 
 (cd dist && zip -qr "${zip_file#dist/}" SDAT)
 echo "wrote $zip_file"
