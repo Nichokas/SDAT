@@ -215,7 +215,10 @@ fn finish_load_for(epoch: u64, result: anyhow::Result<Vec<OwnPlaylist>>, signed_
         Ok(l) => Some(l),
         Err(e) => {
             log::error!("loading own playlists failed error={e:#}");
-            player::toasts().notify(&tr("Could not load your playlists"));
+            // A playlist page checking whether to offer "Collaborators…" is not worth an error toast.
+            if WAITING.with_borrow(|w| !w.is_empty()) {
+                player::toasts().notify(&tr("Could not load your playlists"));
+            }
             None
         }
     };
