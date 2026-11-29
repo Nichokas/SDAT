@@ -105,6 +105,8 @@ fn main() -> glib::ExitCode {
         }
         #[cfg(unix)]
         player::mpris::init();
+        #[cfg(windows)]
+        player::smtc::init();
         scrobbling::init();
         handoff::init();
     });

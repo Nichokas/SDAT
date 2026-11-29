@@ -43,6 +43,7 @@ sentry = { version = "0.49.6", default-features = false, features = ["test", "re
 
 [target."cfg(windows)".dependencies]
 keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
+windows = { version = "0.62.2", features = ["Foundation", "Media", "Media_Playback", "Storage_Streams"] }
 
 [target."cfg(unix)".dependencies]
 libsecret = "0.9.0"

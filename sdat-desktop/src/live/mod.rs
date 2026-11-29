@@ -537,14 +537,12 @@ pub fn user_play_pause() {
     }
 }
 
-#[cfg(unix)]
 pub fn user_play() {
     if !run(route(is_guest(), guest_control().get(), GuestCommand::Play)) {
         player::play();
     }
 }
 
-#[cfg(unix)]
 pub fn user_pause() {
     if !run(route(is_guest(), guest_control().get(), GuestCommand::Pause)) {
         player::pause();
