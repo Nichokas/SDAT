@@ -524,6 +524,7 @@ async fn update_session(refresh_token: Option<String>) -> anyhow::Result<Account
     // The keyring worker can finish after its caller stops waiting.
     glib::spawn_future_local(async move {
         let was_signed_in = state::signed_in_changed().get();
+        crate::ui::components::spotify_import::forget();
         if was_signed_in {
             // Detach with the old account's credentials before replacing them.
             crate::handoff::stop();

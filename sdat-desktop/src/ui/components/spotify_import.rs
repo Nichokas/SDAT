@@ -18,9 +18,8 @@ use tonearm_core::spotify_import::{self, LikedSongsReport, Progress, Report, Sta
 use tonearm_core::{CoreError, CoreResult, spotify};
 
 use crate::i18n::{tr, trf};
-use crate::ui::dsl::on_state;
 use crate::ui::window::{toast, toast_with_button, window};
-use crate::{api, router, state};
+use crate::{api, router};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -163,7 +162,7 @@ fn refuse_second_run() -> bool {
 }
 
 /// Runs `job` in the background and passes its result to `done` on the main loop, unless the
-/// user signed out meanwhile.
+/// account changed meanwhile.
 fn start<R: Send + 'static>(kind: Kind, job: impl FnOnce(&(dyn Fn(Progress) + Sync), &(dyn Fn() -> bool + Sync)) -> CoreResult<R> + Send + 'static, done: fn(anyhow::Result<R>)) {
     if refuse_second_run() {
         return;
@@ -175,7 +174,7 @@ fn start<R: Send + 'static>(kind: Kind, job: impl FnOnce(&(dyn Fn(Progress) + Sy
     glib::spawn_future_local(async move {
         let mine = Arc::clone(&cancelled);
         let result = api::run(move || job(&|p| *progress.lock().unwrap_or_else(PoisonError::into_inner) = Some(p), &|| cancelled.load(Ordering::SeqCst))).await;
-        // A sign-out cleared this run: its result belongs to the previous account.
+        // An account change cleared this run: its result belongs to the previous account.
         let current = RUN.with_borrow(|run| run.as_ref().is_some_and(|r| Arc::ptr_eq(&r.cancelled, &mine)));
         if !current {
             return;
@@ -203,6 +202,17 @@ fn liked_songs_done(result: anyhow::Result<LikedSongsReport>) {
     match result {
         Ok(report) => show_result(toast_with_button(&liked_songs_summary(&report), &tr("Details"), move || present_liked_songs_report(&report))),
         Err(e) => failed(&e, &tr("Could not import the Liked Songs")),
+    }
+}
+
+/// Stops the import and hides its result before the account changes: both belong to the account.
+pub fn forget() {
+    if let Some(run) = RUN.take() {
+        run.cancelled.store(true, Ordering::SeqCst);
+        hide_indicator();
+    }
+    if let Some(result) = RESULT.take() {
+        result.dismiss();
     }
 }
 
@@ -302,19 +312,6 @@ pub fn indicator() -> gtk::Widget {
     let popover = gtk::Popover::builder().child(&content).build();
 
     let button = gtk::MenuButton::builder().child(&pie).popover(&popover).visible(false).build();
-    // Signing out stops the import and hides its result: both belong to the account.
-    on_state(state::signed_in_changed(), &button, |_, signed_in| {
-        if *signed_in {
-            return;
-        }
-        if let Some(run) = RUN.take() {
-            run.cancelled.store(true, Ordering::SeqCst);
-            hide_indicator();
-        }
-        if let Some(result) = RESULT.take() {
-            result.dismiss();
-        }
-    });
     INDICATOR.set(Some(Indicator { button: button.clone(), pie, fraction, title, detail, bar, cancel }));
     button.upcast()
 }
