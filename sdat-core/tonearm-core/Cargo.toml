@@ -16,7 +16,7 @@ chrono = "0.4.45"
 log = "0.4.35"
 md-5 = "0.11.0"
 rand = "0.10"
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = "1.0.154"
 # rustls only (never native-tls). The crypto provider is a feature so an
 # iOS build can pick aws-lc-rs (default, needs Xcode clang) or install its own.

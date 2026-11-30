@@ -9,7 +9,7 @@ mod period;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::thread;
 
@@ -17,8 +17,9 @@ use chrono::Datelike;
 
 use crate::error::{CoreError, CoreResult as Result};
 use crate::scrobbling::now_unix;
-use compute::{CappedCheck, Habits};
+use compute::Habits;
 use fetch::{Chart, ChartEntry, ChartKind, Memo, join, par_map};
+pub use fetch::open;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeriodKind {
@@ -42,7 +43,7 @@ impl Period {
 }
 
 /// Unix seconds, `from` inclusive, `to` exclusive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct Range {
     pub from: i64,
     pub to: i64,
@@ -217,7 +218,10 @@ fn cached<V: Clone>(memo: &Memo<(String, Range), V>, user: &str, range: Range, n
     if let Some(v) = memo.get(&k) {
         return Ok(v);
     }
-    let v = f()?;
+    let v = f();
+    // What the call fetched helps the next launch even when it failed part of the way.
+    fetch::save();
+    let v = v?;
     if range.to <= now {
         memo.insert(k, v.clone());
     }
@@ -367,8 +371,9 @@ fn clock(user: &str, range: Range, utc_offset_secs: i32) -> Result<(Vec<u32>, bo
 fn new_artists<'a>(user: &str, chart: &'a Chart, range: Range, now: i64) -> Result<Vec<&'a ChartEntry>> {
     let (candidates, from) = (chart.entries.as_slice(), range.from);
     let history = fetch::history_chart(user, ChartKind::Artist, from)?;
+    let mut absent = compute::new_entries(candidates, &history, &BTreeSet::new());
     if !history.is_capped() {
-        return Ok(compute::new_entries(candidates, &history, None));
+        return Ok(absent);
     }
     let fresh;
     // A range that has not ended already is the chart from `from` to now.
@@ -378,21 +383,24 @@ fn new_artists<'a>(user: &str, chart: &'a Chart, range: Range, now: i64) -> Resu
         fresh = fetch::fresh_chart(user, ChartKind::Artist, Range { from, to: now })?;
         &fresh
     };
-    let mut absent = compute::new_entries(candidates, &history, Some(CappedCheck { all_time: &BTreeMap::new(), since }));
+    let since = since.plays();
     absent.truncate(DISCOVERY_LOOKUPS);
-    let all_time = par_map(&absent, |a| Ok(fetch::artist_plays(user, &a.name)?.map(|(_, plays)| (a.key(), plays))))
-        .into_iter()
-        .filter_map(Result::transpose)
-        .collect::<Result<BTreeMap<_, _>>>()?;
-    Ok(compute::new_entries(candidates, &history, Some(CappedCheck { all_time: &all_time, since })))
+    let played_before = par_map(&absent, |a| {
+        let earlier = |all_time| compute::played_before(all_time, since.get(&a.key()).copied(), a.plays);
+        Ok(fetch::played_before(user, &a.name, from, earlier)?.then(|| a.key()))
+    })
+    .into_iter()
+    .filter_map(Result::transpose)
+    .collect::<Result<BTreeSet<_>>>()?;
+    Ok(compute::new_entries(candidates, &history, &played_before))
 }
 
 fn discoveries(user: &str, range: Range, now: i64, charts: [&Chart; 3]) -> Result<(Discoveries, u32)> {
     let artist_chart = charts[0];
     let [artists, albums, tracks] = charts.map(|c| c.entries.as_slice());
     let (new, new_albums, new_tracks) = thread::scope(|s| {
-        let new_albums = s.spawn(|| fetch::history_chart(user, ChartKind::Album, range.from).map(|h| compute::new_entries(albums, &h, None).len()));
-        let new_tracks = s.spawn(|| fetch::history_chart(user, ChartKind::Track, range.from).map(|h| compute::new_entries(tracks, &h, None).len()));
+        let new_albums = s.spawn(|| fetch::history_chart(user, ChartKind::Album, range.from).map(|h| compute::new_entries(albums, &h, &BTreeSet::new()).len()));
+        let new_tracks = s.spawn(|| fetch::history_chart(user, ChartKind::Track, range.from).map(|h| compute::new_entries(tracks, &h, &BTreeSet::new()).len()));
         (new_artists(user, artist_chart, range, now), join(new_albums), join(new_tracks))
     });
     let new = new?;
@@ -641,5 +649,6 @@ pub fn leaderboard(user: &str, period: Period) -> Result<Leaderboard> {
         Some(you) => matches(user, you, &entries, range)?,
         None => vec![],
     };
+    fetch::save();
     Ok(Leaderboard { range, entries, matches })
 }

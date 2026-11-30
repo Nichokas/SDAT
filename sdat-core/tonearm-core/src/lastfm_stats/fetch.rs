@@ -1,11 +1,14 @@
-//! Last.fm and TIDAL lookups behind the stats: JSON parsed into small types, process-lifetime caches, and a limit of
-//! six requests in flight across all stats calls.
+//! Last.fm and TIDAL lookups behind the stats: JSON parsed into small types, caches kept on disk between launches,
+//! and a limit of six requests in flight across all stats calls.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Condvar, Mutex, Once, OnceLock, PoisonError};
 
 use chrono::Datelike;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Range;
@@ -24,7 +27,7 @@ pub const CHART_CAP: usize = 1000;
 const HISTORY_START: i64 = 1_000_000_000;
 pub const RECENT_PAGE: u32 = 200;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ChartKind {
     Artist,
     Album,
@@ -44,7 +47,7 @@ impl ChartKind {
 }
 
 /// An artist, album or track with its plays in a range. `artist` is empty for artists.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChartEntry {
     pub name: String,
     pub artist: String,
@@ -65,7 +68,7 @@ pub fn key(artist: &str, name: &str) -> Key {
 }
 
 /// Most played first, as Last.fm sends it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Chart {
     pub entries: Vec<ChartEntry>,
 }
@@ -98,19 +101,19 @@ pub struct RecentPage {
     pub scrobbles: Vec<Scrobble>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtistInfo {
     pub listeners: u64,
     pub image: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrackInfo {
     pub duration_secs: u32,
     pub image: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AlbumInfo {
     pub image: Option<String>,
     pub tags: Vec<String>,
@@ -254,8 +257,20 @@ pub fn join<T>(h: std::thread::ScopedJoinHandle<'_, T>) -> T {
 
 // ---------------- caches ----------------
 
-/// A process-lifetime cache. Two threads may fetch the same key at once; the later answer wins.
-pub struct Memo<K, V>(Mutex<BTreeMap<K, V>>);
+/// Days since 1970.
+type Day = u32;
+
+/// How long a cached answer is used, so that listener counts, tags and pictures follow Last.fm and the file on disk
+/// stops growing.
+const KEEP_DAYS: Day = 30;
+
+fn today() -> Day {
+    (now_unix() / 86_400) as Day
+}
+
+/// A cache of answers fetched in the last [`KEEP_DAYS`]. Two threads may fetch the same key at once; the later answer
+/// wins.
+pub struct Memo<K, V>(Mutex<BTreeMap<K, (Day, V)>>);
 
 impl<K: Ord, V: Clone> Memo<K, V> {
     pub const fn new() -> Self {
@@ -263,11 +278,13 @@ impl<K: Ord, V: Clone> Memo<K, V> {
     }
 
     pub fn get(&self, k: &K) -> Option<V> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).get(k).cloned()
+        let today = today();
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).get(k).filter(|(day, _)| day + KEEP_DAYS > today).map(|(_, v)| v.clone())
     }
 
     pub fn insert(&self, k: K, v: V) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(k, v);
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(k, (today(), v));
+        UNSAVED.store(true, Relaxed);
     }
 
     fn get_or_try(&self, k: K, f: impl FnOnce() -> Result<V>) -> Result<V> {
@@ -285,6 +302,24 @@ impl<K: Ord, V: Clone> Memo<K, V> {
     }
 }
 
+type Entries<K, V> = Vec<(K, Day, V)>;
+
+impl<K: Ord + Clone, V: Clone> Memo<K, V> {
+    fn entries(&self) -> Entries<K, V> {
+        let today = today();
+        let map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        map.iter().filter(|(_, (day, _))| day + KEEP_DAYS > today).map(|(k, (day, v))| (k.clone(), *day, v.clone())).collect()
+    }
+
+    /// Adds saved entries without replacing what this process fetched meanwhile.
+    fn restore(&self, entries: Entries<K, V>) {
+        let mut map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        for (k, day, v) in entries {
+            map.entry(k).or_insert((day, v));
+        }
+    }
+}
+
 type User = String;
 static TOTALS: Memo<(User, Range), u32> = Memo::new();
 static CHARTS: Memo<(User, ChartKind, Range), Arc<Chart>> = Memo::new();
@@ -293,6 +328,94 @@ static ARTIST_TAGS: Memo<String, Vec<String>> = Memo::new();
 static TRACKS: Memo<Key, Option<TrackInfo>> = Memo::new();
 static ALBUMS: Memo<Key, Option<AlbumInfo>> = Memo::new();
 static ALBUM_YEARS: Memo<Key, Option<i32>> = Memo::new();
+static PLAYED_BEFORE: Memo<(User, String, i64), bool> = Memo::new();
+
+/// The caches above as one file. A launch would otherwise fetch them all again: most of a cold load's requests.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Saved {
+    totals: Entries<(User, Range), u32>,
+    charts: Entries<(User, ChartKind, Range), Arc<Chart>>,
+    artists: Entries<String, Option<ArtistInfo>>,
+    artist_tags: Entries<String, Vec<String>>,
+    tracks: Entries<Key, Option<TrackInfo>>,
+    albums: Entries<Key, Option<AlbumInfo>>,
+    album_years: Entries<Key, Option<i32>>,
+    played_before: Entries<(User, String, i64), bool>,
+}
+
+impl Saved {
+    fn take() -> Self {
+        Self {
+            totals: TOTALS.entries(),
+            charts: CHARTS.entries(),
+            artists: ARTISTS.entries(),
+            artist_tags: ARTIST_TAGS.entries(),
+            tracks: TRACKS.entries(),
+            albums: ALBUMS.entries(),
+            album_years: ALBUM_YEARS.entries(),
+            played_before: PLAYED_BEFORE.entries(),
+        }
+    }
+
+    fn restore(self) {
+        TOTALS.restore(self.totals);
+        CHARTS.restore(self.charts);
+        ARTISTS.restore(self.artists);
+        ARTIST_TAGS.restore(self.artist_tags);
+        TRACKS.restore(self.tracks);
+        ALBUMS.restore(self.albums);
+        ALBUM_YEARS.restore(self.album_years);
+        PLAYED_BEFORE.restore(self.played_before);
+    }
+}
+
+static FILE: OnceLock<PathBuf> = OnceLock::new();
+static OPEN: Once = Once::new();
+static UNSAVED: AtomicBool = AtomicBool::new(false);
+static SAVING: Mutex<()> = Mutex::new(());
+
+/// Reads the caches an earlier launch saved in `path` on the returned thread, and saves them there from then on. Later
+/// calls do nothing.
+pub fn open(path: PathBuf) -> Option<std::thread::JoinHandle<()>> {
+    let mut reading = None;
+    OPEN.call_once(|| {
+        reading = Some(std::thread::spawn(move || {
+            match fs::read(&path) {
+                Ok(bytes) => match serde_json::from_slice::<Saved>(&bytes) {
+                    Ok(saved) => saved.restore(),
+                    Err(e) => log::info!("Last.fm stats: ignoring an unreadable cache: {e}"),
+                },
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => log::info!("Last.fm stats: could not read the cache: {e}"),
+            }
+            // Only now, so that no save replaces the file before its entries are back.
+            let _ = FILE.set(path);
+        }));
+    });
+    reading
+}
+
+/// Writes the caches to the file given to [`open`] when anything new came in since the last save.
+pub fn save() {
+    let Some(path) = FILE.get() else { return };
+    let _saving = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
+    if !UNSAVED.swap(false, Relaxed) {
+        return;
+    }
+    let tmp = path.with_extension("tmp");
+    let written = serde_json::to_vec(&Saved::take()).map_err(std::io::Error::from).and_then(|bytes| {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        fs::write(&tmp, bytes)?;
+        fs::rename(&tmp, path)
+    });
+    if let Err(e) = written {
+        log::info!("Last.fm stats: could not save the cache: {e}");
+        UNSAVED.store(true, Relaxed);
+    }
+}
 
 // ---------------- calls ----------------
 
@@ -370,6 +493,12 @@ pub fn artist_plays(user: &str, name: &str) -> Result<Option<(ArtistInfo, u32)>>
     Ok(r)
 }
 
+/// Whether `user` played `artist` before `from`, which `earlier` decides from their all-time plays. That never changes,
+/// so unlike the plays themselves it is cached.
+pub fn played_before(user: &str, artist: &str, from: i64, earlier: impl FnOnce(u32) -> bool) -> Result<bool> {
+    PLAYED_BEFORE.get_or_try((user.to_lowercase(), artist.to_lowercase(), from), || Ok(artist_plays(user, artist)?.is_some_and(|(_, plays)| earlier(plays))))
+}
+
 /// Most used first; empty when Last.fm does not know the artist.
 pub fn artist_tags(name: &str) -> Result<Vec<String>> {
     ARTIST_TAGS.get_or_try(name.to_lowercase(), || {
@@ -426,5 +555,39 @@ pub fn album_year(artist: &str, name: &str) -> Option<i32> {
             log::debug!("TIDAL album search failed: {e}");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cached_answer_lasts_keep_days_and_restoring_keeps_newer_answers() {
+        let memo: Memo<String, u32> = Memo::new();
+        let today = today();
+        memo.restore(vec![("old".into(), today - KEEP_DAYS, 1), ("recent".into(), today + 1 - KEEP_DAYS, 2), ("fetched".into(), today, 3)]);
+        memo.insert("fetched".into(), 4);
+        memo.restore(vec![("fetched".into(), today, 5)]);
+        assert_eq!([memo.get(&"old".into()), memo.get(&"recent".into()), memo.get(&"fetched".into())], [None, Some(2), Some(4)]);
+        assert_eq!(memo.entries().iter().map(|(k, _, v)| (k.as_str(), *v)).collect::<Vec<_>>(), [("fetched", 4), ("recent", 2)]);
+    }
+
+    #[test]
+    fn the_saved_file_reads_back() {
+        let range = Range { from: 1_700_000_000, to: 1_700_604_800 };
+        let chart = Arc::new(Chart { entries: vec![ChartEntry { name: "Harbour Lights".into(), artist: "Mira Lane".into(), plays: 14 }] });
+        let saved = Saved {
+            charts: vec![(("maya".into(), ChartKind::Album, range), today(), Arc::clone(&chart))],
+            tracks: vec![(key("Mira Lane", "Low Tide"), today(), Some(TrackInfo { duration_secs: 201, image: None }))],
+            played_before: vec![(("maya".into(), "nova reyes".into(), range.from), today(), true)],
+            ..Saved::default()
+        };
+        let back: Saved = serde_json::from_slice(&serde_json::to_vec(&saved).expect("serialize")).expect("parse");
+        assert_eq!(back.charts[0].2, chart);
+        assert_eq!(back.tracks, saved.tracks);
+        assert_eq!(back.played_before, saved.played_before);
+        // A file from a version with other caches still reads.
+        serde_json::from_str::<Saved>(r#"{"totals": [], "a_later_cache": []}"#).expect("read a file with another cache");
     }
 }
