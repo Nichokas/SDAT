@@ -1,6 +1,9 @@
 name: Last.fm stats live timing (temporary)
 
-on: workflow_dispatch
+on:
+  push:
+    branches: [claude/epic-gates-cjuk3l]
+    paths: [".github/workflows/lastfm-live.yml"]
 
 permissions:
   contents: read
@@ -38,10 +41,10 @@ jobs:
         run: |
           run() {
             (cd $1 && cargo test -p tonearm-core --lib --locked -q lastfm_stats::tests::live -- --ignored --nocapture --test-threads=1) 2>&1 \
-              | awk -v t="$2" '/^LASTFM /{c[$2]++; if ($2 == "artist.getInfo") u[$0] = 1; next} / Last.fm calls; /{sub(/; .*/, ""); s=""; for (m in c) s=s" "m"="c[m]; n=0; for (k in u) n++; print t": "$0" |"s" unique-artist.getInfo="n; delete c; delete u}' \
+              | awk -v t="$2" '/^LASTFM /{c[$2]++; if ($2 == "artist.getInfo") u[$0] = 1; next} / Last.fm calls; /{s=""; for (m in c) s=s" "m"="c[m]; n=0; for (k in u) n++; print t": "$0" |"s" unique-artist.getInfo="n; delete c; delete u}' \
               | tee -a results.txt
           }
-          for kind in week year month; do
+          for kind in week year; do
             export LASTFM_STATS_KINDS=$kind
             run base base
             export LASTFM_STATS_CACHE=$PWD/cache-$kind.json
