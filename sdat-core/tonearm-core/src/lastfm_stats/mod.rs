@@ -213,15 +213,8 @@ fn range_of(period: Period, now: i64) -> Result<Range> {
     period::range(period, now).ok_or_else(out_of_range)
 }
 
-/// Runs `f` and saves what it fetched, which helps the next launch even when `f` failed part of the way.
-fn saving<V>(f: impl FnOnce() -> Result<V>) -> Result<V> {
-    let v = f();
-    fetch::save();
-    v
-}
-
 fn cached<V: Clone>(memo: &Memo<(String, Range), V>, user: &str, range: Range, f: impl FnOnce() -> Result<V>) -> Result<V> {
-    memo.get_or_try_closed((user.to_lowercase(), range), range, || saving(f))
+    fetch::call(|| memo.get_or_try_closed((user.to_lowercase(), range), range, f))
 }
 
 fn top(chart: &Chart, n: usize) -> &[ChartEntry] {
@@ -621,7 +614,7 @@ fn matches(user: &str, you: &FriendStats, entries: &[FriendStats], range: Range)
 
 /// The user and up to 50 friends, ranked by scrobbles in `period`. Not cached: who is listening now changes.
 pub fn leaderboard(user: &str, period: Period) -> Result<Leaderboard> {
-    saving(|| {
+    fetch::call(|| {
         let now = now_unix();
         let range = range_of(period, now)?;
         let previous = range_of(period.previous(), now)?;
