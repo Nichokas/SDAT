@@ -19,7 +19,7 @@ use crate::error::{CoreError, CoreResult as Result};
 use crate::scrobbling::now_unix;
 use compute::Habits;
 use fetch::{Chart, ChartEntry, ChartKind, Memo, join, par_map};
-pub use fetch::open;
+pub use fetch::{forget, open};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeriodKind {
@@ -213,19 +213,15 @@ fn range_of(period: Period, now: i64) -> Result<Range> {
     period::range(period, now).ok_or_else(out_of_range)
 }
 
-fn cached<V: Clone>(memo: &Memo<(String, Range), V>, user: &str, range: Range, now: i64, f: impl FnOnce() -> Result<V>) -> Result<V> {
-    let k = (user.to_lowercase(), range);
-    if let Some(v) = memo.get(&k) {
-        return Ok(v);
-    }
+/// Runs `f` and saves what it fetched, which helps the next launch even when `f` failed part of the way.
+fn saving<V>(f: impl FnOnce() -> Result<V>) -> Result<V> {
     let v = f();
-    // What the call fetched helps the next launch even when it failed part of the way.
     fetch::save();
-    let v = v?;
-    if range.to <= now {
-        memo.insert(k, v.clone());
-    }
-    Ok(v)
+    v
+}
+
+fn cached<V: Clone>(memo: &Memo<(String, Range), V>, user: &str, range: Range, f: impl FnOnce() -> Result<V>) -> Result<V> {
+    memo.get_or_try_closed((user.to_lowercase(), range), range, || saving(f))
 }
 
 fn top(chart: &Chart, n: usize) -> &[ChartEntry] {
@@ -309,7 +305,7 @@ pub fn overview(user: &str, period: Period) -> Result<Overview> {
     let now = now_unix();
     let range = range_of(period, now)?;
     let previous_range = range_of(period.previous(), now)?;
-    let mut overview = cached(&OVERVIEWS, user, range, now, || {
+    let mut overview = cached(&OVERVIEWS, user, range, || {
         let (recent, previous_total, charts, previous_charts) = thread::scope(|s| {
             let previous_total = s.spawn(|| fetch::total(user, previous_range));
             let charts = ChartKind::ALL.map(|k| s.spawn(move || fetch::chart(user, k, range)));
@@ -442,7 +438,7 @@ pub fn listening(user: &str, period: Period) -> Result<Listening> {
     let now = now_unix();
     let range = range_of(period, now)?;
     let previous_range = range_of(period.previous(), now)?;
-    cached(&LISTENING, user, range, now, || {
+    cached(&LISTENING, user, range, || {
         let (clock, tracks, previous_scrobbles) = thread::scope(|s| {
             let tracks = s.spawn(|| fetch::chart(user, ChartKind::Track, range));
             let previous_scrobbles = s.spawn(|| fetch::total(user, previous_range));
@@ -466,7 +462,7 @@ pub fn listening(user: &str, period: Period) -> Result<Listening> {
 
 pub fn genres(user: &str, period: Period) -> Result<Genres> {
     let now = now_unix();
-    cached(&GENRES, user, range_of(period, now)?, now, || {
+    cached(&GENRES, user, range_of(period, now)?, || {
         let ranges = period::genre_periods(period).into_iter().map(|p| range_of(p, now)).collect::<Result<Vec<_>>>()?;
         let charts = par_map(&ranges, |r| fetch::chart(user, ChartKind::Artist, *r)).into_iter().collect::<Result<Vec<_>>>()?;
         let artists = charts
@@ -483,7 +479,7 @@ pub fn discovery(user: &str, period: Period) -> Result<Discovery> {
     let range = range_of(period, now)?;
     let previous = period.previous();
     let previous_range = range_of(previous, now)?;
-    cached(&DISCOVERY, user, range, now, || {
+    cached(&DISCOVERY, user, range, || {
         let (scrobbles, previous_scrobbles, charts, previous_artists, previous_tracks) = thread::scope(|s| {
             // The whole range, which is not cached while it runs; cut off at now it would look closed.
             let scrobbles = s.spawn(|| fetch::total(user, range));
@@ -523,7 +519,7 @@ pub fn decades(user: &str, period: Period) -> Result<Vec<Decade>> {
     let now = now_unix();
     let range = range_of(period, now)?;
     let this_year = chrono::DateTime::from_timestamp(now + i64::from(period.utc_offset_secs), 0).map_or(2000, |d| d.year());
-    cached(&DECADES, user, range, now, || {
+    cached(&DECADES, user, range, || {
         let albums = fetch::chart(user, ChartKind::Album, range)?;
         let albums = top(&albums, DECADE_ALBUMS);
         let years = par_map(albums, |a| match fetch::album_year(&a.artist, &a.name) {
@@ -539,7 +535,7 @@ pub fn mainstream(user: &str, period: Period) -> Result<Mainstream> {
     let now = now_unix();
     let range = range_of(period, now)?;
     let previous_range = range_of(period.previous(), now)?;
-    cached(&MAINSTREAMS, user, range, now, || {
+    cached(&MAINSTREAMS, user, range, || {
         let (artists, previous_artists) = thread::scope(|s| {
             let previous = s.spawn(|| fetch::chart(user, ChartKind::Artist, previous_range));
             (fetch::chart(user, ChartKind::Artist, range), join(previous))
@@ -626,27 +622,28 @@ fn matches(user: &str, you: &FriendStats, entries: &[FriendStats], range: Range)
 
 /// The user and up to 50 friends, ranked by scrobbles in `period`. Not cached: who is listening now changes.
 pub fn leaderboard(user: &str, period: Period) -> Result<Leaderboard> {
-    let now = now_unix();
-    let range = range_of(period, now)?;
-    let previous = range_of(period.previous(), now)?;
-    let (you, friends) = thread::scope(|s| {
-        let you = s.spawn(|| fetch::profile(user));
-        (join(you), fetch::friends(user))
-    });
-    // Only the picture and the name's spelling come from here, so a refusal must not cost the whole leaderboard.
-    let you = match you {
-        Err(CoreError::LastFm { .. }) => fetch::Profile { name: user.to_string(), image: None },
-        r => r?,
-    };
-    let people: Vec<Person> = std::iter::once(Person { name: you.name, image_url: you.image, is_you: true })
-        .chain(friends?.into_iter().map(|f| Person { name: f.name, image_url: f.image, is_you: false }))
-        .collect();
-    let rows = par_map(&people, |p| person_stats(p, range, previous)).into_iter().filter_map(Result::transpose).collect::<Result<Vec<_>>>()?;
-    let entries = compute::ranked(rows);
-    let matches = match entries.iter().find(|e| e.is_you) {
-        Some(you) => matches(user, you, &entries, range)?,
-        None => vec![],
-    };
-    fetch::save();
-    Ok(Leaderboard { range, entries, matches })
+    saving(|| {
+        let now = now_unix();
+        let range = range_of(period, now)?;
+        let previous = range_of(period.previous(), now)?;
+        let (you, friends) = thread::scope(|s| {
+            let you = s.spawn(|| fetch::profile(user));
+            (join(you), fetch::friends(user))
+        });
+        // Only the picture and the name's spelling come from here, so a refusal must not cost the whole leaderboard.
+        let you = match you {
+            Err(CoreError::LastFm { .. }) => fetch::Profile { name: user.to_string(), image: None },
+            r => r?,
+        };
+        let people: Vec<Person> = std::iter::once(Person { name: you.name, image_url: you.image, is_you: true })
+            .chain(friends?.into_iter().map(|f| Person { name: f.name, image_url: f.image, is_you: false }))
+            .collect();
+        let rows = par_map(&people, |p| person_stats(p, range, previous)).into_iter().filter_map(Result::transpose).collect::<Result<Vec<_>>>()?;
+        let entries = compute::ranked(rows);
+        let matches = match entries.iter().find(|e| e.is_you) {
+            Some(you) => matches(user, you, &entries, range)?,
+            None => vec![],
+        };
+        Ok(Leaderboard { range, entries, matches })
+    })
 }

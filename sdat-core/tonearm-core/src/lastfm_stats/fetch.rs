@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex, Once, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, OnceLock, PoisonError};
 
 use chrono::Datelike;
 use serde::{Deserialize, Serialize};
@@ -264,41 +264,85 @@ type Day = u32;
 /// stops growing.
 const KEEP_DAYS: Day = 30;
 
+/// Last.fm takes scrobbles dated up to about two weeks back, from players that were offline, so a range that ended more
+/// recently can still change.
+const LATE_SCROBBLES: i64 = 14 * 86_400;
+
 fn today() -> Day {
     (now_unix() / 86_400) as Day
 }
 
-/// A cache of answers fetched in the last [`KEEP_DAYS`]. Two threads may fetch the same key at once; the later answer
-/// wins.
-pub struct Memo<K, V>(Mutex<BTreeMap<K, (Day, V)>>);
+/// How many days, today included, answers about `range` hold: none while it runs, and only today while late scrobbles
+/// can still reach it.
+fn days_for(range: Range) -> Option<Day> {
+    let now = now_unix();
+    if range.to > now {
+        None
+    } else if range.to + LATE_SCROBBLES > now {
+        Some(1)
+    } else {
+        Some(KEEP_DAYS)
+    }
+}
+
+/// A cache whose answers are used until the day they expire. Two threads may fetch the same key at once; the later
+/// answer wins.
+pub struct Memo<K, V> {
+    map: Mutex<BTreeMap<K, (Day, V)>>,
+    /// Whether the cache file holds it, so that a new answer needs a save.
+    saved: bool,
+}
 
 impl<K: Ord, V: Clone> Memo<K, V> {
+    /// A cache of this process only.
     pub const fn new() -> Self {
-        Self(Mutex::new(BTreeMap::new()))
+        Self { map: Mutex::new(BTreeMap::new()), saved: false }
     }
 
-    pub fn get(&self, k: &K) -> Option<V> {
+    const fn saved() -> Self {
+        Self { map: Mutex::new(BTreeMap::new()), saved: true }
+    }
+
+    fn map(&self) -> MutexGuard<'_, BTreeMap<K, (Day, V)>> {
+        self.map.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn get(&self, k: &K) -> Option<V> {
         let today = today();
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).get(k).filter(|(day, _)| day + KEEP_DAYS > today).map(|(_, v)| v.clone())
+        self.map().get(k).filter(|(expires, _)| *expires > today).map(|(_, v)| v.clone())
     }
 
-    pub fn insert(&self, k: K, v: V) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(k, (today(), v));
-        UNSAVED.store(true, Relaxed);
+    /// Keeps `v` for `days`, today included.
+    fn insert(&self, k: K, v: V, days: Day) {
+        self.map().insert(k, (today() + days, v));
+        if self.saved {
+            UNSAVED.store(true, Relaxed);
+        }
     }
 
-    fn get_or_try(&self, k: K, f: impl FnOnce() -> Result<V>) -> Result<V> {
+    fn get_or_try_for(&self, k: K, days: Day, f: impl FnOnce() -> Result<V>) -> Result<V> {
         if let Some(v) = self.get(&k) {
             return Ok(v);
         }
         let v = f()?;
-        self.insert(k, v.clone());
+        self.insert(k, v.clone(), days);
         Ok(v)
     }
 
-    /// Caches only once `range` is over: scrobbles can still arrive in a running one.
-    fn get_or_try_closed(&self, k: K, range: Range, f: impl FnOnce() -> Result<V>) -> Result<V> {
-        if range.to <= now_unix() { self.get_or_try(k, f) } else { f() }
+    fn get_or_try(&self, k: K, f: impl FnOnce() -> Result<V>) -> Result<V> {
+        self.get_or_try_for(k, KEEP_DAYS, f)
+    }
+
+    /// An answer about `range`, cached for as long as [`days_for`] allows.
+    pub fn get_or_try_closed(&self, k: K, range: Range, f: impl FnOnce() -> Result<V>) -> Result<V> {
+        match days_for(range) {
+            Some(days) => self.get_or_try_for(k, days, f),
+            None => f(),
+        }
+    }
+
+    fn clear(&self) {
+        self.map().clear();
     }
 }
 
@@ -307,30 +351,29 @@ type Entries<K, V> = Vec<(K, Day, V)>;
 impl<K: Ord + Clone, V: Clone> Memo<K, V> {
     fn entries(&self) -> Entries<K, V> {
         let today = today();
-        let map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        map.iter().filter(|(_, (day, _))| day + KEEP_DAYS > today).map(|(k, (day, v))| (k.clone(), *day, v.clone())).collect()
+        self.map().iter().filter(|(_, (expires, _))| *expires > today).map(|(k, (expires, v))| (k.clone(), *expires, v.clone())).collect()
     }
 
     /// Adds saved entries without replacing what this process fetched meanwhile.
     fn restore(&self, entries: Entries<K, V>) {
-        let mut map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        for (k, day, v) in entries {
-            map.entry(k).or_insert((day, v));
+        let mut map = self.map();
+        for (k, expires, v) in entries {
+            map.entry(k).or_insert((expires, v));
         }
     }
 }
 
 type User = String;
-static TOTALS: Memo<(User, Range), u32> = Memo::new();
-static CHARTS: Memo<(User, ChartKind, Range), Arc<Chart>> = Memo::new();
-static ARTISTS: Memo<String, Option<ArtistInfo>> = Memo::new();
-static ARTIST_TAGS: Memo<String, Vec<String>> = Memo::new();
-static TRACKS: Memo<Key, Option<TrackInfo>> = Memo::new();
-static ALBUMS: Memo<Key, Option<AlbumInfo>> = Memo::new();
-static ALBUM_YEARS: Memo<Key, Option<i32>> = Memo::new();
+static TOTALS: Memo<(User, Range), u32> = Memo::saved();
+static CHARTS: Memo<(User, ChartKind, Range), Arc<Chart>> = Memo::saved();
+static ARTISTS: Memo<String, Option<ArtistInfo>> = Memo::saved();
+static ARTIST_TAGS: Memo<String, Vec<String>> = Memo::saved();
+static TRACKS: Memo<Key, Option<TrackInfo>> = Memo::saved();
+static ALBUMS: Memo<Key, Option<AlbumInfo>> = Memo::saved();
+static ALBUM_YEARS: Memo<Key, Option<i32>> = Memo::saved();
 /// The user, the artist, a period's start and the artist's plays in that period.
 type PeriodArtist = (User, String, i64, u32);
-static PLAYED_BEFORE: Memo<PeriodArtist, bool> = Memo::new();
+static PLAYED_BEFORE: Memo<PeriodArtist, bool> = Memo::saved();
 
 /// The caches above as one file. A launch would otherwise fetch them all again: most of a cold load's requests.
 #[derive(Default, Serialize, Deserialize)]
@@ -391,11 +434,33 @@ pub fn open(path: PathBuf) -> Option<std::thread::JoinHandle<()>> {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => log::info!("Last.fm stats: could not read the cache: {e}"),
             }
-            // Only now, so that no save replaces the file before its entries are back.
+            // Only now, so that no save replaces the file before its entries are back. What came in meanwhile is saved
+            // here.
             let _ = FILE.set(path);
+            save();
         }));
     });
     reading
+}
+
+/// Forgets the caches and deletes their file, as a sign-out forgets the account.
+pub fn forget() {
+    let _saving = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
+    TOTALS.clear();
+    CHARTS.clear();
+    ARTISTS.clear();
+    ARTIST_TAGS.clear();
+    TRACKS.clear();
+    ALBUMS.clear();
+    ALBUM_YEARS.clear();
+    PLAYED_BEFORE.clear();
+    UNSAVED.store(false, Relaxed);
+    if let Some(path) = FILE.get()
+        && let Err(e) = fs::remove_file(path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        log::info!("Last.fm stats: could not delete the cache: {e}");
+    }
 }
 
 /// Writes the caches to the file given to [`open`] when anything new came in since the last save.
@@ -490,7 +555,7 @@ pub fn artist(name: &str) -> Result<Option<ArtistInfo>> {
 pub fn artist_plays(user: &str, name: &str) -> Result<Option<(ArtistInfo, u32)>> {
     let r = found(get("artist.getInfo", &[("artist", name.to_string()), ("username", user.to_string())]))?.map(|v| parse_artist(&v));
     if let Some((info, _)) = &r {
-        ARTISTS.insert(name.to_lowercase(), Some(info.clone()));
+        ARTISTS.insert(name.to_lowercase(), Some(info.clone()), KEEP_DAYS);
     }
     Ok(r)
 }
@@ -553,7 +618,7 @@ pub fn album_year(artist: &str, name: &str) -> Option<i32> {
     match limited(|| service::search_albums(SearchTarget::Query(&format!("{artist} {name}"))).next_page()) {
         Ok(hits) => {
             let year = release_year(&hits, artist, name);
-            ALBUM_YEARS.insert(k, year);
+            ALBUM_YEARS.insert(k, year, KEEP_DAYS);
             year
         }
         Err(e) => {
@@ -568,14 +633,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_cached_answer_lasts_keep_days_and_restoring_keeps_newer_answers() {
+    fn a_cached_answer_lasts_until_it_expires_and_restoring_keeps_newer_answers() {
         let memo: Memo<String, u32> = Memo::new();
         let today = today();
-        memo.restore(vec![("old".into(), today - KEEP_DAYS, 1), ("recent".into(), today + 1 - KEEP_DAYS, 2), ("fetched".into(), today, 3)]);
-        memo.insert("fetched".into(), 4);
-        memo.restore(vec![("fetched".into(), today, 5)]);
-        assert_eq!([memo.get(&"old".into()), memo.get(&"recent".into()), memo.get(&"fetched".into())], [None, Some(2), Some(4)]);
-        assert_eq!(memo.entries().iter().map(|(k, _, v)| (k.as_str(), *v)).collect::<Vec<_>>(), [("fetched", 4), ("recent", 2)]);
+        memo.restore(vec![("expired".into(), today, 1), ("kept".into(), today + 1, 2), ("fetched".into(), today + 1, 3)]);
+        memo.insert("fetched".into(), 4, 1);
+        memo.restore(vec![("fetched".into(), today + 1, 5)]);
+        assert_eq!([memo.get(&"expired".into()), memo.get(&"kept".into()), memo.get(&"fetched".into())], [None, Some(2), Some(4)]);
+        assert_eq!(memo.entries().iter().map(|(k, _, v)| (k.as_str(), *v)).collect::<Vec<_>>(), [("fetched", 4), ("kept", 2)]);
+    }
+
+    #[test]
+    fn a_range_is_kept_only_today_while_late_scrobbles_can_reach_it() {
+        let now = now_unix();
+        let ended = |ago: i64| days_for(Range { from: now - ago - 7 * 86_400, to: now - ago });
+        let running = days_for(Range { from: now - 86_400, to: now + 86_400 });
+        assert_eq!([running, ended(86_400), ended(LATE_SCROBBLES + 1)], [None, Some(1), Some(KEEP_DAYS)]);
     }
 
     #[test]
