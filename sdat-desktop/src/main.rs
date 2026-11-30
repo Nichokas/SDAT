@@ -90,6 +90,7 @@ fn main() -> glib::ExitCode {
     diagnostics::apply();
     tonearm_core::config::install(Box::new(settings::GSettingsConfig));
     tonearm_core::auth::install(Box::new(secrets::KeyringTokens));
+    tonearm_core::lastfm_stats::open(glib::user_cache_dir().join(settings::CONFIG_DIR_NAME).join("lastfm-stats.json"));
 
     register_resources();
     let app = adw::Application::new(Some(settings::APP_ID), gio::ApplicationFlags::HANDLES_COMMAND_LINE);

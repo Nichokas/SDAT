@@ -18,6 +18,7 @@ import com.nichokas.sdat.core.Settings
 import java.io.File
 import uniffi.tonearm_ffi.diagInit
 import uniffi.tonearm_ffi.initialize
+import uniffi.tonearm_ffi.lastfmStatsOpen
 
 class SdatApp : Application() {
     lateinit var session: Session
@@ -39,6 +40,7 @@ class SdatApp : Application() {
         crashReporting = CrashReporting(BuildConfig.SENTRY_DSN, prefs.crashReports, { prefs.crashReports = it }, SentryReporter(this))
         Downloads.init(this, prefs) { DownloadService.start(this) }
         AudioCache.open(this, prefs)
+        lastfmStatsOpen(File(cacheDir, "lastfm-stats.json").path)
         secrets = Secrets(this)
         Recents.open(File(filesDir, "recents"))
         val settings = Settings(filesDir.path, prefs)
