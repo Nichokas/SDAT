@@ -371,7 +371,7 @@ fn clock(user: &str, range: Range, utc_offset_secs: i32) -> Result<(Vec<u32>, bo
 fn new_artists<'a>(user: &str, chart: &'a Chart, range: Range, now: i64) -> Result<Vec<&'a ChartEntry>> {
     let (candidates, from) = (chart.entries.as_slice(), range.from);
     let history = fetch::history_chart(user, ChartKind::Artist, from)?;
-    let mut absent = compute::new_entries(candidates, &history, &BTreeSet::new());
+    let absent = compute::new_entries(candidates, &history);
     if !history.is_capped() {
         return Ok(absent);
     }
@@ -384,23 +384,22 @@ fn new_artists<'a>(user: &str, chart: &'a Chart, range: Range, now: i64) -> Resu
         &fresh
     };
     let since = since.plays();
-    absent.truncate(DISCOVERY_LOOKUPS);
-    let played_before = par_map(&absent, |a| {
+    let played_before = par_map(&absent[..absent.len().min(DISCOVERY_LOOKUPS)], |a| {
         let earlier = |all_time| compute::played_before(all_time, since.get(&a.key()).copied(), a.plays);
         Ok(fetch::played_before(user, &a.name, from, earlier)?.then(|| a.key()))
     })
     .into_iter()
     .filter_map(Result::transpose)
     .collect::<Result<BTreeSet<_>>>()?;
-    Ok(compute::new_entries(candidates, &history, &played_before))
+    Ok(absent.into_iter().filter(|a| !played_before.contains(&a.key())).collect())
 }
 
 fn discoveries(user: &str, range: Range, now: i64, charts: [&Chart; 3]) -> Result<(Discoveries, u32)> {
     let artist_chart = charts[0];
     let [artists, albums, tracks] = charts.map(|c| c.entries.as_slice());
     let (new, new_albums, new_tracks) = thread::scope(|s| {
-        let new_albums = s.spawn(|| fetch::history_chart(user, ChartKind::Album, range.from).map(|h| compute::new_entries(albums, &h, &BTreeSet::new()).len()));
-        let new_tracks = s.spawn(|| fetch::history_chart(user, ChartKind::Track, range.from).map(|h| compute::new_entries(tracks, &h, &BTreeSet::new()).len()));
+        let new_albums = s.spawn(|| fetch::history_chart(user, ChartKind::Album, range.from).map(|h| compute::new_entries(albums, &h).len()));
+        let new_tracks = s.spawn(|| fetch::history_chart(user, ChartKind::Track, range.from).map(|h| compute::new_entries(tracks, &h).len()));
         (new_artists(user, artist_chart, range, now), join(new_albums), join(new_tracks))
     });
     let new = new?;

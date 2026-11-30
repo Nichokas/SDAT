@@ -1,8 +1,8 @@
 //! Pure computations over parsed Last.fm data.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use super::fetch::{Chart, ChartEntry, Key, Scrobble};
+use super::fetch::{Chart, ChartEntry, Scrobble};
 use super::period::local_hour;
 use super::{Decade, FingerprintKind, FingerprintMetric, FriendStats, GenreSeries, Range};
 
@@ -91,11 +91,11 @@ pub fn genres(points: &[GenrePoint]) -> Vec<GenreSeries> {
         .collect()
 }
 
-/// The candidates the user never played before the period: absent from `history`, everything before it, and from
-/// `played_before`, which lists those a capped `history` cut off.
-pub fn new_entries<'a>(candidates: &'a [ChartEntry], history: &Chart, played_before: &BTreeSet<Key>) -> Vec<&'a ChartEntry> {
+/// The candidates absent from `history`, everything before the period. A capped `history` can leave out what the user
+/// played before.
+pub fn new_entries<'a>(candidates: &'a [ChartEntry], history: &Chart) -> Vec<&'a ChartEntry> {
     let before = history.plays();
-    candidates.iter().filter(|c| !before.contains_key(&c.key()) && !played_before.contains(&c.key())).collect()
+    candidates.iter().filter(|c| !before.contains_key(&c.key())).collect()
 }
 
 /// Whether an artist absent from a capped history was played before the period: it has more plays in all than from
