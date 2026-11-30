@@ -1,0 +1,51 @@
+name: Last.fm stats live timing (temporary)
+
+on:
+  push:
+    branches: [claude/epic-gates-cjuk3l]
+    paths: [".github/workflows/lastfm-live.yml", "sdat-core/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      SDAT_LASTFM_API_KEY: ${{ secrets.SDAT_LASTFM_API_KEY }}
+      SDAT_LASTFM_SECRET: ${{ secrets.SDAT_LASTFM_SECRET }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: fix
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: base
+          ref: a1c0eeaa3eb63a9d51713881f4add034dfb42834
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: core
+          workspaces: fix
+          save-if: false
+      - name: Count each Last.fm method
+        run: |
+          for t in base fix; do
+            sed -i 's|^fn get(method: &str, params: &\[(&str, String)\]) -> Result<Value> {$|&\n    eprintln!("LASTFM {method}");|' $t/sdat-core/tonearm-core/src/lastfm_stats/fetch.rs
+            grep -c 'eprintln!("LASTFM' $t/sdat-core/tonearm-core/src/lastfm_stats/fetch.rs
+          done
+      - name: Measure
+        run: |
+          run() {
+            (cd $1 && cargo test -p tonearm-core --lib --locked -q lastfm_stats::tests::live -- --ignored --nocapture --test-threads=1) 2>&1 \
+              | awk -v t=$1 '/^LASTFM /{c[$2]++; next} / Last.fm calls; /{sub(/; .*/, ""); s=""; for (m in c) s=s" "m"="c[m]; print t": "$0" |"s; delete c}' \
+              | tee -a results.txt
+          }
+          for kind in week year month; do
+            export LASTFM_STATS_KINDS=$kind
+            run base; run fix
+          done
+          cat results.txt >> "$GITHUB_STEP_SUMMARY"
