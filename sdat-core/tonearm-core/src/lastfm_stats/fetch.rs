@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, PoisonError};
 
 use chrono::Datelike;
@@ -312,9 +312,15 @@ impl<K: Ord, V: Clone> Memo<K, V> {
         self.map().get(k).filter(|(expires, _)| *expires > today).map(|(_, v)| v.clone())
     }
 
-    /// Keeps `v` for `days`, today included.
-    fn insert(&self, k: K, v: V, days: Day) {
-        self.map().insert(k, (today() + days, v));
+    /// Keeps `v` for `days`, today included, unless [`forget`] ran after `since`, the [`generation`] before `v` was
+    /// fetched.
+    fn insert(&self, since: u64, k: K, v: V, days: Day) {
+        let mut map = self.map();
+        // `forget` counts before it takes this lock to clear, so it either stops `v` here or clears it after.
+        if GENERATION.load(Relaxed) != since {
+            return;
+        }
+        map.insert(k, (today() + days, v));
         if self.saved {
             UNSAVED.store(true, Relaxed);
         }
@@ -324,8 +330,9 @@ impl<K: Ord, V: Clone> Memo<K, V> {
         if let Some(v) = self.get(&k) {
             return Ok(v);
         }
+        let since = generation();
         let v = f()?;
-        self.insert(k, v.clone(), days);
+        self.insert(since, k, v.clone(), days);
         Ok(v)
     }
 
@@ -426,6 +433,12 @@ enum File {
 static FILE: Mutex<File> = Mutex::new(File::Unread { forgotten: false });
 static OPEN: Once = Once::new();
 static UNSAVED: AtomicBool = AtomicBool::new(false);
+/// How many times [`forget`] ran, so that a stats call still fetching for the previous account cannot cache its answers.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn generation() -> u64 {
+    GENERATION.load(Relaxed)
+}
 
 fn file() -> MutexGuard<'static, File> {
     FILE.lock().unwrap_or_else(PoisonError::into_inner)
@@ -474,6 +487,7 @@ pub fn open(path: PathBuf) -> Option<std::thread::JoinHandle<()>> {
 /// Forgets the caches and deletes their file, as a sign-out forgets the account.
 pub fn forget() {
     let mut file = file();
+    GENERATION.fetch_add(1, Relaxed);
     TOTALS.clear();
     CHARTS.clear();
     ARTISTS.clear();
@@ -579,9 +593,10 @@ pub fn artist(name: &str) -> Result<Option<ArtistInfo>> {
 /// The artist and the user's plays of it across their whole history. The count grows with every scrobble, so only
 /// the artist is cached.
 pub fn artist_plays(user: &str, name: &str) -> Result<Option<(ArtistInfo, u32)>> {
+    let since = generation();
     let r = found(get("artist.getInfo", &[("artist", name.to_string()), ("username", user.to_string())]))?.map(|v| parse_artist(&v));
     if let Some((info, _)) = &r {
-        ARTISTS.insert(name.to_lowercase(), Some(info.clone()), KEEP_DAYS);
+        ARTISTS.insert(since, name.to_lowercase(), Some(info.clone()), KEEP_DAYS);
     }
     Ok(r)
 }
@@ -641,10 +656,11 @@ pub fn album_year(artist: &str, name: &str) -> Option<i32> {
     if let Some(year) = ALBUM_YEARS.get(&k) {
         return year;
     }
+    let since = generation();
     match limited(|| service::search_albums(SearchTarget::Query(&format!("{artist} {name}"))).next_page()) {
         Ok(hits) => {
             let year = release_year(&hits, artist, name);
-            ALBUM_YEARS.insert(k, year, KEEP_DAYS);
+            ALBUM_YEARS.insert(since, k, year, KEEP_DAYS);
             year
         }
         Err(e) => {
@@ -663,10 +679,18 @@ mod tests {
         let memo: Memo<String, u32> = Memo::new();
         let today = today();
         memo.restore(vec![("expired".into(), today, 1), ("kept".into(), today + 1, 2), ("fetched".into(), today + 1, 3)]);
-        memo.insert("fetched".into(), 4, 1);
+        memo.insert(generation(), "fetched".into(), 4, 1);
         memo.restore(vec![("fetched".into(), today + 1, 5)]);
         assert_eq!([memo.get(&"expired".into()), memo.get(&"kept".into()), memo.get(&"fetched".into())], [None, Some(2), Some(4)]);
         assert_eq!(memo.entries().iter().map(|(k, _, v)| (k.as_str(), *v)).collect::<Vec<_>>(), [("fetched", 4), ("kept", 2)]);
+    }
+
+    #[test]
+    fn an_answer_fetched_before_a_sign_out_is_not_cached() {
+        let memo: Memo<String, u32> = Memo::new();
+        let before_forget = generation().wrapping_sub(1);
+        memo.insert(before_forget, "previous account".into(), 1, KEEP_DAYS);
+        assert_eq!(memo.get(&"previous account".into()), None);
     }
 
     #[test]
