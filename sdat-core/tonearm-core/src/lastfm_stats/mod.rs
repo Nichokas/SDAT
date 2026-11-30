@@ -381,8 +381,7 @@ fn new_artists<'a>(user: &str, chart: &'a Chart, range: Range, now: i64) -> Resu
     };
     let since = since.plays();
     let played_before = par_map(&absent[..absent.len().min(DISCOVERY_LOOKUPS)], |a| {
-        let earlier = |all_time| compute::played_before(all_time, since.get(&a.key()).copied(), a.plays);
-        Ok(fetch::played_before(user, &a.name, from, a.plays, earlier)?.then(|| a.key()))
+        Ok(fetch::played_before(user, &a.name, from, since.get(&a.key()).copied(), a.plays)?.then(|| a.key()))
     })
     .into_iter()
     .filter_map(Result::transpose)

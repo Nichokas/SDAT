@@ -5,13 +5,13 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, PoisonError};
 
 use chrono::Datelike;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::Range;
+use super::{Range, compute};
 use crate::error::{CoreError, CoreResult as Result};
 use crate::model::Album;
 use crate::scrobbling::{lastfm_call, now_unix};
@@ -371,8 +371,9 @@ static ARTIST_TAGS: Memo<String, Vec<String>> = Memo::saved();
 static TRACKS: Memo<Key, Option<TrackInfo>> = Memo::saved();
 static ALBUMS: Memo<Key, Option<AlbumInfo>> = Memo::saved();
 static ALBUM_YEARS: Memo<Key, Option<i32>> = Memo::saved();
-/// The user, the artist, a period's start and the artist's plays in that period.
-type PeriodArtist = (User, String, i64, u32);
+/// The user, the artist, a period's start, the artist's plays from then to now when a capped chart has them, and its
+/// plays in the period.
+type PeriodArtist = (User, String, i64, Option<u32>, u32);
 static PLAYED_BEFORE: Memo<PeriodArtist, bool> = Memo::saved();
 
 /// The caches above as one file. A launch would otherwise fetch them all again: most of a cold load's requests.
@@ -415,10 +416,28 @@ impl Saved {
     }
 }
 
-static FILE: OnceLock<PathBuf> = OnceLock::new();
+/// The file the caches are saved in. Its lock also orders saving and forgetting.
+enum File {
+    /// Before [`open`] has read it. `forgotten` when [`forget`] ran meanwhile, so the read drops the account it found.
+    Unread { forgotten: bool },
+    Read(PathBuf),
+}
+
+static FILE: Mutex<File> = Mutex::new(File::Unread { forgotten: false });
 static OPEN: Once = Once::new();
 static UNSAVED: AtomicBool = AtomicBool::new(false);
-static SAVING: Mutex<()> = Mutex::new(());
+
+fn file() -> MutexGuard<'static, File> {
+    FILE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn delete(path: &PathBuf) {
+    if let Err(e) = fs::remove_file(path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        log::info!("Last.fm stats: could not delete the cache: {e}");
+    }
+}
 
 /// Reads the caches an earlier launch saved in `path` on the returned thread, and saves them there from then on. Later
 /// calls do nothing.
@@ -426,17 +445,26 @@ pub fn open(path: PathBuf) -> Option<std::thread::JoinHandle<()>> {
     let mut reading = None;
     OPEN.call_once(|| {
         reading = Some(std::thread::spawn(move || {
-            match fs::read(&path) {
-                Ok(bytes) => match serde_json::from_slice::<Saved>(&bytes) {
-                    Ok(saved) => saved.restore(),
-                    Err(e) => log::info!("Last.fm stats: ignoring an unreadable cache: {e}"),
-                },
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => log::info!("Last.fm stats: could not read the cache: {e}"),
+            let saved = match fs::read(&path) {
+                Ok(bytes) => serde_json::from_slice::<Saved>(&bytes)
+                    .inspect_err(|e| log::info!("Last.fm stats: ignoring an unreadable cache: {e}"))
+                    .ok(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => {
+                    log::info!("Last.fm stats: could not read the cache: {e}");
+                    None
+                }
+            };
+            let mut file = file();
+            match (&*file, saved) {
+                (File::Unread { forgotten: true }, _) => delete(&path),
+                (_, Some(saved)) => saved.restore(),
+                (_, None) => {}
             }
             // Only now, so that no save replaces the file before its entries are back. What came in meanwhile is saved
-            // here.
-            let _ = FILE.set(path);
+            // below.
+            *file = File::Read(path);
+            drop(file);
             save();
         }));
     });
@@ -445,7 +473,7 @@ pub fn open(path: PathBuf) -> Option<std::thread::JoinHandle<()>> {
 
 /// Forgets the caches and deletes their file, as a sign-out forgets the account.
 pub fn forget() {
-    let _saving = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut file = file();
     TOTALS.clear();
     CHARTS.clear();
     ARTISTS.clear();
@@ -455,18 +483,16 @@ pub fn forget() {
     ALBUM_YEARS.clear();
     PLAYED_BEFORE.clear();
     UNSAVED.store(false, Relaxed);
-    if let Some(path) = FILE.get()
-        && let Err(e) = fs::remove_file(path)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        log::info!("Last.fm stats: could not delete the cache: {e}");
+    match &mut *file {
+        File::Unread { forgotten } => *forgotten = true,
+        File::Read(path) => delete(path),
     }
 }
 
 /// Writes the caches to the file given to [`open`] when anything new came in since the last save.
 pub fn save() {
-    let Some(path) = FILE.get() else { return };
-    let _saving = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
+    let file = file();
+    let File::Read(path) = &*file else { return };
     if !UNSAVED.swap(false, Relaxed) {
         return;
     }
@@ -560,12 +586,12 @@ pub fn artist_plays(user: &str, name: &str) -> Result<Option<(ArtistInfo, u32)>>
     Ok(r)
 }
 
-/// Whether `user` played `artist`, with `plays` in a period from `from`, before that period, which `earlier` decides from
-/// their all-time plays. That never changes, so unlike the all-time plays it is cached. `earlier` can fall back on
-/// `plays`, and periods that start together differ in it, so it is part of the key.
-pub fn played_before(user: &str, artist: &str, from: i64, plays: u32, earlier: impl FnOnce(u32) -> bool) -> Result<bool> {
-    PLAYED_BEFORE.get_or_try((user.to_lowercase(), artist.to_lowercase(), from, plays), || {
-        Ok(artist_plays(user, artist)?.is_some_and(|(_, all_time)| earlier(all_time)))
+/// [`compute::played_before`] for `user` and `artist` in a period from `from`, with the all-time plays fetched. Cached by
+/// the other inputs: with `since` known a later all-time count gives the same answer, and without it the count has only
+/// gained plays after the period.
+pub fn played_before(user: &str, artist: &str, from: i64, since: Option<u32>, plays: u32) -> Result<bool> {
+    PLAYED_BEFORE.get_or_try((user.to_lowercase(), artist.to_lowercase(), from, since, plays), || {
+        Ok(artist_plays(user, artist)?.is_some_and(|(_, all_time)| compute::played_before(all_time, since, plays)))
     })
 }
 
@@ -658,7 +684,7 @@ mod tests {
         let saved = Saved {
             charts: vec![(("maya".into(), ChartKind::Album, range), today(), Arc::clone(&chart))],
             tracks: vec![(key("Mira Lane", "Low Tide"), today(), Some(TrackInfo { duration_secs: 201, image: None }))],
-            played_before: vec![(("maya".into(), "nova reyes".into(), range.from, 5), today(), true)],
+            played_before: vec![(("maya".into(), "nova reyes".into(), range.from, None, 5), today(), true)],
             ..Saved::default()
         };
         let back: Saved = serde_json::from_slice(&serde_json::to_vec(&saved).expect("serialize")).expect("parse");
