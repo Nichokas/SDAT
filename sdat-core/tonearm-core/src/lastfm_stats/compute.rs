@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::fetch::{Chart, ChartEntry, Key, Scrobble};
+use super::fetch::{Chart, ChartEntry, Scrobble};
 use super::period::local_hour;
 use super::{Decade, FingerprintKind, FingerprintMetric, FriendStats, GenreSeries, Range};
 
@@ -91,34 +91,18 @@ pub fn genres(points: &[GenrePoint]) -> Vec<GenreSeries> {
         .collect()
 }
 
-/// For artists absent from a capped history chart: their all-time plays and the chart from the period's start to now.
-#[derive(Debug, Clone, Copy)]
-pub struct CappedCheck<'a> {
-    pub all_time: &'a BTreeMap<Key, u32>,
-    pub since: &'a Chart,
+/// The candidates absent from `history`, everything before the period. A capped `history` can leave out what the user
+/// played before.
+pub fn new_entries<'a>(candidates: &'a [ChartEntry], history: &Chart) -> Vec<&'a ChartEntry> {
+    let before = history.plays();
+    candidates.iter().filter(|c| !before.contains_key(&c.key())).collect()
 }
 
-/// The candidates the user never played before the period. `history` is everything before it. When `history` is
-/// capped, an absent entry is new unless `capped` shows plays before the period; without `capped` it counts as new.
-pub fn new_entries<'a>(candidates: &'a [ChartEntry], history: &Chart, capped: Option<CappedCheck<'_>>) -> Vec<&'a ChartEntry> {
-    let before = history.plays();
-    let since = capped.map_or_default(|c| c.since.plays());
-    candidates
-        .iter()
-        .filter(|c| {
-            let k = c.key();
-            if before.contains_key(&k) {
-                return false;
-            }
-            if !history.is_capped() {
-                return true;
-            }
-            // A capped `since` chart can leave the artist out, so its plays in the period are the floor; plays after the
-            // period that the chart cut off can still hide a discovery.
-            let since = since.get(&k).copied().unwrap_or(0).max(c.plays);
-            capped.and_then(|c| c.all_time.get(&k)).is_none_or(|&all| all <= since)
-        })
-        .collect()
+/// Whether an artist absent from a capped history was played before the period: it has more plays in all than from
+/// the period's start to now. A capped chart since the start can leave it out (`None`), so its plays in the period are
+/// the floor; plays after the period that the chart cut off can still hide a discovery.
+pub fn played_before(all_time: u32, since: Option<u32>, in_period: u32) -> bool {
+    all_time > since.unwrap_or(0).max(in_period)
 }
 
 pub fn share(part: usize, whole: usize) -> f32 {

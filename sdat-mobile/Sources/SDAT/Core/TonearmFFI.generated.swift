@@ -13784,6 +13784,18 @@ public func lastfmStatsMainstream(user: String, period: StatsPeriod)async throws
         )
 }
 /**
+ * Keeps the stats lookups in `path`, a file in an OS cache directory, for the next launch.
+ *
+ * Call once at startup, before the first stats call; it reads the file in the background.
+ */
+public func lastfmStatsOpen(path: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_func_lastfm_stats_open(
+        FfiConverterString.lower(path),uniffiCallStatus
+    )
+}
+}
+/**
  * `user`: the Last.fm name from [`crate::LastFmSession`].
  */
 public func lastfmStatsOverview(user: String, period: StatsPeriod)async throws  -> StatsOverview  {
@@ -14073,6 +14085,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_mainstream() != 60798) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_open() != 8153) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_overview() != 55535) {

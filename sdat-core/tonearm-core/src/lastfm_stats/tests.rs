@@ -1,6 +1,6 @@
 use super::*;
 use compute::GenrePoint;
-use fetch::{CHART_CAP, Key, Scrobble};
+use fetch::{CHART_CAP, Scrobble};
 use serde_json::json;
 
 const STAR: &str = "https://lastfm-img.freetls.fastly.net/i/u/300x300/2a96cbd8b46e442fc41c2b86b821562f.png";
@@ -120,7 +120,7 @@ fn genre_shares_weigh_three_real_tags_by_plays() {
 fn discoveries_are_what_the_history_lacks() {
     let candidates = [entry("", "Mira Lane", 20), entry("", "Wren Okafor", 14), entry("", "Saint Ivory", 3)];
     let history = artists(&[("mira lane", 400)]);
-    let new: Vec<&str> = compute::new_entries(&candidates, &history, None).iter().map(|e| e.name.as_str()).collect();
+    let new: Vec<&str> = compute::new_entries(&candidates, &history).iter().map(|e| e.name.as_str()).collect();
     assert_eq!(new, ["Wren Okafor", "Saint Ivory"]);
     assert_eq!(compute::share(new.len(), candidates.len()), 2.0 / 3.0);
 }
@@ -131,18 +131,15 @@ fn a_capped_history_checks_all_time_plays() {
     let mut history = artists(&[]);
     history.entries = (0..CHART_CAP).map(|i| entry("", &format!("Old Band {i}"), 1)).collect();
     assert!(history.is_capped());
-    let since = artists(&[("Wren Okafor", 14), ("Saint Ivory", 3), ("Nova Reyes", 6)]);
-    // Saint Ivory had 8 plays before the period; Wren Okafor's and Nova Reyes's all come from it; The Lanterns is unknown.
-    let all_time: BTreeMap<Key, u32> = [("Wren Okafor", 14), ("Saint Ivory", 11), ("Nova Reyes", 6)].iter().map(|&(n, p)| (fetch::key("", n), p)).collect();
-    let new: Vec<&str> = compute::new_entries(&candidates, &history, Some(CappedCheck { all_time: &all_time, since: &since })).iter().map(|e| e.name.as_str()).collect();
-    assert_eq!(new, ["Wren Okafor", "Nova Reyes", "The Lanterns"]);
-    // A capped chart since the period's start that leaves Wren Okafor out still counts the period's own plays.
-    let mut since = artists(&[]);
-    since.entries = (0..CHART_CAP).map(|i| entry("", &format!("Other Band {i}"), 20)).collect();
-    let new: Vec<&str> = compute::new_entries(&candidates, &history, Some(CappedCheck { all_time: &all_time, since: &since })).iter().map(|e| e.name.as_str()).collect();
-    assert_eq!(new, ["Wren Okafor", "The Lanterns"]);
-    // Albums and tracks absent from a capped history count as new.
-    assert_eq!(compute::new_entries(&candidates, &history, None).len(), 4);
+    // Saint Ivory had 8 plays before the period; Wren Okafor's and Nova Reyes's all come from it.
+    assert!(compute::played_before(11, Some(3), 3));
+    assert!(!compute::played_before(14, Some(14), 14));
+    assert!(!compute::played_before(6, Some(6), 5));
+    // A capped chart since the period's start that leaves an artist out still counts the period's own plays.
+    assert!(!compute::played_before(14, None, 14));
+    assert!(compute::played_before(6, None, 5));
+    // Albums and tracks absent from a capped history count as new; for artists, `played_before` decides.
+    assert_eq!(compute::new_entries(&candidates, &history).len(), 4);
 }
 
 fn value(metrics: &[FingerprintMetric], kind: FingerprintKind) -> (f32, f32) {
@@ -244,10 +241,14 @@ fn lastfm_requests() -> u64 {
 /// Times each call against the real API, cold and then cached:
 /// `cargo test -p tonearm-core --lib lastfm_stats::tests::live -- --ignored --nocapture`.
 /// `LASTFM_STATS_USER` picks the user (default `rj`), `LASTFM_STATS_KINDS` the periods (default `week,month,year`);
-/// run one kind per process for cold numbers that share no cache.
+/// run one kind per process for cold numbers that share no cache. `LASTFM_STATS_CACHE` names a cache file to start
+/// from and save to, as an app launch does; run twice with it to time the next launch.
 #[test]
 #[ignore = "calls the real Last.fm API"]
 fn live() {
+    if let Some(reading) = std::env::var_os("LASTFM_STATS_CACHE").and_then(|path| open(path.into())) {
+        reading.join().expect("read the cache");
+    }
     let user = std::env::var("LASTFM_STATS_USER").unwrap_or_else(|_| "rj".into());
     let kinds = std::env::var("LASTFM_STATS_KINDS").unwrap_or_else(|_| "week,month,year".into());
     for kind in kinds.split(',') {

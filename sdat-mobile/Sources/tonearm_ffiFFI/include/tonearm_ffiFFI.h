@@ -1429,6 +1429,11 @@ uint64_t uniffi_tonearm_ffi_fn_func_lastfm_stats_listening(RustBuffer user, Rust
 uint64_t uniffi_tonearm_ffi_fn_func_lastfm_stats_mainstream(RustBuffer user, RustBuffer period
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_OPEN
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_OPEN
+void uniffi_tonearm_ffi_fn_func_lastfm_stats_open(RustBuffer path, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_OVERVIEW
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_OVERVIEW
 uint64_t uniffi_tonearm_ffi_fn_func_lastfm_stats_overview(RustBuffer user, RustBuffer period
@@ -2188,6 +2193,12 @@ uint16_t uniffi_tonearm_ffi_checksum_func_lastfm_stats_listening(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_STATS_MAINSTREAM
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_STATS_MAINSTREAM
 uint16_t uniffi_tonearm_ffi_checksum_func_lastfm_stats_mainstream(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_STATS_OPEN
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_STATS_OPEN
+uint16_t uniffi_tonearm_ffi_checksum_func_lastfm_stats_open(void
     
 );
 #endif

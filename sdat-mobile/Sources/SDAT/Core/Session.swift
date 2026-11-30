@@ -20,6 +20,8 @@ final class Session {
         )
         initialize(tokens: tokens, config: DefaultsAppConfig())
         AudioCache.open()
+        lastfmStatsOpen(path: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("lastfm-stats.json").path)
         signedIn = tokens.refreshToken() != nil
     }
 

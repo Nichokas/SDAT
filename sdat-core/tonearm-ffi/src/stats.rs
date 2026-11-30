@@ -194,6 +194,14 @@ pub struct Leaderboard {
     pub matches: Vec<MusicalMatch>,
 }
 
+/// Keeps the stats lookups in `path`, a file in an OS cache directory, for the next launch.
+///
+/// Call once at startup, before the first stats call; it reads the file in the background.
+#[uniffi::export]
+pub fn lastfm_stats_open(path: String) {
+    s::open(path.into());
+}
+
 /// `user`: the Last.fm name from [`crate::LastFmSession`].
 #[uniffi::export]
 pub async fn lastfm_stats_overview(user: String, period: StatsPeriod) -> Result<StatsOverview, FfiError> {

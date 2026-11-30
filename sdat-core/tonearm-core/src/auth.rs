@@ -43,8 +43,9 @@ pub fn tokens() -> &'static dyn TokenStore {
 
 /// Call after login, logout or an account switch.
 ///
-/// Drops the cached access token, country, favourites and cached lists
-/// (My Tracks) so nothing from the previous account leaks into the next.
+/// Drops the cached access token, country, favourites, cached lists
+/// (My Tracks) and Last.fm stats so nothing from the previous account
+/// leaks into the next.
 pub fn session_changed() {
     crate::api::reset_user_token();
     crate::api::reset_country_code();
@@ -52,4 +53,5 @@ pub fn session_changed() {
         c.reset();
     }
     crate::cache::clear();
+    crate::lastfm_stats::forget();
 }
