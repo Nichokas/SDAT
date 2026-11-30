@@ -500,7 +500,6 @@ pub fn discovery(user: &str, period: Period) -> Result<Discovery> {
         let (buckets, previous_buckets, lookups) = thread::scope(|s| {
             let buckets = s.spawn(|| bars(user, period, now, scrobbles, None));
             let previous_buckets = s.spawn(|| bars(user, previous, now, previous_scrobbles, None));
-            // One after the other, so that the previous period finds its artists in the cache instead of asking again.
             let lookups = discoveries(user, range, now, [&artists, &albums, &tracks])
                 .and_then(|d| Ok((d, previous_new_artist_plays(user, previous_range, &previous_artists, now)?)));
             (join(buckets), join(previous_buckets), lookups)
