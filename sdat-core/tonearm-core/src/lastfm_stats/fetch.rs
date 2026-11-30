@@ -328,7 +328,9 @@ static ARTIST_TAGS: Memo<String, Vec<String>> = Memo::new();
 static TRACKS: Memo<Key, Option<TrackInfo>> = Memo::new();
 static ALBUMS: Memo<Key, Option<AlbumInfo>> = Memo::new();
 static ALBUM_YEARS: Memo<Key, Option<i32>> = Memo::new();
-static PLAYED_BEFORE: Memo<(User, String, i64), bool> = Memo::new();
+/// The user, the artist, a period's start and the artist's plays in that period.
+type PeriodArtist = (User, String, i64, u32);
+static PLAYED_BEFORE: Memo<PeriodArtist, bool> = Memo::new();
 
 /// The caches above as one file. A launch would otherwise fetch them all again: most of a cold load's requests.
 #[derive(Default, Serialize, Deserialize)]
@@ -341,7 +343,7 @@ struct Saved {
     tracks: Entries<Key, Option<TrackInfo>>,
     albums: Entries<Key, Option<AlbumInfo>>,
     album_years: Entries<Key, Option<i32>>,
-    played_before: Entries<(User, String, i64), bool>,
+    played_before: Entries<PeriodArtist, bool>,
 }
 
 impl Saved {
@@ -493,10 +495,13 @@ pub fn artist_plays(user: &str, name: &str) -> Result<Option<(ArtistInfo, u32)>>
     Ok(r)
 }
 
-/// Whether `user` played `artist` before `from`, which `earlier` decides from their all-time plays. That never changes,
-/// so unlike the plays themselves it is cached.
-pub fn played_before(user: &str, artist: &str, from: i64, earlier: impl FnOnce(u32) -> bool) -> Result<bool> {
-    PLAYED_BEFORE.get_or_try((user.to_lowercase(), artist.to_lowercase(), from), || Ok(artist_plays(user, artist)?.is_some_and(|(_, plays)| earlier(plays))))
+/// Whether `user` played `artist`, with `plays` in a period from `from`, before that period, which `earlier` decides from
+/// their all-time plays. That never changes, so unlike the all-time plays it is cached. `earlier` can fall back on
+/// `plays`, and periods that start together differ in it, so it is part of the key.
+pub fn played_before(user: &str, artist: &str, from: i64, plays: u32, earlier: impl FnOnce(u32) -> bool) -> Result<bool> {
+    PLAYED_BEFORE.get_or_try((user.to_lowercase(), artist.to_lowercase(), from, plays), || {
+        Ok(artist_plays(user, artist)?.is_some_and(|(_, all_time)| earlier(all_time)))
+    })
 }
 
 /// Most used first; empty when Last.fm does not know the artist.
@@ -580,7 +585,7 @@ mod tests {
         let saved = Saved {
             charts: vec![(("maya".into(), ChartKind::Album, range), today(), Arc::clone(&chart))],
             tracks: vec![(key("Mira Lane", "Low Tide"), today(), Some(TrackInfo { duration_secs: 201, image: None }))],
-            played_before: vec![(("maya".into(), "nova reyes".into(), range.from), today(), true)],
+            played_before: vec![(("maya".into(), "nova reyes".into(), range.from, 5), today(), true)],
             ..Saved::default()
         };
         let back: Saved = serde_json::from_slice(&serde_json::to_vec(&saved).expect("serialize")).expect("parse");
