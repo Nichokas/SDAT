@@ -19,7 +19,7 @@ use crate::error::{CoreError, CoreResult as Result};
 use crate::scrobbling::now_unix;
 use compute::Habits;
 use fetch::{Chart, ChartEntry, ChartKind, Memo, join, par_map};
-pub use fetch::{forget, open};
+pub use fetch::open;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeriodKind {
@@ -204,6 +204,17 @@ static GENRES: Memo<(String, Range), Genres> = Memo::new();
 static DISCOVERY: Memo<(String, Range), Discovery> = Memo::new();
 static DECADES: Memo<(String, Range), Vec<Decade>> = Memo::new();
 static MAINSTREAMS: Memo<(String, Range), Mainstream> = Memo::new();
+
+/// Forgets every answer, the cards' included, and deletes the cache file, as a sign-out forgets the account.
+pub fn forget() {
+    fetch::forget();
+    OVERVIEWS.clear();
+    LISTENING.clear();
+    GENRES.clear();
+    DISCOVERY.clear();
+    DECADES.clear();
+    MAINSTREAMS.clear();
+}
 
 fn out_of_range() -> CoreError {
     CoreError::Other("period out of range".into())

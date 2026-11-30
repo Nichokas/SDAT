@@ -347,7 +347,7 @@ impl<K: Ord, V: Clone> Memo<K, V> {
         }
     }
 
-    fn clear(&self) {
+    pub fn clear(&self) {
         self.map().clear();
     }
 }
