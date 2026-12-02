@@ -206,8 +206,8 @@ fn range_of(period: Period, now: i64) -> Result<Range> {
     period::range(period, now).ok_or_else(out_of_range)
 }
 
-fn cached<V: Clone>(card: store::Field<(String, Range), V>, user: &str, range: Range, f: impl FnOnce() -> Result<V>) -> Result<V> {
-    store::get_or_try_closed(card, (user.to_lowercase(), range), range, f)
+fn cached<V: Clone>(card: store::MemoryField<(String, Range), V>, user: &str, range: Range, f: impl FnOnce() -> Result<V>) -> Result<V> {
+    store::get_or_try_closed(store::Field::Memory(card), (user.to_lowercase(), range), range, f)
 }
 
 fn top(chart: &Chart, n: usize) -> &[ChartEntry] {
