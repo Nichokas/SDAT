@@ -685,7 +685,8 @@ pub fn install(dir: PathBuf, limit: u64) -> CoreResult<()> {
         return Ok(());
     }
     let limit = early.limit.unwrap_or(limit);
-    let client = crate::http::client_builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(20)).build()?;
+    // Audio is already compressed, and the body buffer is sized by a Content-Length that decompression drops.
+    let client = crate::http::client_builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(20)).no_gzip().build()?;
     let store = Store::open(dir, limit, Box::new(Tidal(client)))?;
     // Nothing played from the cache before it was open.
     if early.purge {
