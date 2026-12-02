@@ -98,7 +98,8 @@ fn run(url: &str, account: &str, tx: &Sender<Cmd>, stop: &AtomicBool, down: &Ato
         log::warn!("handoff: not following an event stream outside TIDAL url={url}");
         return;
     }
-    let client = match crate::http::client_builder().timeout(CONNECTION).build() {
+    // A server compressing the stream could hold events back until its buffer fills.
+    let client = match crate::http::client_builder().timeout(CONNECTION).no_gzip().build() {
         Ok(c) => c,
         Err(e) => {
             log::warn!("handoff: no stream client error={e}");

@@ -37,7 +37,7 @@ pub struct NetStat {
     pub requests: u64,
     /// Transport errors and HTTP statuses of 400 and above.
     pub failures: u64,
-    /// Sum of the `Content-Length` of the responses that sent one.
+    /// Sum of the `Content-Length` of the responses that sent one, compressed ones left out: decompression drops theirs.
     pub bytes_in: u64,
     /// Time until the response headers arrived, summed over all requests.
     pub total_ms: u64,
