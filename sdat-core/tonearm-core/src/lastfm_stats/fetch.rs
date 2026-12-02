@@ -576,6 +576,10 @@ pub fn save() {
 // ---------------- calls ----------------
 
 fn get(method: &str, params: &[(&str, String)]) -> Result<Value> {
+    #[cfg(test)]
+    if let Some(answer) = tests::fake_answer(method, params) {
+        return Ok(answer);
+    }
     limited(|| lastfm_call(method, params, false, false))
 }
 
@@ -719,7 +723,116 @@ pub fn album_year(artist: &str, name: &str) -> Option<i32> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::OnceLock;
+
+    use serde_json::json;
+
     use super::*;
+    use crate::lastfm_stats::{Period, PeriodKind, mainstream, overview};
+
+    type Fake = Arc<dyn Fn(&str, &[(&str, String)]) -> Value + Send + Sync>;
+    static FAKE: Mutex<Option<Fake>> = Mutex::new(None);
+
+    /// The running test's Last.fm, instead of the real one.
+    pub fn fake_answer(method: &str, params: &[(&str, String)]) -> Option<Value> {
+        let fake = FAKE.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
+        Some(fake(method, params))
+    }
+
+    /// A signed-in app with a fake Last.fm and a cache file. The caches are the process's, so one test at a time.
+    struct App {
+        file: &'static PathBuf,
+        _alone: MutexGuard<'static, ()>,
+    }
+
+    impl App {
+        fn new(lastfm: impl Fn(&str, &[(&str, String)]) -> Value + Send + Sync + 'static) -> Self {
+            static ALONE: Mutex<()> = Mutex::new(());
+            static CACHE: OnceLock<PathBuf> = OnceLock::new();
+            let alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+            let file = CACHE.get_or_init(|| {
+                let path = std::env::temp_dir().join(format!("tonearm-lastfm-stats-{}", std::process::id())).join("lastfm-stats.json");
+                open(path.clone()).expect("the first open").join().expect("read the cache");
+                path
+            });
+            *FAKE.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(lastfm));
+            Self { file, _alone: alone }
+        }
+
+        fn saved(&self) -> String {
+            fs::read_to_string(self.file).expect("the cache file")
+        }
+    }
+
+    impl Drop for App {
+        fn drop(&mut self) {
+            *FAKE.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            forget();
+            if let Some(dir) = self.file.parent() {
+                let _ = fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    fn artist_info(plays: u32) -> Value {
+        json!({"artist": {"name": "Mira Lane", "stats": {"listeners": "900", "userplaycount": plays.to_string()}}})
+    }
+
+    /// A user whose only artist is Mira Lane; `on_artist` runs while their plays of it are looked up.
+    fn one_artist(on_artist: impl Fn() + Send + Sync + 'static) -> impl Fn(&str, &[(&str, String)]) -> Value + Send + Sync + 'static {
+        move |method, params| {
+            let maya = params.iter().any(|(_, v)| v == "maya");
+            match method {
+                "user.getWeeklyArtistChart" if maya => json!({"weeklyartistchart": {"artist": [{"name": "Mira Lane", "playcount": "5"}]}}),
+                "artist.getInfo" => {
+                    on_artist();
+                    artist_info(40)
+                }
+                _ => json!({}),
+            }
+        }
+    }
+
+    const THIS_WEEK: Period = Period { kind: PeriodKind::Week, offset: 0, utc_offset_secs: 0 };
+
+    #[test]
+    fn an_overview_that_outlasts_a_sign_out_leaves_nothing_for_the_next_account() {
+        let app = App::new(one_artist(forget));
+        overview("maya", THIS_WEEK).expect("overview");
+        mainstream("leo", THIS_WEEK).expect("the next account's mainstream");
+        assert!(app.saved().contains("leo"));
+        assert!(!app.saved().contains("mira lane"), "{}", app.saved());
+    }
+
+    #[test]
+    fn an_overview_saves_the_artists_it_looked_up() {
+        let app = App::new(one_artist(|| ()));
+        overview("maya", THIS_WEEK).expect("overview");
+        assert!(app.saved().contains("mira lane"), "{}", app.saved());
+    }
+
+    #[test]
+    fn a_late_scrobble_changes_a_recent_periods_played_before_the_next_day() {
+        static ALL_TIME: AtomicUsize = AtomicUsize::new(5);
+        let _app = App::new(|_, _| artist_info(ALL_TIME.load(Relaxed) as u32));
+        let played_before = |days_ago: i64| played_before("maya", "Mira Lane", now_unix() / 86_400 * 86_400 - days_ago * 86_400, Some(5), 5).expect("played before");
+        assert_eq!([played_before(3), played_before(40)], [false, false]);
+        ALL_TIME.store(6, Relaxed);
+        // A day goes by.
+        PLAYED_BEFORE.map().values_mut().for_each(|(expires, _)| *expires -= 1);
+        assert_eq!([played_before(3), played_before(40)], [true, false]);
+    }
+
+    #[test]
+    fn a_sign_out_deletes_what_a_killed_save_left() {
+        let app = App::new(one_artist(|| ()));
+        overview("maya", THIS_WEEK).expect("overview");
+        let dir = app.file.parent().expect("the cache directory");
+        fs::copy(app.file, app.file.with_extension("tmp")).expect("a save killed before its rename");
+        forget();
+        let left: Vec<_> = fs::read_dir(dir).expect("list the cache directory").map(|f| f.expect("an entry").file_name()).collect();
+        assert_eq!(left, Vec::<std::ffi::OsString>::new());
+    }
 
     #[test]
     fn a_cached_answer_lasts_until_it_expires_and_restoring_keeps_newer_answers() {
