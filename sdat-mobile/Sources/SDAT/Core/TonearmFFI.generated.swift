@@ -1583,6 +1583,136 @@ public func FfiConverterTypeDiagSink_lower(_ value: DiagSink) -> UInt64 {
 
 
 
+public protocol FavouriteTracksPagerProtocol: AnyObject, Sendable {
+    
+    /**
+     * The next page, `None` when there are no more.
+     */
+    func nextPage() async throws  -> FavouriteTracksPage?
+    
+}
+open class FavouriteTracksPager: FavouriteTracksPagerProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_tonearm_ffi_fn_clone_favouritetrackspager(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_tonearm_ffi_fn_free_favouritetrackspager(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * The next page, `None` when there are no more.
+     */
+open func nextPage()async throws  -> FavouriteTracksPage?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_method_favouritetrackspager_next_page(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterOptionTypeFavouriteTracksPage.lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFavouriteTracksPager: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = FavouriteTracksPager
+
+    public static func lift(_ handle: UInt64) throws -> FavouriteTracksPager {
+        return FavouriteTracksPager(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: FavouriteTracksPager) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FavouriteTracksPager {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: FavouriteTracksPager, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFavouriteTracksPager_lift(_ handle: UInt64) throws -> FavouriteTracksPager {
+    return try FfiConverterTypeFavouriteTracksPager.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFavouriteTracksPager_lower(_ value: FavouriteTracksPager) -> UInt64 {
+    return FfiConverterTypeFavouriteTracksPager.lower(value)
+}
+
+
+
+
+
+
 /**
  * This device as a player of the TIDAL account. Start it when signed in
  * and in the foreground (or playing); stop it when backgrounded without
@@ -5172,6 +5302,63 @@ public func FfiConverterTypeAlbumDetail_lower(_ value: AlbumDetail) -> RustBuffe
 }
 
 
+/**
+ * An order of the collection's albums.
+ */
+public struct AlbumOrder: Equatable, Hashable {
+    public var by: AlbumSort
+    public var direction: SortDirection
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(by: AlbumSort, direction: SortDirection) {
+        self.by = by
+        self.direction = direction
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AlbumOrder: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAlbumOrder: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AlbumOrder {
+        return
+            try AlbumOrder(
+                by: FfiConverterTypeAlbumSort.read(from: &buf), 
+                direction: FfiConverterTypeSortDirection.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AlbumOrder, into buf: inout [UInt8]) {
+        FfiConverterTypeAlbumSort.write(value.by, into: &buf)
+        FfiConverterTypeSortDirection.write(value.direction, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAlbumOrder_lift(_ buf: RustBuffer) throws -> AlbumOrder {
+    return try FfiConverterTypeAlbumOrder.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAlbumOrder_lower(_ value: AlbumOrder) -> RustBuffer {
+    return FfiConverterTypeAlbumOrder.lower(value)
+}
+
+
 public struct AlbumRef: Equatable, Hashable {
     public var id: String
     public var title: String
@@ -5297,6 +5484,63 @@ public func FfiConverterTypeArtist_lift(_ buf: RustBuffer) throws -> Artist {
 #endif
 public func FfiConverterTypeArtist_lower(_ value: Artist) -> RustBuffer {
     return FfiConverterTypeArtist.lower(value)
+}
+
+
+/**
+ * An order of the collection's artists.
+ */
+public struct ArtistOrder: Equatable, Hashable {
+    public var by: ArtistSort
+    public var direction: SortDirection
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(by: ArtistSort, direction: SortDirection) {
+        self.by = by
+        self.direction = direction
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ArtistOrder: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeArtistOrder: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ArtistOrder {
+        return
+            try ArtistOrder(
+                by: FfiConverterTypeArtistSort.read(from: &buf), 
+                direction: FfiConverterTypeSortDirection.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ArtistOrder, into buf: inout [UInt8]) {
+        FfiConverterTypeArtistSort.write(value.by, into: &buf)
+        FfiConverterTypeSortDirection.write(value.direction, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeArtistOrder_lift(_ buf: RustBuffer) throws -> ArtistOrder {
+    return try FfiConverterTypeArtistOrder.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeArtistOrder_lower(_ value: ArtistOrder) -> RustBuffer {
+    return FfiConverterTypeArtistOrder.lower(value)
 }
 
 
@@ -6117,6 +6361,126 @@ public func FfiConverterTypeExploreSection_lower(_ value: ExploreSection) -> Rus
 }
 
 
+public struct FavouriteTrack: Equatable, Hashable {
+    public var track: Track
+    /**
+     * Every genre the song has: it belongs under each of them.
+     */
+    public var genreIds: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(track: Track, 
+        /**
+         * Every genre the song has: it belongs under each of them.
+         */genreIds: [String]) {
+        self.track = track
+        self.genreIds = genreIds
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FavouriteTrack: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFavouriteTrack: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FavouriteTrack {
+        return
+            try FavouriteTrack(
+                track: FfiConverterTypeTrack.read(from: &buf), 
+                genreIds: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FavouriteTrack, into buf: inout [UInt8]) {
+        FfiConverterTypeTrack.write(value.track, into: &buf)
+        FfiConverterSequenceString.write(value.genreIds, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFavouriteTrack_lift(_ buf: RustBuffer) throws -> FavouriteTrack {
+    return try FfiConverterTypeFavouriteTrack.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFavouriteTrack_lower(_ value: FavouriteTrack) -> RustBuffer {
+    return FfiConverterTypeFavouriteTrack.lower(value)
+}
+
+
+public struct FavouriteTracksPage: Equatable, Hashable {
+    public var tracks: [FavouriteTrack]
+    /**
+     * The genres of this page and the ones before it, the most common first.
+     */
+    public var genres: [GenreCount]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(tracks: [FavouriteTrack], 
+        /**
+         * The genres of this page and the ones before it, the most common first.
+         */genres: [GenreCount]) {
+        self.tracks = tracks
+        self.genres = genres
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FavouriteTracksPage: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFavouriteTracksPage: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FavouriteTracksPage {
+        return
+            try FavouriteTracksPage(
+                tracks: FfiConverterSequenceTypeFavouriteTrack.read(from: &buf), 
+                genres: FfiConverterSequenceTypeGenreCount.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FavouriteTracksPage, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeFavouriteTrack.write(value.tracks, into: &buf)
+        FfiConverterSequenceTypeGenreCount.write(value.genres, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFavouriteTracksPage_lift(_ buf: RustBuffer) throws -> FavouriteTracksPage {
+    return try FfiConverterTypeFavouriteTracksPage.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFavouriteTracksPage_lower(_ value: FavouriteTracksPage) -> RustBuffer {
+    return FfiConverterTypeFavouriteTracksPage.lower(value)
+}
+
+
 /**
  * Values are 0 to 100. Last.fm publishes no averages, so the comparison is the previous period.
  */
@@ -6326,6 +6690,67 @@ public func FfiConverterTypeGain_lift(_ buf: RustBuffer) throws -> Gain {
 #endif
 public func FfiConverterTypeGain_lower(_ value: Gain) -> RustBuffer {
     return FfiConverterTypeGain.lower(value)
+}
+
+
+/**
+ * A genre of the favourite songs loaded so far. Its name is TIDAL's, in English.
+ */
+public struct GenreCount: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    public var trackCount: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, trackCount: UInt32) {
+        self.id = id
+        self.name = name
+        self.trackCount = trackCount
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension GenreCount: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGenreCount: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GenreCount {
+        return
+            try GenreCount(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                trackCount: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: GenreCount, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterUInt32.write(value.trackCount, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGenreCount_lift(_ buf: RustBuffer) throws -> GenreCount {
+    return try FfiConverterTypeGenreCount.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGenreCount_lower(_ value: GenreCount) -> RustBuffer {
+    return FfiConverterTypeGenreCount.lower(value)
 }
 
 
@@ -7919,6 +8344,10 @@ public struct Playlist: Equatable, Hashable {
     public var id: String
     public var title: String
     /**
+     * Empty if none.
+     */
+    public var description: String
+    /**
      * TIDAL mixes and radios are read-only playlists.
      */
     public var isMix: Bool
@@ -7936,6 +8365,9 @@ public struct Playlist: Equatable, Hashable {
     // declare one manually.
     public init(id: String, title: String, 
         /**
+         * Empty if none.
+         */description: String, 
+        /**
          * TIDAL mixes and radios are read-only playlists.
          */isMix: Bool, creator: String?, coverUrl: String?, coverUrlLarge: String?, trackCount: UInt32, durationSecs: UInt32, 
         /**
@@ -7943,6 +8375,7 @@ public struct Playlist: Equatable, Hashable {
          */updatedAt: Int64?) {
         self.id = id
         self.title = title
+        self.description = description
         self.isMix = isMix
         self.creator = creator
         self.coverUrl = coverUrl
@@ -7970,6 +8403,7 @@ public struct FfiConverterTypePlaylist: FfiConverterRustBuffer {
             try Playlist(
                 id: FfiConverterString.read(from: &buf), 
                 title: FfiConverterString.read(from: &buf), 
+                description: FfiConverterString.read(from: &buf), 
                 isMix: FfiConverterBool.read(from: &buf), 
                 creator: FfiConverterOptionString.read(from: &buf), 
                 coverUrl: FfiConverterOptionString.read(from: &buf), 
@@ -7983,6 +8417,7 @@ public struct FfiConverterTypePlaylist: FfiConverterRustBuffer {
     public static func write(_ value: Playlist, into buf: inout [UInt8]) {
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.title, into: &buf)
+        FfiConverterString.write(value.description, into: &buf)
         FfiConverterBool.write(value.isMix, into: &buf)
         FfiConverterOptionString.write(value.creator, into: &buf)
         FfiConverterOptionString.write(value.coverUrl, into: &buf)
@@ -8219,6 +8654,63 @@ public func FfiConverterTypePlaylistInvitePreview_lift(_ buf: RustBuffer) throws
 #endif
 public func FfiConverterTypePlaylistInvitePreview_lower(_ value: PlaylistInvitePreview) -> RustBuffer {
     return FfiConverterTypePlaylistInvitePreview.lower(value)
+}
+
+
+/**
+ * An order of the collection's playlists.
+ */
+public struct PlaylistOrder: Equatable, Hashable {
+    public var by: PlaylistSort
+    public var direction: SortDirection
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(by: PlaylistSort, direction: SortDirection) {
+        self.by = by
+        self.direction = direction
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PlaylistOrder: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePlaylistOrder: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PlaylistOrder {
+        return
+            try PlaylistOrder(
+                by: FfiConverterTypePlaylistSort.read(from: &buf), 
+                direction: FfiConverterTypeSortDirection.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PlaylistOrder, into buf: inout [UInt8]) {
+        FfiConverterTypePlaylistSort.write(value.by, into: &buf)
+        FfiConverterTypeSortDirection.write(value.direction, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePlaylistOrder_lift(_ buf: RustBuffer) throws -> PlaylistOrder {
+    return try FfiConverterTypePlaylistOrder.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePlaylistOrder_lower(_ value: PlaylistOrder) -> RustBuffer {
+    return FfiConverterTypePlaylistOrder.lower(value)
 }
 
 
@@ -9219,6 +9711,63 @@ public func FfiConverterTypeTrack_lower(_ value: Track) -> RustBuffer {
 
 
 /**
+ * An order of favourite songs or of a playlist's songs.
+ */
+public struct TrackOrder: Equatable, Hashable {
+    public var by: TrackSort
+    public var direction: SortDirection
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(by: TrackSort, direction: SortDirection) {
+        self.by = by
+        self.direction = direction
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TrackOrder: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTrackOrder: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TrackOrder {
+        return
+            try TrackOrder(
+                by: FfiConverterTypeTrackSort.read(from: &buf), 
+                direction: FfiConverterTypeSortDirection.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TrackOrder, into buf: inout [UInt8]) {
+        FfiConverterTypeTrackSort.write(value.by, into: &buf)
+        FfiConverterTypeSortDirection.write(value.direction, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTrackOrder_lift(_ buf: RustBuffer) throws -> TrackOrder {
+    return try FfiConverterTypeTrackOrder.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTrackOrder_lower(_ value: TrackOrder) -> RustBuffer {
+    return FfiConverterTypeTrackOrder.lower(value)
+}
+
+
+/**
  * While reading, `done` counts the items read and `total` is 0.
  */
 public struct TransferProgress: Equatable, Hashable {
@@ -9378,6 +9927,152 @@ public func FfiConverterTypeTransferReport_lift(_ buf: RustBuffer) throws -> Tra
 public func FfiConverterTypeTransferReport_lower(_ value: TransferReport) -> RustBuffer {
     return FfiConverterTypeTransferReport.lower(value)
 }
+
+
+
+public enum AlbumSort: Equatable, Hashable {
+    
+    case addedAt
+    case title
+    case artist
+    case releaseDate
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension AlbumSort: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAlbumSort: FfiConverterRustBuffer {
+    typealias SwiftType = AlbumSort
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AlbumSort {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .addedAt
+        
+        case 2: return .title
+        
+        case 3: return .artist
+        
+        case 4: return .releaseDate
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AlbumSort, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .addedAt:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .title:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .artist:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .releaseDate:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAlbumSort_lift(_ buf: RustBuffer) throws -> AlbumSort {
+    return try FfiConverterTypeAlbumSort.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAlbumSort_lower(_ value: AlbumSort) -> RustBuffer {
+    return FfiConverterTypeAlbumSort.lower(value)
+}
+
+
+
+
+public enum ArtistSort: Equatable, Hashable {
+    
+    case addedAt
+    case name
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ArtistSort: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeArtistSort: FfiConverterRustBuffer {
+    typealias SwiftType = ArtistSort
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ArtistSort {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .addedAt
+        
+        case 2: return .name
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ArtistSort, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .addedAt:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .name:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeArtistSort_lift(_ buf: RustBuffer) throws -> ArtistSort {
+    return try FfiConverterTypeArtistSort.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeArtistSort_lower(_ value: ArtistSort) -> RustBuffer {
+    return FfiConverterTypeArtistSort.lower(value)
+}
+
 
 
 
@@ -10773,6 +11468,79 @@ public func FfiConverterTypeMatchKind_lower(_ value: MatchKind) -> RustBuffer {
 
 
 
+
+public enum PlaylistSort: Equatable, Hashable {
+    
+    case addedAt
+    case name
+    case lastModifiedAt
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension PlaylistSort: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePlaylistSort: FfiConverterRustBuffer {
+    typealias SwiftType = PlaylistSort
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PlaylistSort {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .addedAt
+        
+        case 2: return .name
+        
+        case 3: return .lastModifiedAt
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PlaylistSort, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .addedAt:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .name:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .lastModifiedAt:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePlaylistSort_lift(_ buf: RustBuffer) throws -> PlaylistSort {
+    return try FfiConverterTypePlaylistSort.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePlaylistSort_lower(_ value: PlaylistSort) -> RustBuffer {
+    return FfiConverterTypePlaylistSort.lower(value)
+}
+
+
+
 /**
  * Streaming quality tiers shown in the quality menu.
  */
@@ -11060,6 +11828,72 @@ public func FfiConverterTypeSdatLink_lower(_ value: SdatLink) -> RustBuffer {
 
 
 
+public enum SortDirection: Equatable, Hashable {
+    
+    case ascending
+    case descending
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SortDirection: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSortDirection: FfiConverterRustBuffer {
+    typealias SwiftType = SortDirection
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SortDirection {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .ascending
+        
+        case 2: return .descending
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SortDirection, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .ascending:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .descending:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSortDirection_lift(_ buf: RustBuffer) throws -> SortDirection {
+    return try FfiConverterTypeSortDirection.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSortDirection_lower(_ value: SortDirection) -> RustBuffer {
+    return FfiConverterTypeSortDirection.lower(value)
+}
+
+
+
+
 public enum StatsPeriodKind: Equatable, Hashable {
     
     /**
@@ -11137,6 +11971,93 @@ public func FfiConverterTypeStatsPeriodKind_lift(_ buf: RustBuffer) throws -> St
 #endif
 public func FfiConverterTypeStatsPeriodKind_lower(_ value: StatsPeriodKind) -> RustBuffer {
     return FfiConverterTypeStatsPeriodKind.lower(value)
+}
+
+
+
+
+public enum TrackSort: Equatable, Hashable {
+    
+    case addedAt
+    case title
+    case artist
+    case album
+    case duration
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension TrackSort: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTrackSort: FfiConverterRustBuffer {
+    typealias SwiftType = TrackSort
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TrackSort {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .addedAt
+        
+        case 2: return .title
+        
+        case 3: return .artist
+        
+        case 4: return .album
+        
+        case 5: return .duration
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: TrackSort, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .addedAt:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .title:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .artist:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .album:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .duration:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTrackSort_lift(_ buf: RustBuffer) throws -> TrackSort {
+    return try FfiConverterTypeTrackSort.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTrackSort_lower(_ value: TrackSort) -> RustBuffer {
+    return FfiConverterTypeTrackSort.lower(value)
 }
 
 
@@ -11613,6 +12534,30 @@ fileprivate struct FfiConverterOptionTypeTrackPager: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeAlbumOrder: FfiConverterRustBuffer {
+    typealias SwiftType = AlbumOrder?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeAlbumOrder.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeAlbumOrder.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeAlbumRef: FfiConverterRustBuffer {
     typealias SwiftType = AlbumRef?
 
@@ -11629,6 +12574,30 @@ fileprivate struct FfiConverterOptionTypeAlbumRef: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeAlbumRef.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeArtistOrder: FfiConverterRustBuffer {
+    typealias SwiftType = ArtistOrder?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeArtistOrder.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeArtistOrder.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -11677,6 +12646,30 @@ fileprivate struct FfiConverterOptionTypeCountry: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeCountry.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeFavouriteTracksPage: FfiConverterRustBuffer {
+    typealias SwiftType = FavouriteTracksPage?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeFavouriteTracksPage.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeFavouriteTracksPage.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -11853,6 +12846,30 @@ fileprivate struct FfiConverterOptionTypeLyrics: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypePlaylistOrder: FfiConverterRustBuffer {
+    typealias SwiftType = PlaylistOrder?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypePlaylistOrder.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypePlaylistOrder.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeStatsItem: FfiConverterRustBuffer {
     typealias SwiftType = StatsItem?
 
@@ -11869,6 +12886,30 @@ fileprivate struct FfiConverterOptionTypeStatsItem: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeStatsItem.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeTrackOrder: FfiConverterRustBuffer {
+    typealias SwiftType = TrackOrder?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeTrackOrder.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeTrackOrder.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -12298,6 +13339,31 @@ fileprivate struct FfiConverterSequenceTypeExploreSection: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeFavouriteTrack: FfiConverterRustBuffer {
+    typealias SwiftType = [FavouriteTrack]
+
+    public static func write(_ value: [FavouriteTrack], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeFavouriteTrack.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [FavouriteTrack] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [FavouriteTrack]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeFavouriteTrack.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeFingerprintMetric: FfiConverterRustBuffer {
     typealias SwiftType = [FingerprintMetric]
 
@@ -12340,6 +13406,31 @@ fileprivate struct FfiConverterSequenceTypeFriendStats: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeFriendStats.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeGenreCount: FfiConverterRustBuffer {
+    typealias SwiftType = [GenreCount]
+
+    public static func write(_ value: [GenreCount], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeGenreCount.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [GenreCount] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [GenreCount]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeGenreCount.read(from: &buf))
         }
         return seq
     }
@@ -13247,33 +14338,82 @@ public func artistTopTracksPager(id: String, shown: [String]) -> TopTracksPager 
     )
 })
 }
-public func collectionAlbums() -> AlbumPager  {
+/**
+ * Without `order`, the newest first.
+ */
+public func collectionAlbums(order: AlbumOrder? = nil) -> AlbumPager  {
     return try!  FfiConverterTypeAlbumPager_lift(try! rustCall() {
         uniffiCallStatus in
-    uniffi_tonearm_ffi_fn_func_collection_albums(uniffiCallStatus
+    uniffi_tonearm_ffi_fn_func_collection_albums(
+        FfiConverterOptionTypeAlbumOrder.lower(order),uniffiCallStatus
     )
 })
 }
-public func collectionArtists() -> ArtistPager  {
+/**
+ * Without `order`, the newest first.
+ */
+public func collectionArtists(order: ArtistOrder? = nil) -> ArtistPager  {
     return try!  FfiConverterTypeArtistPager_lift(try! rustCall() {
         uniffiCallStatus in
-    uniffi_tonearm_ffi_fn_func_collection_artists(uniffiCallStatus
+    uniffi_tonearm_ffi_fn_func_collection_artists(
+        FfiConverterOptionTypeArtistOrder.lower(order),uniffiCallStatus
     )
 })
 }
-public func collectionPlaylists() -> PlaylistPager  {
+/**
+ * Without `order`, the newest first.
+ */
+public func collectionPlaylists(order: PlaylistOrder? = nil) -> PlaylistPager  {
     return try!  FfiConverterTypePlaylistPager_lift(try! rustCall() {
         uniffiCallStatus in
-    uniffi_tonearm_ffi_fn_func_collection_playlists(uniffiCallStatus
+    uniffi_tonearm_ffi_fn_func_collection_playlists(
+        FfiConverterOptionTypePlaylistOrder.lower(order),uniffiCallStatus
     )
 })
 }
+/**
+ * The newest favourite songs first; the list with orders and genres is [`favourite_tracks`].
+ */
 public func collectionTracks() -> TrackPager  {
     return try!  FfiConverterTypeTrackPager_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_tonearm_ffi_fn_func_collection_tracks(uniffiCallStatus
     )
 })
+}
+/**
+ * Creates an empty private playlist.
+ */
+public func createPlaylist(name: String, description: String)async throws  -> OwnPlaylist  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_func_create_playlist(FfiConverterString.lower(name),FfiConverterString.lower(description)
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeOwnPlaylist_lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+/**
+ * Deletes a playlist the user owns.
+ */
+public func deletePlaylist(playlistId: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_func_delete_playlist(FfiConverterString.lower(playlistId)
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_void,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_void,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
 }
 /**
  * An Explore page: `explore` (genres, moods, decades) or a linked `path`.
@@ -13291,6 +14431,17 @@ public func explorePage(path: String)async throws  -> ExplorePage  {
             liftFunc: FfiConverterTypeExplorePage_lift,
             errorHandler: FfiConverterTypeFfiError_lift
         )
+}
+/**
+ * Favourite songs with their genres; without `order`, the newest first.
+ */
+public func favouriteTracks(order: TrackOrder? = nil) -> FavouriteTracksPager  {
+    return try!  FfiConverterTypeFavouriteTracksPager_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_func_favourite_tracks(
+        FfiConverterOptionTypeTrackOrder.lower(order),uniffiCallStatus
+    )
+})
 }
 /**
  * Mixes of the home feed (My Mixes, My Daily Discovery, My New Arrivals...).
@@ -13320,6 +14471,24 @@ public func isFavourite(kind: FavouriteKind, id: String)async throws  -> Bool  {
             completeFunc: ffi_tonearm_ffi_rust_future_complete_i8,
             freeFunc: ffi_tonearm_ffi_rust_future_free_i8,
             liftFunc: FfiConverterBool.lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+/**
+ * Moves one occurrence of a song, named by its `playlist_item_id`, to just before the
+ * occurrence `before_item_id`, or to the end without one.
+ */
+public func moveInPlaylist(playlistId: String, trackId: String, itemId: String, beforeItemId: String?)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_func_move_in_playlist(FfiConverterString.lower(playlistId),FfiConverterString.lower(trackId),FfiConverterString.lower(itemId),FfiConverterOptionString.lower(beforeItemId)
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_void,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_void,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_void,
+            liftFunc: { $0 },
             errorHandler: FfiConverterTypeFfiError_lift
         )
 }
@@ -13358,13 +14527,14 @@ public func playlist(id: String)async throws  -> Playlist  {
         )
 }
 /**
- * Songs of a mix or playlist.
+ * Songs of a mix or playlist; without `order`, in its own.
  */
-public func playlistTracks(id: String) -> TrackPager  {
+public func playlistTracks(id: String, order: TrackOrder? = nil) -> TrackPager  {
     return try!  FfiConverterTypeTrackPager_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_tonearm_ffi_fn_func_playlist_tracks(
-        FfiConverterString.lower(id),uniffiCallStatus
+        FfiConverterString.lower(id),
+        FfiConverterOptionTypeTrackOrder.lower(order),uniffiCallStatus
     )
 })
 }
@@ -13494,6 +14664,23 @@ public func track(id: String)async throws  -> Track  {
             completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
             freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
             liftFunc: FfiConverterTypeTrack_lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+/**
+ * Renames a playlist the user owns; without `description`, its description stays.
+ */
+public func updatePlaylist(playlistId: String, name: String, description: String?)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_func_update_playlist(FfiConverterString.lower(playlistId),FfiConverterString.lower(name),FfiConverterOptionString.lower(description)
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_void,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_void,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_void,
+            liftFunc: { $0 },
             errorHandler: FfiConverterTypeFfiError_lift
         )
 }
@@ -13989,19 +15176,28 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_func_artist_top_tracks_pager() != 58173) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_func_collection_albums() != 15587) {
+    if (uniffi_tonearm_ffi_checksum_func_collection_albums() != 41265) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_func_collection_artists() != 34942) {
+    if (uniffi_tonearm_ffi_checksum_func_collection_artists() != 35529) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_func_collection_playlists() != 29714) {
+    if (uniffi_tonearm_ffi_checksum_func_collection_playlists() != 30286) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_func_collection_tracks() != 13722) {
+    if (uniffi_tonearm_ffi_checksum_func_collection_tracks() != 23291) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_create_playlist() != 56325) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_delete_playlist() != 15894) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_explore_page() != 62318) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_favourite_tracks() != 12365) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_home_mixes() != 60558) {
@@ -14010,13 +15206,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_func_is_favourite() != 22826) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_tonearm_ffi_checksum_func_move_in_playlist() != 53791) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_tonearm_ffi_checksum_func_own_playlists() != 22884) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_playlist() != 36536) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_func_playlist_tracks() != 6542) {
+    if (uniffi_tonearm_ffi_checksum_func_playlist_tracks() != 40593) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_profile_picture_url() != 50891) {
@@ -14047,6 +15246,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_track() != 25541) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_update_playlist() != 1769) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_parse_link() != 9222) {
@@ -14188,6 +15390,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_artistpager_next_page() != 31574) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_method_favouritetrackspager_next_page() != 52274) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_playlistpager_next_page() != 46663) {

@@ -666,6 +666,21 @@ void uniffi_tonearm_ffi_fn_free_artistpager(uint64_t handle, RustCallStatus *_No
 uint64_t uniffi_tonearm_ffi_fn_method_artistpager_next_page(uint64_t ptr
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_CLONE_FAVOURITETRACKSPAGER
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_CLONE_FAVOURITETRACKSPAGER
+uint64_t uniffi_tonearm_ffi_fn_clone_favouritetrackspager(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FREE_FAVOURITETRACKSPAGER
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FREE_FAVOURITETRACKSPAGER
+void uniffi_tonearm_ffi_fn_free_favouritetrackspager(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_FAVOURITETRACKSPAGER_NEXT_PAGE
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_FAVOURITETRACKSPAGER_NEXT_PAGE
+uint64_t uniffi_tonearm_ffi_fn_method_favouritetrackspager_next_page(uint64_t ptr
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_CLONE_PLAYLISTPAGER
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_CLONE_PLAYLISTPAGER
 uint64_t uniffi_tonearm_ffi_fn_clone_playlistpager(uint64_t handle, RustCallStatus *_Nonnull out_status
@@ -1227,20 +1242,17 @@ uint64_t uniffi_tonearm_ffi_fn_func_artist_top_tracks_pager(RustBuffer id, RustB
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_COLLECTION_ALBUMS
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_COLLECTION_ALBUMS
-uint64_t uniffi_tonearm_ffi_fn_func_collection_albums(RustCallStatus *_Nonnull out_status
-    
+uint64_t uniffi_tonearm_ffi_fn_func_collection_albums(RustBuffer order, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_COLLECTION_ARTISTS
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_COLLECTION_ARTISTS
-uint64_t uniffi_tonearm_ffi_fn_func_collection_artists(RustCallStatus *_Nonnull out_status
-    
+uint64_t uniffi_tonearm_ffi_fn_func_collection_artists(RustBuffer order, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_COLLECTION_PLAYLISTS
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_COLLECTION_PLAYLISTS
-uint64_t uniffi_tonearm_ffi_fn_func_collection_playlists(RustCallStatus *_Nonnull out_status
-    
+uint64_t uniffi_tonearm_ffi_fn_func_collection_playlists(RustBuffer order, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_COLLECTION_TRACKS
@@ -1249,9 +1261,24 @@ uint64_t uniffi_tonearm_ffi_fn_func_collection_tracks(RustCallStatus *_Nonnull o
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_CREATE_PLAYLIST
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_CREATE_PLAYLIST
+uint64_t uniffi_tonearm_ffi_fn_func_create_playlist(RustBuffer name, RustBuffer description
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_DELETE_PLAYLIST
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_DELETE_PLAYLIST
+uint64_t uniffi_tonearm_ffi_fn_func_delete_playlist(RustBuffer playlist_id
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_EXPLORE_PAGE
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_EXPLORE_PAGE
 uint64_t uniffi_tonearm_ffi_fn_func_explore_page(RustBuffer path
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_FAVOURITE_TRACKS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_FAVOURITE_TRACKS
+uint64_t uniffi_tonearm_ffi_fn_func_favourite_tracks(RustBuffer order, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_HOME_MIXES
@@ -1263,6 +1290,11 @@ uint64_t uniffi_tonearm_ffi_fn_func_home_mixes(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_IS_FAVOURITE
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_IS_FAVOURITE
 uint64_t uniffi_tonearm_ffi_fn_func_is_favourite(RustBuffer kind, RustBuffer id
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_MOVE_IN_PLAYLIST
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_MOVE_IN_PLAYLIST
+uint64_t uniffi_tonearm_ffi_fn_func_move_in_playlist(RustBuffer playlist_id, RustBuffer track_id, RustBuffer item_id, RustBuffer before_item_id
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_OWN_PLAYLISTS
@@ -1278,7 +1310,7 @@ uint64_t uniffi_tonearm_ffi_fn_func_playlist(RustBuffer id
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_PLAYLIST_TRACKS
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_PLAYLIST_TRACKS
-uint64_t uniffi_tonearm_ffi_fn_func_playlist_tracks(RustBuffer id, RustCallStatus *_Nonnull out_status
+uint64_t uniffi_tonearm_ffi_fn_func_playlist_tracks(RustBuffer id, RustBuffer order, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_PROFILE_PICTURE_URL
@@ -1331,6 +1363,11 @@ uint64_t uniffi_tonearm_ffi_fn_func_set_favourite(RustBuffer kind, RustBuffer id
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_TRACK
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_TRACK
 uint64_t uniffi_tonearm_ffi_fn_func_track(RustBuffer id
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_UPDATE_PLAYLIST
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_UPDATE_PLAYLIST
+uint64_t uniffi_tonearm_ffi_fn_func_update_playlist(RustBuffer playlist_id, RustBuffer name, RustBuffer description
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_PARSE_LINK
@@ -1998,9 +2035,27 @@ uint16_t uniffi_tonearm_ffi_checksum_func_collection_tracks(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_CREATE_PLAYLIST
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_CREATE_PLAYLIST
+uint16_t uniffi_tonearm_ffi_checksum_func_create_playlist(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_DELETE_PLAYLIST
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_DELETE_PLAYLIST
+uint16_t uniffi_tonearm_ffi_checksum_func_delete_playlist(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_EXPLORE_PAGE
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_EXPLORE_PAGE
 uint16_t uniffi_tonearm_ffi_checksum_func_explore_page(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_FAVOURITE_TRACKS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_FAVOURITE_TRACKS
+uint16_t uniffi_tonearm_ffi_checksum_func_favourite_tracks(void
     
 );
 #endif
@@ -2013,6 +2068,12 @@ uint16_t uniffi_tonearm_ffi_checksum_func_home_mixes(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_IS_FAVOURITE
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_IS_FAVOURITE
 uint16_t uniffi_tonearm_ffi_checksum_func_is_favourite(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_MOVE_IN_PLAYLIST
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_MOVE_IN_PLAYLIST
+uint16_t uniffi_tonearm_ffi_checksum_func_move_in_playlist(void
     
 );
 #endif
@@ -2091,6 +2152,12 @@ uint16_t uniffi_tonearm_ffi_checksum_func_set_favourite(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_TRACK
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_TRACK
 uint16_t uniffi_tonearm_ffi_checksum_func_track(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_UPDATE_PLAYLIST
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_UPDATE_PLAYLIST
+uint16_t uniffi_tonearm_ffi_checksum_func_update_playlist(void
     
 );
 #endif
@@ -2373,6 +2440,12 @@ uint16_t uniffi_tonearm_ffi_checksum_method_albumpager_next_page(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_ARTISTPAGER_NEXT_PAGE
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_ARTISTPAGER_NEXT_PAGE
 uint16_t uniffi_tonearm_ffi_checksum_method_artistpager_next_page(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_FAVOURITETRACKSPAGER_NEXT_PAGE
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_FAVOURITETRACKSPAGER_NEXT_PAGE
+uint16_t uniffi_tonearm_ffi_checksum_method_favouritetrackspager_next_page(void
     
 );
 #endif
