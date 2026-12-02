@@ -155,6 +155,9 @@ class Secrets(context: Context) {
 
     fun get(key: String): String? = d.getString(key, null)?.let(Vault::decrypt)
 
+    /** Without the Keystore decrypt of [get]. */
+    fun has(key: String) = d.contains(key)
+
     private val lastFmName by lazy { mutableStateOf(get(LASTFM_USER)) }
 
     /** Observable, so Settings and Stats follow a connect, a disconnect and the scrobbler forgetting a rejected session. */

@@ -142,9 +142,6 @@ pub fn user_id_from_token(token: &str) -> String {
 }
 
 pub fn user_id() -> String {
-    if !has_refresh_token() {
-        return String::new();
-    }
     user_id_from_token(&get_refresh_token())
 }
 
@@ -190,8 +187,9 @@ impl tonearm_core::auth::TokenStore for KeyringTokens {
     fn has_refresh_token(&self) -> bool {
         has_refresh_token()
     }
-    fn get_refresh_token(&self) -> String {
-        get_refresh_token()
+    fn credentials(&self) -> Option<tonearm_core::auth::UserCredentials> {
+        let refresh_token = get_refresh_token();
+        (!refresh_token.is_empty()).then(|| tonearm_core::auth::UserCredentials { user_id: user_id_from_token(&refresh_token), refresh_token })
     }
     fn user_id(&self) -> String {
         user_id()

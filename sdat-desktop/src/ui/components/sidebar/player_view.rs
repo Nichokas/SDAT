@@ -10,7 +10,7 @@ use crate::i18n::tr;
 use crate::model::{format_duration, TrackQuality};
 use crate::player::{self, PlaybackStatus, RepeatMode};
 use crate::signals::State;
-use crate::ui::components::{media_viewer, render_cover, squircle_picture, CancelToken};
+use crate::ui::components::{media_viewer, offline, render_cover, squircle_picture, CancelToken};
 use crate::ui::dsl::{on_state, W, spacing, vstack, label, hstack, on_state_lazy, spacer};
 use crate::{global_signal, imgutil, router, service, settings};
 
@@ -363,8 +363,13 @@ fn track_timeline() -> gtk::Overlay {
     scale.set_increments(1.0, 1.0);
     scale.set_draw_value(false);
     let scale = scale.hexp(true).background("transparent").hpadding(0);
-    on_state(is_controllable(), &scale, |s, v| s.set_sensitive(*v));
+    let sync = |s: &gtk::Scale| s.set_sensitive(is_controllable().get() && !crate::live::peer_offline().get());
+    on_state(is_controllable(), &scale, move |s, _| sync(s));
+    on_state(crate::live::peer_offline(), &scale, move |s, _| sync(s));
     scale.connect_change_value(|_, _, f| {
+        if crate::live::refuses_offline() {
+            return glib::Propagation::Stop;
+        }
         // Guests with control ask the host to seek everyone; otherwise
         // refused. A drag emits many values: send only the last one, once
         // the scrubber has been still for a moment (the command budget is
@@ -593,6 +598,12 @@ fn controls() -> gtk::Box {
     let next = control_button("skip-forward-large-symbolic").tooltip(&tr("Next"));
     sensitive_if_loaded(&next);
     next.set_action_name(Some("win.player.next"));
+    for (b, icon) in [(&prev, "skip-backward-large-symbolic"), (&next, "skip-forward-large-symbolic")] {
+        b.set_child(Some(&offline::slashed(&gtk::Image::from_icon_name(icon))));
+        // A custom child drops the class that gives icon buttons their padding.
+        b.add_css_class("image-button");
+        offline::dim_while_offline(b);
+    }
     let repeat = control_button("playlist-repeat-symbolic");
     sensitive_if_loaded(&repeat);
     repeat.set_action_name(Some("win.player.repeat"));
@@ -616,7 +627,10 @@ fn controls() -> gtk::Box {
     let play_icon = gtk::Image::from_icon_name("play-symbolic");
     let spinner = adw::Spinner::new();
     spinner.set_size_request(16, 16);
-    pp.set_child(Some(&play_icon));
+    let face = adw::Bin::new();
+    face.set_child(Some(&play_icon));
+    pp.set_child(Some(&offline::slashed(&face)));
+    offline::dim_while_offline(&pp);
     let update = move |b: &gtk::Button, ps: &player::PlaybackState| {
         let icon = if ps.status == PlaybackStatus::Playing {
             b.set_tooltip_text(Some(&tr("Pause")));
@@ -627,10 +641,10 @@ fn controls() -> gtk::Box {
         };
         if ps.loading {
             b.set_sensitive(false);
-            b.set_child(Some(&spinner));
+            face.set_child(Some(&spinner));
         } else {
             b.set_sensitive(is_track_loaded().get());
-            b.set_child(Some(&icon));
+            face.set_child(Some(&icon));
         }
     };
     on_state(player::playback_state_changed(), &pp, update);

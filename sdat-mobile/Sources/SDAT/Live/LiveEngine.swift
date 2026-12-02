@@ -17,6 +17,8 @@ protocol LivePlaybackPort: AnyObject {
     var needsLiveLoad: Bool { get }
     var enginePosition: Double { get }
     var position: Double { get }
+    var liveFallbackDuration: Double { get }
+    var liveIsLocal: Bool { get }
 
     func prepareLiveJoin()
     func loadLive(_ tracks: [Track], index: Int, at secs: Double, playing: Bool)
@@ -41,6 +43,7 @@ final class LiveEngine {
 
     var liveFollowing = false
     private(set) var systemPaused = false
+    private(set) var liveEndedTrackId: String?
     var loadResumeAt: Double?
     var livePosition: Double {
         let t = port.enginePosition
@@ -52,9 +55,12 @@ final class LiveEngine {
 
     func clearSystemPause() { systemPaused = false }
     func noteSystemPause() { systemPaused = true }
+    func noteTrackEnded(_ id: String?) { liveEndedTrackId = id }
+    func clearTrackEnded() { liveEndedTrackId = nil }
     func prepareLiveJoin() {
         cancelLiveSeek()
         liveSeekEndedAt = nil
+        liveEndedTrackId = nil
         port.prepareLiveJoin()
     }
 
@@ -64,6 +70,7 @@ final class LiveEngine {
         guard tracks.indices.contains(i) else { return }
         cancelLiveSeek()
         liveSeekEndedAt = nil
+        liveEndedTrackId = nil
         port.loadLive(tracks, index: i, at: max(secs, 0), playing: playing)
     }
 
@@ -90,6 +97,7 @@ final class LiveEngine {
     func liveEnded() {
         liveFollowing = false
         liveTarget = nil
+        liveEndedTrackId = nil
         let resuming = liveResumePending
         cancelLiveSeek()
         guard resuming else { return }
@@ -112,30 +120,16 @@ final class LiveEngine {
 
     func alignmentFinished() { liveSeekEndedAt = Date() }
 
-    /// Large drift correction (only above a few seconds of error). A plain
-    /// seek to where the host is, while playing: AVPlayer waits for its own
-    /// buffer there. Parking ahead like `liveAlign` would mean seconds of
-    /// silence; this costs only the refill. Playback speed is never changed.
-    /// The destination is re-read from the host when the seek starts, and a
-    /// slow seek that still lands more than `liveLateTolerance` behind is
-    /// followed by one more seek that aims ahead by the time the first took
-    /// (capped), so it does not leave an error that triggers another seek.
+    /// Large drift correction (only above a few seconds of error). One exact
+    /// seek to where the host is, while playing; the core's drift policy
+    /// decides any later follow-up so a slow seek never double-cuts audio.
     func liveSeek(to secs: Double) {
         guard !liveSeeking, let item = port.liveItem else { return }
         liveSeeking = true
         liveSeekTask = Task {
-            var lead = 0.0
-            for _ in 0..<2 {
-                let dest = max((liveTarget?()?.secs ?? secs) + lead, 0)
-                let started = Date()
-                port.setLivePosition(dest, publish: false)
-                _ = await port.seekExactly(dest)
-                guard !Task.isCancelled, port.liveItem === item else { break }
-                let took = Date().timeIntervalSince(started)
-                guard let host = liveTarget?(), host.playing,
-                      host.secs - livePosition > Self.liveLateTolerance else { break }
-                lead = min(took, Self.liveMaxSeekLead)
-            }
+            let dest = max(liveTarget?()?.secs ?? secs, 0)
+            port.setLivePosition(dest, publish: false)
+            _ = await port.seekExactly(dest)
             guard !Task.isCancelled else { return }
             liveSeeking = false
             liveSeekEndedAt = Date()
@@ -145,24 +139,57 @@ final class LiveEngine {
         }
     }
 
-    /// Upper bound for aiming ahead of a slow drift seek.
-    private static let liveMaxSeekLead: Double = 3
+    /// Exact seek while paused so HLS segment snapping does not trigger
+    /// repeated 4 Hz seeks or disk writes. Reports whether AVPlayer completed the seek.
+    func livePausedSeek(to secs: Double, onComplete: @escaping @MainActor (Bool) -> Void = { _ in }) {
+        guard !liveSeeking, let item = port.liveItem else { return }
+        liveSeeking = true
+        liveSeekTask = Task {
+            let dest = max(secs, 0)
+            port.setLivePosition(dest, publish: false)
+            let ok = await port.seekExactly(dest)
+            guard !Task.isCancelled else { return }
+            liveSeeking = false
+            if port.liveItem === item {
+                port.setLivePosition(ok ? dest : livePosition, publish: false)
+            }
+            onComplete(ok)
+        }
+    }
 
-    /// How far ahead of the host the item is parked while it buffers.
-    private static let liveJoinLead: Double = 8
-    /// Buffer required ahead of the start point before playing.
-    private static let liveMinBuffer: Double = 6
+    /// Lead and buffer for local (downloaded / AudioCache) tracks.
+    private static let liveLocalLead: Double = 1
+    private static let liveLocalMinBuffer: Double = 1
+    /// Initial network lead and buffer; escalates to the conservative values on retry.
+    private static let liveFastLead: Double = 3
+    private static let liveFastMinBuffer: Double = 2.5
+    private static let liveSlowLead: Double = 8
+    private static let liveSlowMinBuffer: Double = 6
     /// Give up waiting for the buffer after this long (AVPlayer keeps filling).
     private static let liveBufferTimeout: Double = 15
-    /// Starting this much later than the parked point is still fine (core
-    /// tolerates a few seconds); later than that, park again further ahead.
+    /// Starting this much later than the parked point is still fine; a healthy
+    /// ready buffer tolerates up to the core's 3 s window without re-parking.
     private static let liveLateTolerance: Double = 1
+    private static let liveHealthyLateTolerance: Double = 3
     private static let liveAlignAttempts = 3
     /// How long before the host reaches the parked point the start is
     /// scheduled, so a main actor that wakes up late doesn't delay it.
     private static let liveScheduleAhead: Double = 0.5
     /// Largest guest-host gap a resume is synchronized over (see `liveResume`).
     private static let liveResumeWindow: Double = 3
+
+    private func effectiveDuration(_ item: any LivePlaybackItem) -> Double {
+        let d = item.liveDuration
+        if d.isFinite, d > 0 { return d }
+        let fb = port.liveFallbackDuration
+        return (fb.isFinite && fb > 0) ? fb : .nan
+    }
+
+    private func clampStartAt(_ secs: Double, duration dur: Double) -> Double {
+        let clamped = max(secs, 0)
+        if dur.isFinite, dur > 0 { return min(clamped, max(dur - 1, 0)) }
+        return clamped
+    }
 
     /// Joins the host's playback without audible corrections: parks the item
     /// paused a little ahead of the host, waits until AVPlayer has a healthy
@@ -172,30 +199,30 @@ final class LiveEngine {
     /// cancelled; the item is then left paused at the host position).
     func liveAlign(_ item: any LivePlaybackItem) async -> Bool {
         func stillOurs() -> Bool { !Task.isCancelled && port.liveItem === item }
-        attempt: for _ in 0..<Self.liveAlignAttempts {
+        attempt: for idx in 0..<Self.liveAlignAttempts {
             port.pauseEngine()
             guard stillOurs(), let t = liveTarget?() else { return false }
             guard t.playing else {
                 _ = await port.seekExactly(max(t.secs, 0))
                 return false
             }
-            var startAt = t.secs + Self.liveJoinLead
-            let dur = item.liveDuration
-            if dur.isFinite, dur > 0 { startAt = min(startAt, max(dur - 1, t.secs)) }
-            guard await port.seekExactly(max(startAt, 0)), stillOurs() else {
+            let lead = port.liveIsLocal ? Self.liveLocalLead : (idx == 0 ? Self.liveFastLead : Self.liveSlowLead)
+            let minBuf = port.liveIsLocal ? Self.liveLocalMinBuffer : (idx == 0 ? Self.liveFastMinBuffer : Self.liveSlowMinBuffer)
+            let startAt = clampStartAt(t.secs + lead, duration: effectiveDuration(item))
+            guard await port.seekExactly(startAt), stillOurs() else {
                 if !stillOurs() { return false }
                 continue
             }
-            await waitForBuffer(item, from: startAt)
+            let healthy = await waitForBuffer(item, from: startAt, minBuffer: minBuf)
             if stillOurs() { await port.prerollIfReady() }
             // Wait until the host is about to reach the parked point. If the
             // host jumped back (seek, restart), the wait would be longer than
             // the lead: park again near its new position instead of staying silent.
-            let hostDeadline = Date().addingTimeInterval(Self.liveJoinLead + Self.liveBufferTimeout)
+            let hostDeadline = Date().addingTimeInterval(lead + Self.liveBufferTimeout)
             while stillOurs(), let now = liveTarget?(), now.playing, now.secs < startAt - Self.liveScheduleAhead {
                 // The host stopped advancing (e.g. it is buffering): re-park.
                 if Date() > hostDeadline { continue attempt }
-                if startAt - now.secs > Self.liveJoinLead + Self.liveLateTolerance { continue attempt }
+                if startAt - now.secs > lead + Self.liveLateTolerance { continue attempt }
                 try? await Task.sleep(for: .milliseconds(50))
             }
             guard stillOurs(), let now = liveTarget?() else { return false }
@@ -203,14 +230,15 @@ final class LiveEngine {
                 _ = await port.seekExactly(max(now.secs, 0))
                 return false
             }
-            if now.secs - startAt > Self.liveLateTolerance { continue } // buffering took too long
+            let allowedLate = healthy ? Self.liveHealthyLateTolerance : Self.liveLateTolerance
+            if now.secs - startAt > allowedLate { continue } // buffering took too long
             if systemPaused { return false } // call / headphones unplugged meanwhile
             port.activateAudio()
             return await startInSync()
         }
         // Very slow network: start where the host is and let AVPlayer buffer.
         guard stillOurs(), let t = liveTarget?() else { return false }
-        _ = await port.seekExactly(max(t.secs, 0))
+        _ = await port.seekExactly(clampStartAt(t.secs, duration: effectiveDuration(item)))
         // Re-read: the host may have paused or changed track during the seek.
         guard stillOurs(), let now = liveTarget?(), now.playing, !systemPaused else { return false }
         port.activateAudio()
@@ -270,17 +298,18 @@ final class LiveEngine {
         }
     }
 
-    /// Waits (up to `liveBufferTimeout`) until AVPlayer has `liveMinBuffer`
+    /// Waits (up to `liveBufferTimeout`) until AVPlayer has `minBuffer`
     /// seconds loaded after `secs` (or up to the end of the track) and
     /// expects to play through.
-    private func waitForBuffer(_ item: any LivePlaybackItem, from secs: Double) async {
+    private func waitForBuffer(_ item: any LivePlaybackItem, from secs: Double, minBuffer: Double) async -> Bool {
         let deadline = Date().addingTimeInterval(Self.liveBufferTimeout)
         while !Task.isCancelled, port.liveItem === item, !item.liveFailed, Date() < deadline {
-            let dur = item.liveDuration
-            let need = dur.isFinite && dur > 0 ? min(Self.liveMinBuffer, max(dur - secs - 0.5, 0)) : Self.liveMinBuffer
-            if item.liveBufferedAhead(from: secs) >= need, item.liveBufferHealthy { return }
+            let dur = effectiveDuration(item)
+            let need = dur.isFinite && dur > 0 ? min(minBuffer, max(dur - secs - 0.5, 0)) : minBuffer
+            if item.liveBufferedAhead(from: secs) >= need, item.liveBufferHealthy { return true }
             try? await Task.sleep(for: .milliseconds(100))
         }
+        return false
     }
 
 }

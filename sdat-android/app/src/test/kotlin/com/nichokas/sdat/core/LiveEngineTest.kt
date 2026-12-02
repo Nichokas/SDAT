@@ -136,11 +136,98 @@ class LiveEngineTest {
         assertFalse(engine.livePublishedPlaying)
     }
 
+    @Test fun driftSeekIssuesOneSeekEvenIfItLandsWithinCoreTolerance() = runBlocking {
+        val port = TestPort()
+        port.advancing = true
+        var hostMs = 50_000L
+        val engine = LiveEngine(port, this) { 1_000L }
+        engine.liveFollowing = true
+        engine.liveTarget = {
+            val cur = hostMs
+            // Simulate a 1.5 s seek duration leaving guest 1.5 s behind host (inside 3 s core tolerance).
+            hostMs += 1_500L
+            HostAt(cur, true)
+        }
+
+        engine.liveSeek(50_000L)
+        kotlinx.coroutines.delay(60)
+
+        assertEquals(listOf(50_000L), port.seekCalls)
+        assertFalse(engine.liveSeeking)
+    }
+
+    @Test fun liveSeekStopsWaitingWhenHostPauses() = runBlocking {
+        val port = TestPort()
+        port.advancing = false
+        var playing = true
+        val engine = LiveEngine(port, this) { 1_000L }
+        engine.liveFollowing = true
+        engine.liveTarget = { HostAt(40_000L, playing) }
+
+        engine.liveSeek(40_000L)
+        kotlinx.coroutines.delay(40)
+        assertTrue(engine.liveSeeking)
+
+        playing = false
+        kotlinx.coroutines.delay(60)
+        assertFalse(engine.liveSeeking)
+    }
+
+    @Test fun alignmentUsesShortLocalLeadAndClampsNearEof() = runBlocking {
+        val port = TestPort()
+        port.isLocal = true
+        port.durationMs = 200_000L
+        port.bufferedMs = 200_000L
+        var hostMs = 10_000L
+        val engine = LiveEngine(port, this) { 1_000L }
+        engine.liveFollowing = true
+        engine.liveTarget = { HostAt(hostMs, true) }
+
+        val pre = engine.prepareInitialAlignMs(200_000L, isLocal = true)
+        assertEquals(11_000L, pre)
+        engine.prepareAlignment(true)
+        hostMs = 11_000L
+        engine.startAlignment()
+        yield()
+
+        // Prepared position was reused on attempt 0: no redundant seekEngine flush.
+        assertTrue(port.seekCalls.isEmpty())
+        assertTrue(port.requested)
+
+        // Joining in the last 2 s of a track clamps to duration - 1 s.
+        val nearEof = engine.prepareInitialAlignMs(200_000L, isLocal = false)
+        assertEquals(11_000L + 3_000L, nearEof)
+        hostMs = 198_500L
+        assertEquals(199_000L, engine.prepareInitialAlignMs(200_000L, isLocal = false))
+    }
+
+    @Test fun alignmentAcceptsHealthyBufferWithinThreeSecondsLate() = runBlocking {
+        val port = TestPort()
+        port.isLocal = false
+        port.durationMs = 200_000L
+        port.bufferedMs = 100_000L
+        var calls = 0
+        val engine = LiveEngine(port, this) { 1_000L }
+        engine.liveFollowing = true
+        // First read sets startAt = 10_000 + 3_000 = 13_000; after healthy buffer finishes, host is at 15_000 (2 s late, inside 3 s).
+        engine.liveTarget = {
+            calls++
+            HostAt(if (calls == 1) 10_000L else 15_000L, true)
+        }
+
+        engine.prepareAlignment(true)
+        engine.startAlignment()
+        yield()
+
+        assertEquals(listOf(13_000L), port.seekCalls)
+        assertTrue(port.requested)
+    }
+
     private class TestPort : LivePlaybackPort {
         override var currentId: String? = "new"
         override var engineId: String? = "old"
         override var requested = true
-        override val advancing = false
+        override var advancing = false
         private var playing = true
         override val logicalPlaying get() = playing
         override var loading = false
@@ -148,20 +235,25 @@ class LiveEngineTest {
         override val hasError = false
         override val suppressed = false
         override var idle = false
-        override val ended = false
+        override var ended = false
         override val ready = true
         override val failed = false
         override var positionMs = 12_000L
         override var logicalPositionMs = 2_000L
-        override val durationMs = 180_000L
-        override val bufferedMs = 20_000L
+        override var durationMs = 180_000L
+        override var bufferedMs = 20_000L
+        override var isLocal = false
         var prepareLiveJoinCalls = 0
+        val seekCalls = mutableListOf<Long>()
         var inFlightLoad: Job? = null
         val queue = PlayQueue<String> { it }
 
         override fun playEngine() { requested = true }
         override fun pauseEngine() { requested = false }
-        override fun seekEngine(ms: Long) { positionMs = ms }
+        override fun seekEngine(ms: Long) {
+            seekCalls += ms
+            positionMs = ms
+        }
         override fun setLogicalPosition(ms: Long) { logicalPositionMs = ms }
         override fun setLogicalPlaying(playing: Boolean) { this.playing = playing }
         override fun requestPause() = pauseEngine()

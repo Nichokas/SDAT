@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
 
 use reqwest::blocking::{RequestBuilder, Response};
@@ -37,12 +37,20 @@ pub struct NetStat {
     pub requests: u64,
     /// Transport errors and HTTP statuses of 400 and above.
     pub failures: u64,
-    /// Sum of the `Content-Length` of the responses that sent one.
+    /// Sum of the `Content-Length` of the responses that sent one, compressed ones left out: decompression drops theirs.
     pub bytes_in: u64,
     /// Time until the response headers arrived, summed over all requests.
     pub total_ms: u64,
     pub max_ms: u64,
     pub last_status: Option<u16>,
+}
+
+/// Reachability of the external services based on the latest HTTP attempt per category.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ServiceHealth {
+    pub tidal_offline: bool,
+    pub lastfm_offline: bool,
+    pub listenbrainz_offline: bool,
 }
 
 struct Counter {
@@ -53,6 +61,8 @@ struct Counter {
     max_ms: AtomicU64,
     /// 0 until a response arrived.
     last_status: AtomicU32,
+    /// True after a transport error or 5xx response until a <500 response or reset.
+    unreachable: AtomicBool,
 }
 
 static COUNTERS: [Counter; 5] = [const {
@@ -63,6 +73,7 @@ static COUNTERS: [Counter; 5] = [const {
         total_ms: AtomicU64::new(0),
         max_ms: AtomicU64::new(0),
         last_status: AtomicU32::new(0),
+        unreachable: AtomicBool::new(false),
     }
 }; 5];
 
@@ -83,8 +94,10 @@ fn record(c: &Counter, elapsed_ms: u64, outcome: &reqwest::Result<Response>) {
     match outcome {
         Ok(resp) => {
             let status = resp.status();
-            c.last_status.store(u32::from(status.as_u16()), Relaxed);
-            if status.as_u16() >= 400 {
+            let code = status.as_u16();
+            c.last_status.store(u32::from(code), Relaxed);
+            c.unreachable.store(code >= 500, Relaxed);
+            if code >= 400 {
                 c.failures.fetch_add(1, Relaxed);
             }
             if let Some(len) = resp.content_length() {
@@ -93,6 +106,7 @@ fn record(c: &Counter, elapsed_ms: u64, outcome: &reqwest::Result<Response>) {
         }
         Err(_) => {
             c.failures.fetch_add(1, Relaxed);
+            c.unreachable.store(true, Relaxed);
         }
     }
 }
@@ -122,6 +136,21 @@ pub fn send(rb: RequestBuilder) -> reqwest::Result<Response> {
 /// The counters are process-wide: tests that send requests hold this, so each sees only its own.
 #[cfg(test)]
 pub(crate) static SENDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn service_health() -> ServiceHealth {
+    ServiceHealth {
+        tidal_offline: COUNTERS[NetCategory::Tidal.index()].unreachable.load(Relaxed),
+        lastfm_offline: COUNTERS[NetCategory::LastFm.index()].unreachable.load(Relaxed),
+        listenbrainz_offline: COUNTERS[NetCategory::ListenBrainz.index()].unreachable.load(Relaxed),
+    }
+}
+
+/// Clears stale offline flags when OS connectivity recovers.
+pub fn reset_service_health() {
+    for c in &COUNTERS {
+        c.unreachable.store(false, Relaxed);
+    }
+}
 
 pub(super) fn snapshot() -> Vec<NetStat> {
     NetCategory::ALL
@@ -206,5 +235,50 @@ mod tests {
         assert_eq!(end.requests, before.requests + 3);
         assert_eq!(end.failures, before.failures + 2);
         assert_eq!(end.last_status, Some(503), "a transport error keeps the last status");
+    }
+
+    #[test]
+    fn service_health_tracks_5xx_transport_errors_and_reset() {
+        let _sending = SENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        reset_service_health();
+        assert_eq!(service_health(), ServiceHealth::default());
+
+        let client = reqwest::blocking::Client::new();
+        let tidal = &COUNTERS[NetCategory::Tidal.index()];
+        let lastfm = &COUNTERS[NetCategory::LastFm.index()];
+        let lb = &COUNTERS[NetCategory::ListenBrainz.index()];
+
+        let ok = client.get(serve_once("200 OK", "")).send();
+        record(tidal, 1, &ok);
+        assert!(!service_health().tidal_offline);
+
+        // 4xx still proves the service is reachable on the network.
+        let forbidden = client.get(serve_once("403 Forbidden", "")).send();
+        record(tidal, 1, &forbidden);
+        assert!(!service_health().tidal_offline);
+
+        // 5xx marks the service offline.
+        let err503 = client.get(serve_once("503 Service Unavailable", "")).send();
+        record(lastfm, 1, &err503);
+        assert!(service_health().lastfm_offline);
+        assert!(!service_health().tidal_offline);
+
+        // Transport error marks the service offline.
+        let dead = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let dead_url = format!("http://{}/", dead.local_addr().expect("addr"));
+        drop(dead);
+        let transport_err = client.get(dead_url).send();
+        record(lb, 1, &transport_err);
+        assert!(service_health().listenbrainz_offline);
+
+        // A <500 response clears that category without touching others.
+        let recovered = client.get(serve_once("200 OK", "")).send();
+        record(lastfm, 1, &recovered);
+        assert!(!service_health().lastfm_offline);
+        assert!(service_health().listenbrainz_offline);
+
+        // OS-level reconnect reset clears every category.
+        reset_service_health();
+        assert_eq!(service_health(), ServiceHealth::default());
     }
 }

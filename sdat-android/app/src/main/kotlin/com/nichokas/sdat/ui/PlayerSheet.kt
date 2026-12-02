@@ -149,11 +149,15 @@ private fun NowPlayingPage(playback: Playback, track: Track, onDismiss: () -> Un
         TitleRow(playback, track, slide, Modifier.padding(top = 24.dp))
         Scrubber(playback, Modifier.padding(top = 14.dp))
         QualityBadge(playback, Modifier.padding(top = 2.dp))
+        // Out of reach of the peer: the controls are struck through in red instead of dimmed.
+        val offline = Live.peerOffline
+        val slash = colors.destructive.takeIf { offline }
+        val transportTint = if (offline) colors.tertiaryContent else colors.content
         Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.CenterVertically) {
             IconTap("backward.fill", "Previous", 36.dp, Modifier.size(64.dp).graphicsLayer {
-                alpha = if (Live.isGuest) 0.4f else 1f
+                alpha = if (Live.isGuest && !offline) 0.4f else 1f
                 rotationZ = previousWiggle.value
-            }) {
+            }, tint = transportTint, slash = slash) {
                 if (!Live.guestRefuses()) {
                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                     scope.launch {
@@ -166,26 +170,27 @@ private fun NowPlayingPage(playback: Playback, track: Track, onDismiss: () -> Un
                     if (playback.track?.id != before) forward = false
                 }
             }
+            val toggleTint = if (offline) colors.tertiaryContent else colors.sheet
             Box(
-                Modifier.size(84.dp).alpha(if (Live.playbackLocked) 0.4f else 1f)
+                Modifier.size(84.dp).alpha(if (Live.playbackLocked && !offline) 0.4f else 1f)
                     .clip(RoundedCornerShape(28.dp))
-                    .background(colors.content)
+                    .background(if (offline) colors.fill else colors.content)
                     .semantics { contentDescription = if (playback.playing) "Pause" else "Play" }
                     .clickable(onClickLabel = if (playback.playing) "Pause" else "Play", role = Role.Button) { Live.userToggle() },
                 contentAlignment = Alignment.Center,
             ) {
                 if (playback.loading) {
-                    CircularProgressIndicator(color = colors.sheet)
+                    CircularProgressIndicator(color = toggleTint)
                 } else {
                     Crossfade(playback.playing, label = "play control") { playing ->
-                        SdatIcon(if (playing) "pause.fill" else "play.fill", null, size = 40.dp, tint = colors.sheet)
+                        SdatIcon(if (playing) "pause.fill" else "play.fill", null, slash?.let { Modifier.slashed(it) } ?: Modifier, size = 40.dp, tint = toggleTint)
                     }
                 }
             }
             IconTap("forward.fill", "Next", 36.dp, Modifier.size(64.dp).graphicsLayer {
-                alpha = if (Live.playbackLocked) 0.4f else 1f
+                alpha = if (Live.playbackLocked && !offline) 0.4f else 1f
                 rotationZ = nextWiggle.value
-            }) {
+            }, tint = transportTint, slash = slash) {
                 if (!Live.playbackLocked) {
                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                     scope.launch {
@@ -202,9 +207,7 @@ private fun NowPlayingPage(playback: Playback, track: Track, onDismiss: () -> Un
             IconTap("airplayaudio", "Audio output", 24.dp, tint = colors.secondaryContent) {
                 if (!showOutputSwitcher(context)) Chrome.flash("Couldn't open the audio output picker")
             }
-            IconTap("dot.radiowaves.left.and.right", "Listen Together", 24.dp, tint = if (Live.active) colors.accent else colors.secondaryContent) {
-                Live.showSheet = true
-            }
+            LiveButton(24.dp, if (Live.active) colors.accent else colors.secondaryContent)
             IconTap("list.bullet", "Queue", 24.dp, tint = colors.secondaryContent, onClick = showQueue)
         }
     }
@@ -375,13 +378,32 @@ internal fun IconTap(
     size: Dp,
     modifier: Modifier = Modifier,
     tint: Color = SdatTheme.colors.content,
+    slash: Color? = null,
     onClick: () -> Unit,
 ) {
     Box(
         modifier.size(maxOf(size + 20.dp, 44.dp)).clip(CircleShape).clickable(onClickLabel = label, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        SdatIcon(symbol, label, size = size, tint = tint)
+        SdatIcon(symbol, label, slash?.let { Modifier.slashed(it) } ?: Modifier, size = size, tint = tint)
+    }
+}
+
+/** Opens the Listen Together sheet; struck through and pulsing in red while the peer is out of reach. */
+@Composable
+internal fun LiveButton(size: Dp, tint: Color, modifier: Modifier = Modifier) {
+    val offline = Live.peerOffline
+    val red = SdatTheme.colors.destructive
+    val pulse = blink(offline)
+    IconTap(
+        "dot.radiowaves.left.and.right",
+        if (offline) "Listen Together, reconnecting" else "Listen Together",
+        size,
+        modifier.graphicsLayer { alpha = pulse() },
+        tint = if (offline) red else tint,
+        slash = red.takeIf { offline },
+    ) {
+        Live.showSheet = true
     }
 }
 

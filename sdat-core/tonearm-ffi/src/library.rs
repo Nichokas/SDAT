@@ -136,13 +136,20 @@ pub async fn track(id: String) -> Result<Track, FfiError> {
 }
 
 #[uniffi::export]
+pub async fn tracks_by_ids(ids: Vec<String>) -> Result<Vec<Track>, FfiError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let found = run(move || service::get_tracks(&ids)).await?;
+    Ok(tracks(&found))
+}
+
+#[uniffi::export]
 pub async fn album(id: String) -> Result<AlbumDetail, FfiError> {
-    run(move || {
-        let a = service::get_album(&id)?;
-        let t = service::get_album_tracks(&id).get_all()?;
-        Ok(AlbumDetail { album: Album::from(&a), tracks: tracks(&t) })
-    })
-    .await
+    let i = id.clone();
+    let tracks = run(move || Ok(tracks(&service::get_album_tracks(&i).get_all()?)));
+    let album = run(move || Ok(Album::from(&service::get_album(&id)?))).await?;
+    Ok(AlbumDetail { album, tracks: tracks.await? })
 }
 
 /// Playlist header; songs via [`playlist_tracks`].

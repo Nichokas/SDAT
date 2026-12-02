@@ -78,6 +78,10 @@ final class Player: LivePlaybackPort {
     private var preloaded: (trackId: String, item: AVPlayerItem, source: Source)?
     @ObservationIgnored private var filling: String?
     @ObservationIgnored private var fillGen = 0
+    @ObservationIgnored private var liveCacheGen = 0
+    @ObservationIgnored private var liveFillOwner: (id: String, gen: Int)?
+    private var liveCacheQueue: [Track] = []
+    private var liveCacheTask: Task<Void, Never>?
     private let network = NWPathMonitor()
     /// The engine item of `current`: ends of other items are stale.
     @ObservationIgnored private var playingItem: AVPlayerItem? {
@@ -94,6 +98,12 @@ final class Player: LivePlaybackPort {
     private init() {
         configureSession()
         configureRemote()
+        network.pathUpdateHandler = { [weak self] _ in
+            Task { @MainActor in
+                Live.shared.networkChanged()
+                self?.syncLiveCache()
+            }
+        }
         network.start(queue: .main)
         Task { await restore() }
         observePlayer()
@@ -236,6 +246,7 @@ final class Player: LivePlaybackPort {
     }
 
     func setShuffle(_ on: Bool) {
+        if Live.shared.refusesOffline() { return }
         guard on != shuffle else { return }
         shuffle = on
         guard let i = index, let cur = queue[safe: i], infinite == nil else { return }
@@ -252,6 +263,7 @@ final class Player: LivePlaybackPort {
 
     /// With nothing playing the list plays in order from its first track, shuffle or not, like Add to Queue.
     func playNext(_ tracks: [Track]) {
+        if Live.shared.refusesOffline() { return }
         defer { persist() }
         if current == nil, let first = tracks.first {
             userQueue.insert(contentsOf: tracks.dropFirst(), at: 0)
@@ -272,6 +284,7 @@ final class Player: LivePlaybackPort {
     }
 
     func addToQueue(_ track: Track) {
+        if Live.shared.refusesOffline() { return }
         defer { persist() }
         if current == nil { play([track]); return }
         userQueue.append(track)
@@ -279,18 +292,21 @@ final class Player: LivePlaybackPort {
     }
 
     func removeUserQueue(at offsets: IndexSet) {
+        if Live.shared.refusesOffline() { return }
         defer { persist() }
         userQueue.remove(atOffsets: offsets)
         invalidatePreload()
     }
 
     func moveUserQueue(from: IndexSet, to: Int) {
+        if Live.shared.refusesOffline() { return }
         defer { persist() }
         userQueue.move(fromOffsets: from, toOffset: to)
         invalidatePreload()
     }
 
     func moveUpNext(from: IndexSet, to: Int) {
+        if Live.shared.refusesOffline() { return }
         defer { persist() }
         guard let i = index else { return }
         let offset = i + 1
@@ -301,6 +317,7 @@ final class Player: LivePlaybackPort {
     }
 
     func removeUpNext(at offsets: IndexSet) {
+        if Live.shared.refusesOffline() { return }
         defer { persist() }
         guard let i = index else { return }
         removeQueueEntries(at: IndexSet(offsets.map { $0 + i + 1 }))
@@ -396,7 +413,10 @@ final class Player: LivePlaybackPort {
             seeking = true
             avPlayer.seek(to: CMTime(seconds: secs, preferredTimescale: 600)) { [weak self] _ in
                 Task { @MainActor in
-                    if self?.seekGeneration == generation { self?.seeking = false }
+                    if self?.seekGeneration == generation {
+                        self?.seeking = false
+                        Live.shared.notifyHostChange()
+                    }
                 }
             }
         }
@@ -419,6 +439,8 @@ final class Player: LivePlaybackPort {
     // A guest can reload after a media reset only when Play lifts the local system pause.
     var awaitingLivePlay: Bool { liveEngine.systemPaused && (needsStart || current == nil) }
     var enginePosition: Double { playbackItem == nil ? .nan : avPlayer.currentTime().seconds }
+    var liveFallbackDuration: Double { duration }
+    var liveIsLocal: Bool { origin != .network }
 
     func prepareLiveJoin() {
         resetPlaybackState()
@@ -509,6 +531,7 @@ final class Player: LivePlaybackPort {
     }
 
     func cycleRepeat() {
+        if Live.shared.refusesOffline() { return }
         repeatMode = switch repeatMode { case .off: .all; case .all: .one; case .one: .off }
         syncRemote()
         invalidatePreload()
@@ -707,7 +730,9 @@ final class Player: LivePlaybackPort {
         loadTask?.cancel(); loadTask = nil
         advanceTask?.cancel(); advanceTask = nil
         liveEngine.cancelLiveSeek()
+        liveEngine.clearTrackEnded()
         liveEngine.loadResumeAt = nil
+        liveCacheTask?.cancel(); liveCacheTask = nil
         playingItem = nil
         avPlayer.pause()
         clearPreload()
@@ -850,6 +875,7 @@ final class Player: LivePlaybackPort {
         nowPlayingScrobble(track)
         refillIfNeeded()
         schedulePreload()
+        syncLiveCache()
     }
 
     /// Every item gets a real forward buffer, a long one from the network so a poor link's drops do not stall it.
@@ -922,6 +948,84 @@ final class Player: LivePlaybackPort {
 
     private static var caching: Bool { Preferences.shared.audioCacheLimit > 0 }
     private static let fillDeadline: Double = 20
+    private static let liveCacheAhead = 3
+    private static let liveFillHeadroom: Double = 30
+
+    private var hasLiveFillHeadroom: Bool {
+        guard isAdvancing, let item = playingItem else { return false }
+        if origin != .network { return true }
+        let pos = liveEngine.livePosition
+        let dur = item.liveDuration.isFinite && item.liveDuration > 0 ? item.liveDuration : duration
+        let rest = dur.isFinite && dur > 0 ? max(dur - pos - 1, 0) : Self.liveFillHeadroom
+        return item.liveBufferHealthy && item.liveBufferedAhead(from: pos) >= min(Self.liveFillHeadroom, rest)
+    }
+
+    /// Pre-caches upcoming Listen Together tracks on disk without inserting them into AVQueuePlayer.
+    func setLiveCacheQueue(_ tracks: [Track]) {
+        let next = Array(tracks.prefix(Self.liveCacheAhead))
+        if next.map(\.id) == liveCacheQueue.map(\.id) { return }
+        liveCacheQueue = next
+        syncLiveCache()
+    }
+
+    private func cancelLiveFill(ownedBy gen: Int? = nil) {
+        guard let owner = liveFillOwner else { return }
+        if let gen, owner.gen != gen { return }
+        if filling == owner.id { cancelFill() }
+        liveFillOwner = nil
+    }
+
+    private func syncLiveCache() {
+        liveCacheGen &+= 1
+        let myGen = liveCacheGen
+        liveCacheTask?.cancel(); liveCacheTask = nil
+        guard liveEngine.liveFollowing, Self.caching, !liveCacheQueue.isEmpty else {
+            cancelLiveFill()
+            return
+        }
+        let targets = liveCacheQueue
+        liveCacheTask = Task { [weak self] in
+            var i = 0
+            while i < targets.count {
+                guard let self, !Task.isCancelled, self.liveCacheGen == myGen, self.liveEngine.liveFollowing else { return }
+                while !Task.isCancelled, self.liveCacheGen == myGen, self.liveEngine.liveFollowing,
+                      (self.loading || !self.hasLiveFillHeadroom || self.filling != nil) {
+                    try? await Task.sleep(for: .milliseconds(500))
+                }
+                guard !Task.isCancelled, self.liveCacheGen == myGen, self.liveEngine.liveFollowing, self.mayFill else { return }
+                let t = targets[i]
+                let cached = Self.local(t.id) != nil
+                if let cur = self.current {
+                    _ = audioCacheLookup(trackId: cur.id, quality: Preferences.shared.streamingQuality)
+                }
+                if cached {
+                    i += 1
+                    continue
+                }
+                self.liveFillOwner = (t.id, myGen)
+                self.fill(t)
+                var stalled = false
+                while !Task.isCancelled, self.liveCacheGen == myGen, self.liveEngine.liveFollowing, self.filling == t.id {
+                    if !self.mayFill {
+                        self.cancelLiveFill(ownedBy: myGen)
+                        return
+                    }
+                    if !self.isAdvancing {
+                        self.cancelLiveFill(ownedBy: myGen)
+                        stalled = true
+                        break
+                    }
+                    try? await Task.sleep(for: .milliseconds(500))
+                }
+                if Task.isCancelled || self.liveCacheGen != myGen {
+                    self.cancelLiveFill(ownedBy: myGen)
+                    return
+                }
+                if self.liveFillOwner?.gen == myGen { self.liveFillOwner = nil }
+                if !stalled { i += 1 }
+            }
+        }
+    }
 
     private func fill(_ t: Track) {
         guard filling != t.id, mayFill else { return }
@@ -1022,6 +1126,7 @@ final class Player: LivePlaybackPort {
             guard self.playingItem === item, self.starts == s, self.seekGeneration == g,
                   self.advanceTask == nil else { return }
             if self.liveEngine.liveFollowing {
+                self.liveEngine.noteTrackEnded(self.current?.id)
                 self.avPlayer.pause()
                 self.reportPlaying(false)
             } else {
@@ -1494,6 +1599,7 @@ final class Player: LivePlaybackPort {
     private func updateNowPlaying() {
         syncRemote()
         persist()
+        Live.shared.notifyHostChange()
         if let id = current?.id, Favs.shared.known(id) == nil {
             Task { await Favs.shared.check(id); syncRemote() }
         }

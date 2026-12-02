@@ -92,7 +92,7 @@ pub const MAX_APP_QUEUE: usize = 20_000;
 
 /// Ping burst on join, then one every few seconds.
 pub const BURST_PINGS: u64 = 8;
-pub const BURST_INTERVAL_NS: i64 = 150_000_000;
+pub const BURST_INTERVAL_NS: i64 = 100_000_000;
 pub const PING_INTERVAL_NS: i64 = 3_000_000_000;
 /// A queue gap older than this triggers a resync request.
 pub const GAP_TIMEOUT_NS: i64 = 2_000_000_000;

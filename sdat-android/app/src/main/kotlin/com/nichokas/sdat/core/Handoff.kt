@@ -120,7 +120,7 @@ object Handoff {
 
     fun continueHere() {
         val h = link ?: return
-        if (continuing || Live.isGuest) return
+        if (continuing || Live.isGuest || Live.refusesOffline()) return
         continuing = true
         pendingUpcoming = null
         val gen = generation
@@ -150,6 +150,7 @@ object Handoff {
 
     fun sendTo(device: HandoffDevice) {
         val h = link ?: return
+        if (Live.refusesOffline()) return
         report()
         val sent = player.entry to player.controls
         val gen = generation

@@ -24,26 +24,29 @@ enum Keychain {
         SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service] as CFDictionary)
     }
 
-    static func set(_ key: String, _ value: String?) {
+    @discardableResult
+    static func set(_ key: String, _ value: String?) -> Bool {
         let base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: key,
         ]
         guard let value else {
-            SecItemDelete(base as CFDictionary)
-            return
+            let status = SecItemDelete(base as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
         }
         let attrs: [String: Any] = [
             kSecValueData as String: Data(value.utf8),
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
         ]
-        if SecItemUpdate(base as CFDictionary, attrs as CFDictionary) == errSecItemNotFound {
+        let status = SecItemUpdate(base as CFDictionary, attrs as CFDictionary)
+        if status == errSecItemNotFound {
             var add = base
             add[kSecValueData as String] = attrs[kSecValueData as String]
             add[kSecAttrAccessible as String] = attrs[kSecAttrAccessible as String]
-            SecItemAdd(add as CFDictionary, nil)
+            return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
         }
+        return status == errSecSuccess
     }
 }
 
@@ -72,20 +75,22 @@ final class KeychainTokenStore: TokenStore, @unchecked Sendable {
         return StoredSession(refreshToken: refresh, userId: Keychain.get(Self.legacyUserKey) ?? "")
     }
 
+    func credentials() -> LoginTokens? {
+        readSession().map { LoginTokens(refreshToken: $0.refreshToken, userId: $0.userId) }
+    }
+
     func refreshToken() -> String? { readSession()?.refreshToken }
     func userId() -> String? { readSession()?.userId }
 
-    func save(_ tokens: LoginTokens) {
+    func save(_ tokens: LoginTokens) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         let session = StoredSession(refreshToken: tokens.refreshToken, userId: tokens.userId)
-        if let data = try? JSONEncoder().encode(session),
-           let raw = String(data: data, encoding: .utf8)
-        {
-            Keychain.set(Self.sessionKey, raw)
-            Keychain.set(Self.legacyRefreshKey, nil)
-            Keychain.set(Self.legacyUserKey, nil)
-        }
+        guard let data = try? JSONEncoder().encode(session),
+              Keychain.set(Self.sessionKey, String(decoding: data, as: UTF8.self)) else { return false }
+        Keychain.set(Self.legacyRefreshKey, nil)
+        Keychain.set(Self.legacyUserKey, nil)
+        return true
     }
 
     func clear() {

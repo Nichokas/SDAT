@@ -3,6 +3,7 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Removes `null` object members recursively so `#[serde(default)]` fills them in,
@@ -72,9 +73,10 @@ pub struct IncludedObject {
 }
 
 /// Included objects, de-duplicated by (type, id) with their JSON deep-merged,
-/// mirroring the Go implementation (jsons.Merge).
+/// mirroring the Go implementation (jsons.Merge). Shared, because every object
+/// read out of a response carries all of its included objects.
 #[derive(Debug, Clone, Default)]
-pub struct IncludedObjects(pub Vec<IncludedObject>);
+pub struct IncludedObjects(pub Arc<[IncludedObject]>);
 
 fn merge_json(a: &mut Value, b: Value) {
     match (a, b) {
@@ -101,7 +103,8 @@ impl<'de> Deserialize<'de> for IncludedObjects {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw: Option<Vec<Value>> = Option::deserialize(deserializer)?;
         let mut out: Vec<IncludedObject> = Vec::new();
-        for v in raw.unwrap_or_default() {
+        for mut v in raw.unwrap_or_default() {
+            strip_nulls(&mut v);
             let id = v.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
             let type_ = v.get("type").and_then(Value::as_str).unwrap_or_default().to_string();
             if let Some(existing) = out.iter_mut().find(|o| o.id == id && o.type_ == type_) {
@@ -110,7 +113,7 @@ impl<'de> Deserialize<'de> for IncludedObjects {
                 out.push(IncludedObject { id, type_, raw: v });
             }
         }
-        Ok(IncludedObjects(out))
+        Ok(IncludedObjects(out.into()))
     }
 }
 
@@ -125,7 +128,7 @@ impl IncludedObjects {
     pub fn from_relationships(&self, rels: &[Relationship], t: &str) -> Vec<&IncludedObject> {
         let mut found = Vec::new();
         for rel in rels {
-            for obj in &self.0 {
+            for obj in self.0.iter() {
                 if obj.id == rel.id && (rel.type_.is_empty() || obj.type_ == rel.type_) && (t.is_empty() || obj.type_ == t) {
                     found.push(obj);
                 }
@@ -137,7 +140,7 @@ impl IncludedObjects {
     fn plain<T: DeserializeOwned>(&self, rels: &[Relationship], t: &str) -> Vec<T> {
         self.from_relationships(rels, t)
             .into_iter()
-            .filter_map(|o| from_value_lenient(o.raw.clone()).ok())
+            .filter_map(|o| T::deserialize(&o.raw).ok())
             .collect()
     }
 
@@ -629,10 +632,12 @@ mod tests {
     #[test]
     fn null_fields_do_not_drop_objects() {
         let j = r#"{"data":[{"id":"1","type":"tracks"}],"included":[{"id":"1","type":"tracks","attributes":{"title":"Take Me Out","version":null,"key":null,"duration":"PT3M57S"}}]}"#;
-        let r: super::Response<Vec<super::Relationship>> = super::from_slice_lenient(j.as_bytes()).unwrap();
-        let t = r.included.tracks(&r.data);
-        assert_eq!(t.len(), 1);
-        assert_eq!(t[0].data.attributes.title, "Take Me Out");
+        for r in [super::from_slice_lenient::<super::Relationships>(j.as_bytes()), serde_json::from_str(j)] {
+            let r = r.unwrap();
+            let t = r.included.tracks(&r.data);
+            assert_eq!(t.len(), 1);
+            assert_eq!(t[0].data.attributes.title, "Take Me Out");
+        }
     }
 
     use super::*;

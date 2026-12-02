@@ -110,8 +110,23 @@ pub fn get_playlist_tracks(id: &str) -> Paginator<Track> {
     Paginator::new(Box::new(move |c| api::playlist_items(&id, c, &TRACK_INCLUDES)), Box::new(resolve_playlist_tracks))
 }
 
+const ONE_TRACK_INCLUDES: [&str; 2] = ["albums.coverArt", "artists.profileArt"];
+
 pub fn get_track(id: &str) -> Result<Track> {
-    Ok(track_from_openapi(&api::track(id, &["albums.coverArt", "artists.profileArt"])?))
+    Ok(track_from_openapi(&api::track(id, &ONE_TRACK_INCLUDES)?))
+}
+
+/// The tracks with these ids, in this order, without the ones TIDAL does not have.
+pub fn get_tracks(ids: &[String]) -> Result<Vec<Track>> {
+    let mut found = std::collections::HashMap::new();
+    for chunk in ids.chunks(api::TRACKS_PER_REQUEST) {
+        let page = api::tracks(chunk, &ONE_TRACK_INCLUDES)?;
+        for data in page.data {
+            let track = openapi::Track { data, included: page.included.clone(), links: openapi::Links::default() };
+            found.insert(track.data.id.clone(), track_from_openapi(&track));
+        }
+    }
+    Ok(ids.iter().filter_map(|id| found.get(id).cloned()).collect())
 }
 pub fn get_track_manifest(id: &str) -> Result<TrackManifest> {
     let formats = openapi::manifest_formats_for_quality(crate::config::get().audio_quality());

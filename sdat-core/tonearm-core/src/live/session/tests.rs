@@ -2,7 +2,7 @@ use super::*;
 use super::super::drift::Correction;
 use super::super::proto::{EndReason, RejectReason};
 use super::super::queue::{OpKind, QueueError, QueueItem};
-use super::super::{HEARTBEAT_NS, HOST_TIMEOUT_NS, PROTO_VERSION};
+use super::super::{HEARTBEAT_NS, HOST_TIMEOUT_NS, JOIN_TIMEOUT_NS, PROTO_VERSION};
 
 const MS: i64 = 1_000_000;
 const S: i64 = 1_000 * MS;
@@ -1076,25 +1076,25 @@ fn pre_join_heartbeats_do_not_prevent_host_timeout() {
     let mut g = GuestSession::new("sec".into(), "Guest".into(), 0);
     let mut retries = 0;
     let mut t = 0;
-    while t < HOST_TIMEOUT_NS {
+    while t < JOIN_TIMEOUT_NS {
         t += 500 * MS;
         if t % HEARTBEAT_NS == 0 {
             let (out, ev) = g.on_message(Msg::Heartbeat { host_mono_ns: t }, t);
             assert!(out.is_empty() && ev.is_empty());
         }
         let (out, ev) = g.tick(t);
-        assert!(ev.is_empty(), "must not time out before HOST_TIMEOUT_NS at {t}");
+        assert!(ev.is_empty(), "must not time out before JOIN_TIMEOUT_NS at {t}");
         retries += out.iter().filter(|m| matches!(m, Msg::Hello { .. })).count();
     }
     assert!(retries > 0, "guest retried Hello while Joining");
     assert_eq!(*g.phase(), GuestPhase::Joining);
 
-    // One more tick past HOST_TIMEOUT_NS ends cleanly despite the heartbeats.
-    let (out, ev) = g.tick(HOST_TIMEOUT_NS + MS);
+    // One more tick past JOIN_TIMEOUT_NS ends cleanly despite the heartbeats.
+    let (out, ev) = g.tick(JOIN_TIMEOUT_NS + MS);
     assert!(out.is_empty());
     assert_eq!(ev, vec![GuestEvent::Ended(EndReason::HostLost)]);
     assert_eq!(*g.phase(), GuestPhase::Ended(EndReason::HostLost));
-    assert!(g.tick(HOST_TIMEOUT_NS + 2 * HELLO_RETRY_NS).0.is_empty());
+    assert!(g.tick(JOIN_TIMEOUT_NS + 2 * HELLO_RETRY_NS).0.is_empty());
 }
 
 #[test]
@@ -1200,4 +1200,238 @@ fn ops_batch_with_trailing_duplicate_preserves_remaining_gap() {
     // After GAP_TIMEOUT_NS the guest must still request Resync { have: 3 } for missing version 4.
     let (out, _) = w.guest.tick(3 * S + GAP_TIMEOUT_NS + MS);
     assert!(out.contains(&Msg::Resync { have: 3 }), "expected resync for remaining gap, got {out:?}");
+}
+
+#[test]
+fn repeated_reconnects_without_host_reply_still_time_out() {
+    let mut w = World::new(0, MS);
+    w.join(0);
+    assert_eq!(*w.guest.phase(), GuestPhase::Joined);
+
+    // Repeatedly opening broken streams without receiving Welcome must not
+    // push out the silence deadline forever.
+    let mut t = 0;
+    while t + 5 * S <= HOST_TIMEOUT_NS {
+        t += 5 * S;
+        let msgs = w.guest.on_reconnect(t);
+        assert!(!msgs.is_empty());
+        assert!(w.guest.check_timeout(t).is_empty());
+    }
+    let ev = w.guest.check_timeout(HOST_TIMEOUT_NS + 10 * MS);
+    assert_eq!(ev, vec![GuestEvent::Ended(EndReason::HostLost)]);
+    assert_eq!(*w.guest.phase(), GuestPhase::Ended(EndReason::HostLost));
+}
+
+#[test]
+fn joined_session_survives_tunnel_and_recovers() {
+    let mut w = World::new(0, MS);
+    w.host.queue_op(OpKind::Replace { items: items(2) }).expect("replace");
+    w.join(0);
+    assert_eq!(*w.guest.phase(), GuestPhase::Joined);
+
+    // 60 s dead zone (well beyond JOIN_TIMEOUT_NS, inside HOST_TIMEOUT_NS).
+    assert!(w.guest.check_timeout(60 * S).is_empty());
+    let msgs = w.guest.on_reconnect(60 * S);
+    w.send_guest(msgs, 60 * S);
+    assert_eq!(*w.guest.phase(), GuestPhase::Joined);
+    assert!(w.guest.check_timeout(60 * S + HOST_TIMEOUT_NS - S).is_empty());
+}
+
+#[test]
+fn check_timeout_does_not_consume_hello_retry_timer() {
+    let mut g = GuestSession::new("sec".into(), "Guest".into(), 0);
+    g.mark_hello_sent(S);
+    // Polling check_timeout past HELLO_RETRY_NS while dialing must not advance hello_sent_ns.
+    assert!(g.check_timeout(S + HELLO_RETRY_NS).is_empty());
+    let (out, ev) = g.tick(S + HELLO_RETRY_NS);
+    assert!(ev.is_empty());
+    assert!(out.iter().any(|m| matches!(m, Msg::Hello { .. })), "expected Hello retry, got {out:?}");
+    assert_eq!(g.check_timeout(JOIN_TIMEOUT_NS + MS), vec![GuestEvent::Ended(EndReason::HostLost)]);
+}
+
+#[test]
+fn clock_jump_mid_session_recalibrates_fast_and_notifies() {
+    let mut w = World::new(0, 10 * MS);
+    w.host.set_playback(Some("i0".into()), Some("t0".into()), 5_000, true, 100 * S);
+    w.join(100 * S);
+    let mut t = 100 * S;
+    for _ in 0..=BURST_PINGS {
+        t += BURST_INTERVAL_NS;
+        w.guest_tick(t);
+    }
+    assert!(w.guest.clock().offset().is_some(), "calibrated initially");
+
+    // Simulate a 1 s monotonic clock step (phone sleep/wake or route change)
+    // after the initial ping burst is spent.
+    w.skew += S;
+    w.events.clear();
+    t += PING_INTERVAL_NS + S;
+    w.guest_tick(t);
+    assert!(w.guest.clock().offset().is_none(), "jump reset the filter");
+    // A jump-invalidated clock must not fall back to the stale offset even if silent.
+    assert!(w.guest.target(t - w.skew + super::super::SILENT_RECONNECT_NS, 0).is_none());
+
+    // Recalibration must complete via the fast burst (< 1 s), not 9 s, and
+    // emit PlaybackChanged once the target is usable again.
+    let jump_at = t;
+    while w.guest.clock().offset().is_none() && t - jump_at < S {
+        t += 50 * MS;
+        w.guest_tick(t);
+    }
+    assert!(w.guest.clock().offset().is_some(), "expected fast recalibration within 1 s");
+    assert!(w.events.contains(&GuestEvent::PlaybackChanged), "expected PlaybackChanged on calibration: {:?}", w.events);
+}
+
+#[test]
+fn dead_reckoning_advances_queue_offline_and_stops_at_end() {
+    use super::super::SILENT_RECONNECT_NS;
+    let mut w = World::new(0, 10 * MS);
+    w.host.queue_op(OpKind::Replace { items: items(3) }).expect("replace");
+    w.host.set_playback(Some("i0".into()), Some("t0".into()), 15_000, true, 100 * S);
+    w.join(100 * S);
+    let mut t = 100 * S;
+    for _ in 0..=BURST_PINGS {
+        t += BURST_INTERVAL_NS;
+        w.guest_tick(t);
+    }
+    w.guest.set_track_durations([("t0".into(), 20_000), ("t1".into(), 30_000), ("t2".into(), 25_000)]);
+
+    // While still connected (< SILENT_RECONNECT_NS since last message), target does NOT jump ahead.
+    let heard = w.guest.last_heard_ns();
+    // Anchor was at 100s -> 15_000ms. At 105.5s, 20_500ms elapsed on t0, but if we just heard from host at 105s, stay on t0.
+    let _ = w.guest.on_message(Msg::Heartbeat { host_mono_ns: 105 * S }, 105 * S);
+    let connected = w.guest.target(105 * S + 500 * MS, 0).expect("target");
+    assert_eq!(connected.item_id.as_deref(), Some("i0"));
+    assert_eq!(connected.track_id.as_deref(), Some("t0"));
+
+    // Inside a tunnel (>= SILENT_RECONNECT_NS without host messages):
+    // At 100s + 10s = 110s -> 15s + 10s = 25s total -> 5s into t1 ("i1").
+    assert!(110 * S - heard >= SILENT_RECONNECT_NS);
+    let t1 = w.guest.target(110 * S, 0).expect("t1");
+    assert_eq!(t1.item_id.as_deref(), Some("i1"));
+    assert_eq!(t1.track_id.as_deref(), Some("t1"));
+    assert!((t1.position_ms - 5_000).abs() <= 20, "pos={}", t1.position_ms);
+    assert!(t1.playing);
+
+    // At 100s + 40s = 140s -> 15s + 40s = 55s total -> 5s into t2 ("i2").
+    let t2 = w.guest.target(140 * S, 0).expect("t2");
+    assert_eq!(t2.item_id.as_deref(), Some("i2"));
+    assert_eq!(t2.track_id.as_deref(), Some("t2"));
+    assert!((t2.position_ms - 5_000).abs() <= 20, "pos={}", t2.position_ms);
+    assert!(t2.playing);
+
+    // Past the end of the shared queue: pauses cleanly at the end of t2.
+    let end = w.guest.target(170 * S, 0).expect("end");
+    assert_eq!(end.item_id.as_deref(), Some("i2"));
+    assert_eq!(end.position_ms, 25_000);
+    assert!(!end.playing);
+}
+
+#[test]
+fn dead_reckoning_survives_partial_reconnect_and_requires_exact_item_id() {
+    let mut w = World::new(0, 10 * MS);
+    w.host.queue_op(OpKind::Replace { items: items(3) }).expect("replace");
+    w.host.set_playback(Some("i0".into()), Some("t0".into()), 15_000, true, 100 * S);
+    w.join(100 * S);
+    let mut t = 100 * S;
+    for _ in 0..=BURST_PINGS {
+        t += BURST_INTERVAL_NS;
+        w.guest_tick(t);
+    }
+    w.guest.set_track_durations([("t0".into(), 20_000), ("t1".into(), 30_000)]);
+
+    // Partial reconnect resets ClockSync without receiving pongs: offline
+    // dead-reckoning still advances to t1 using the last calibrated offset.
+    let _ = w.guest.on_reconnect(108 * S);
+    assert!(w.guest.clock().offset().is_none());
+    let t1 = w.guest.target(110 * S, 0).expect("target during partial reconnect");
+    assert_eq!(t1.item_id.as_deref(), Some("i1"));
+    assert_eq!(t1.track_id.as_deref(), Some("t1"));
+    assert!((t1.position_ms - 5_000).abs() <= 20);
+
+    // If the anchored item_id was removed from the queue (even if another copy
+    // of the same track appears later), do not skip intervening entries.
+    let mut w2 = World::new(0, 10 * MS);
+    w2.host
+        .queue_op(OpKind::Replace {
+            items: vec![
+                QueueItem { item_id: "a".into(), track_id: "t0".into() },
+                QueueItem { item_id: "b".into(), track_id: "t1".into() },
+                QueueItem { item_id: "c".into(), track_id: "t0".into() },
+            ],
+        })
+        .expect("replace");
+    w2.host.set_playback(Some("a".into()), Some("t0".into()), 15_000, true, 100 * S);
+    w2.join(100 * S);
+    let mut t2 = 100 * S;
+    for _ in 0..=BURST_PINGS {
+        t2 += BURST_INTERVAL_NS;
+        w2.guest_tick(t2);
+    }
+    let rm = w2.host.queue_op(OpKind::Remove { item_id: "a".into() }).expect("rm");
+    w2.deliver(rm, t2 + MS);
+    w2.guest.set_track_durations([("t0".into(), 20_000), ("t1".into(), 30_000)]);
+    let stayed = w2.guest.target(110 * S, 0).expect("stayed");
+    assert_eq!(stayed.item_id.as_deref(), Some("a"));
+    assert_eq!(stayed.track_id.as_deref(), Some("t0"));
+}
+
+#[test]
+fn replace_queue_unchanged_emits_no_op() {
+    let mut h = HostSession::new("Host".into(), 0);
+    let (outs1, ids1) = h.replace_queue(vec!["1".into(), "2".into()]).expect("first");
+    assert_eq!(outs1.len(), 1);
+    let (outs2, ids2) = h.replace_queue(vec!["1".into(), "2".into()]).expect("second");
+    assert!(outs2.is_empty(), "unchanged queue must not broadcast");
+    assert_eq!(ids1, ids2);
+}
+
+#[test]
+fn host_peers_unreachable_tracks_silence_drop_grace_and_clean_bye() {
+    use super::super::{HOST_TIMEOUT_NS, PEER_SILENT_NS, PROTO_VERSION};
+    let mut h = HostSession::new("Host".into(), 0);
+    let secret = h.secret.clone();
+
+    // Waiting for a guest before anyone joins never locks host controls.
+    assert!(!h.peers_unreachable(100 * S));
+
+    // Guest joins and is reachable.
+    let hello = Msg::Hello { proto: PROTO_VERSION, secret: secret.clone(), name: "Bob".into() };
+    let outs = h.on_message("p1", hello.clone(), 100 * S);
+    assert!(outs.iter().any(|o| matches!(o.msg, Msg::Welcome { .. })));
+    assert!(!h.peers_unreachable(100 * S));
+    assert!(!h.peers_unreachable(100 * S + PEER_SILENT_NS - MS));
+
+    // Silence past PEER_SILENT_NS marks the peer unreachable; a Ping clears it.
+    assert!(h.peers_unreachable(100 * S + PEER_SILENT_NS));
+    let _ = h.on_message("p1", Msg::Ping { id: 1, t0: 0 }, 100 * S + PEER_SILENT_NS + MS);
+    assert!(!h.peers_unreachable(100 * S + PEER_SILENT_NS + 2 * MS));
+
+    // Unexpected transport drop keeps host locked during reconnect grace.
+    let drop_at = 110 * S;
+    h.peer_dropped("p1", drop_at);
+    assert!(h.guests().is_empty());
+    assert!(h.peers_unreachable(drop_at + S));
+
+    // Reconnecting clears reconnect grace immediately.
+    let _ = h.on_message("p1", hello.clone(), drop_at + 5 * S);
+    assert!(!h.peers_unreachable(drop_at + 5 * S));
+
+    // Voluntary Bye leaves cleanly without locking host controls.
+    let _ = h.on_message("p1", Msg::Bye, drop_at + 6 * S);
+    assert!(!h.peers_unreachable(drop_at + 6 * S));
+
+    // If a dropped guest never returns past HOST_TIMEOUT_NS, tick expires grace and unlocks.
+    let _ = h.on_message("p1", hello.clone(), 200 * S);
+    h.peer_dropped("p1", 200 * S);
+    assert!(h.peers_unreachable(200 * S + HOST_TIMEOUT_NS));
+    let _ = h.tick(200 * S + HOST_TIMEOUT_NS + S);
+    assert!(!h.peers_unreachable(200 * S + HOST_TIMEOUT_NS + S));
+
+    // A connected guest that stops speaking past HOST_TIMEOUT_NS also expires on tick and unlocks.
+    let _ = h.on_message("p1", hello, 400 * S);
+    assert!(h.peers_unreachable(400 * S + PEER_SILENT_NS));
+    let _ = h.tick(400 * S + HOST_TIMEOUT_NS + S);
+    assert!(h.guests().is_empty());
+    assert!(!h.peers_unreachable(400 * S + HOST_TIMEOUT_NS + S));
 }

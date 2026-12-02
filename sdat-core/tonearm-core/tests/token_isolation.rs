@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use tonearm_core::api;
-use tonearm_core::auth::{self, TokenStore};
+use tonearm_core::auth::{self, TokenStore, UserCredentials};
 use tonearm_core::config::{self, Config};
 use tonearm_core::handoff::{Handoff, HandoffEvent, HandoffListener, wait_detached};
 use tonearm_core::CoreError;
@@ -30,8 +30,10 @@ impl TokenStore for SwitchableStore {
     fn has_refresh_token(&self) -> bool {
         self.0.lock().expect("store").as_ref().is_some_and(|(_, r)| !r.is_empty())
     }
-    fn get_refresh_token(&self) -> String {
-        self.0.lock().expect("store").as_ref().map_or_else(String::new, |(_, r)| r.clone())
+    fn credentials(&self) -> Option<UserCredentials> {
+        let store = self.0.lock().expect("store");
+        let (user, refresh) = store.as_ref()?;
+        (!refresh.is_empty()).then(|| UserCredentials { user_id: user.clone(), refresh_token: refresh.clone() })
     }
     fn user_id(&self) -> String {
         self.0.lock().expect("store").as_ref().map_or_else(String::new, |(u, _)| u.clone())

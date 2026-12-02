@@ -37,6 +37,7 @@ struct RootView: View {
             }
         }
         .overlay(alignment: .bottom) { BottomChrome().ignoresSafeArea(.keyboard) }
+        .overlay(alignment: .leading) { OfflinePill() }
         .overlay { MiniFanOverlay() }
         .toastOverlay(chrome.showPlayer ? nil : chrome.toast)
         .onChange(of: chrome.tab) { chrome.setCollapsed(false) }

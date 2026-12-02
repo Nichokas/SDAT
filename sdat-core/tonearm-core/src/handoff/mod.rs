@@ -355,8 +355,9 @@ mod tests {
             fn has_refresh_token(&self) -> bool {
                 std::env::var("SDAT_LIVE_REFRESH_TOKEN").is_ok()
             }
-            fn get_refresh_token(&self) -> String {
-                std::env::var("SDAT_LIVE_REFRESH_TOKEN").unwrap_or_default()
+            fn credentials(&self) -> Option<crate::auth::UserCredentials> {
+                let refresh_token = std::env::var("SDAT_LIVE_REFRESH_TOKEN").unwrap_or_default();
+                (!refresh_token.is_empty()).then(|| crate::auth::UserCredentials { user_id: self.user_id(), refresh_token })
             }
             fn user_id(&self) -> String {
                 String::new()

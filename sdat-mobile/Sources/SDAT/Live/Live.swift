@@ -15,6 +15,8 @@ final class Live {
     private(set) var guests: [LiveGuestInfo] = []
     private(set) var hostName = ""
     private(set) var reconnecting = false
+    /// Host: a guest that joined went silent or dropped without leaving, within the core's reconnect grace.
+    private(set) var peersUnreachable = false
     /// Guest view of the host's queue (resolved lazily).
     private(set) var upNext: [LiveRow] = []
     /// Host: whether guests may play/pause, skip and add songs (off by default).
@@ -35,6 +37,10 @@ final class Live {
     private var generation = 0
     /// Bumped by every refreshUpNext(): only the newest refresh may publish.
     private var upNextRefresh = 0
+    private var upNextTask: Task<Void, Never>?
+    private var lastUpNextKey: [String] = []
+    private var inFlightUpNextKey: [String]?
+    private var upNextFailedAt: Date?
     private let player = Player.shared
 
     // host bookkeeping
@@ -45,7 +51,10 @@ final class Live {
     // guest bookkeeping
     private var cache: [String: Track] = [:]
     private var switching: String?
+    private var lookup = 0
     private var loaded: (id: String, at: Date)?
+    private var failedResolve: (id: String, at: Date)?
+    private var lastPausedSeek: (id: String, ms: Int64, ok: Bool, at: Date)?
     /// Guest: queue requests waiting for room in the command budget.
     private var outbox: [(ids: [String], next: Bool)] = []
     private var outboxFailures = 0
@@ -113,6 +122,24 @@ final class Live {
         }
     }
 
+    func networkChanged() {
+        host?.networkChange()
+        guest?.networkChange()
+        failedResolve = nil
+        upNextFailedAt = nil
+        refreshUpNext()
+        resumeDeferredWork()
+    }
+
+    func resumeDeferredWork() {
+        guard !peerOffline else { return }
+        if !hostEnqueue.isEmpty, host?.guestControl() == true { pumpHostEnqueue() }
+    }
+
+    func notifyHostChange() {
+        if mode == .hosting { hostTick() }
+    }
+
     func leave() {
         host?.end()
         guest?.leave()
@@ -138,10 +165,18 @@ final class Live {
         guestControl = false
         outbox = []; outboxFailures = 0; outboxTask?.cancel(); outboxTask = nil
         dropGuestEnqueues()
+        upNextTask?.cancel(); upNextTask = nil
+        lastUpNextKey = []
+        inFlightUpNextKey = nil
+        upNextFailedAt = nil
         switching = nil
+        lookup &+= 1
         loaded = nil
+        failedResolve = nil
+        lastPausedSeek = nil
+        player.setLiveCacheQueue([])
         player.liveEngine.liveEnded()
-        invite = nil; guests = []; upNext = []; reconnecting = false
+        invite = nil; guests = []; upNext = []; reconnecting = false; peersUnreachable = false
         mode = m
     }
 
@@ -159,13 +194,24 @@ final class Live {
     fileprivate func handle(_ u: LiveUpdate, generation gen: Int) {
         guard gen == generation, host != nil || guest != nil else { return }
         switch u {
-        case .guests(let g): guests = g
+        case .guests(let g):
+            guests = g
+            resumeDeferredWork()
+        case .peersUnreachable(let unreachable):
+            peersUnreachable = unreachable
+            resumeDeferredWork()
         case .joined(let name):
-            hostName = name; reconnecting = false
+            hostName = name; reconnecting = false; failedResolve = nil; upNextFailedAt = nil
             if mode == .joining { mode = .joined }
             refreshUpNext()
+            guestTick()
         case .queueChanged: refreshUpNext()
-        case .playbackChanged: if reconnecting { reconnecting = false }
+        case .playbackChanged:
+            if reconnecting { reconnecting = false }
+            if mode == .joined {
+                refreshUpNext()
+                guestTick()
+            }
         case .reconnecting: reconnecting = true
         case .ended(let r): finish(.ended(Self.message(r)))
         }
@@ -185,8 +231,28 @@ final class Live {
     // MARK: guest playback control
 
     var isGuest: Bool { guest != nil }
-    /// A guest who may not play/pause, skip or add songs right now.
-    var playbackLocked: Bool { guest != nil && !guestControl }
+
+    /// The other side is out of reach, so user playback controls pause on both ends until it is
+    /// back. Never outside a session, never for a host still waiting for its first guest, and
+    /// independent of `guestControl`.
+    var peerOffline: Bool {
+        let online = Connectivity.shared.online
+        return switch mode {
+        case .joined: reconnecting || !online
+        case .hosting: peersUnreachable || (!online && !guests.isEmpty)
+        default: false
+        }
+    }
+
+    /// May not play/pause, skip, seek or add songs right now.
+    var playbackLocked: Bool { peerOffline || (guest != nil && !guestControl) }
+
+    /// `true`, with a notice, while the peer is out of reach.
+    func refusesOffline() -> Bool {
+        guard peerOffline else { return false }
+        Chrome.shared.flash("Controls are paused until both devices reconnect")
+        return true
+    }
 
     /// Host: lets guests play/pause, skip and add songs.
     func setGuestControl(_ allowed: Bool) {
@@ -206,19 +272,31 @@ final class Live {
     /// the regular host tick then publishes the result to every guest.
     fileprivate func guestCommand(_ cmd: LiveCommand, generation gen: Int) {
         guard gen == generation, let host, host.guestControl() else { return }
-        switch cmd {
-        case .play: if !player.isPlaying { player.toggle() }
-        case .pause: if player.isPlaying { player.toggle() }
-        case .next: player.next()
-        // hostTick republishes on the next tick (0.5 s): the jump is sent at once.
-        case .seek(let ms): player.seek(to: Double(max(ms, 0)) / 1000)
-        case .enqueue(let ids):
+        if case .enqueue(let ids) = cmd {
+            // Queue requests defer inside hostEnqueue while peerOffline instead of being lost.
             hostEnqueue += ids.map { (enqueueEpoch, $0, false) }
             pumpHostEnqueue()
+            return
+        }
+        guard !peerOffline else { return }
+        switch cmd {
+        case .play:
+            if !player.isPlaying { player.toggle() }
+            hostTick()
+        case .pause:
+            if player.isPlaying { player.toggle() }
+            hostTick()
+        case .next:
+            player.next()
+            hostTick()
+        case .seek(let ms):
+            player.seek(to: Double(max(ms, 0)) / 1000)
+            hostTick()
+        case .enqueue: break
         }
     }
 
-    /// Host: a guest's Play Next (accepted only while control is on).
+    /// Host: a guest's Play Next (accepted only while control is on; defers while peerOffline).
     fileprivate func guestPlayNext(_ ids: [String], generation gen: Int) {
         guard gen == generation, let host, host.guestControl() else { return }
         hostEnqueue += ids.map { (enqueueEpoch, $0, true) }
@@ -237,16 +315,23 @@ final class Live {
 
     /// One worker per epoch fetches guest tracks in arrival order. A worker
     /// from an older epoch stops (checked again after every fetch), so it can
-    /// neither append a dropped track nor race a newer worker.
+    /// neither append a dropped track nor race a newer worker. Pauses without
+    /// discarding accepted tracks while a peer is temporarily unreachable.
     private func pumpHostEnqueue() {
-        guard hostEnqueueTask == nil else { return }
+        guard !peerOffline, hostEnqueueTask == nil else { return }
         let epoch = enqueueEpoch
         hostEnqueueTask = Task {
             while epoch == enqueueEpoch, !Task.isCancelled, !hostEnqueue.isEmpty {
+                if peerOffline { break }
                 let (e, id, next) = hostEnqueue.removeFirst()
                 guard guestRequestValid(e) else { continue }
                 let found = try? await track(id: id)
-                guard let track = found, !Task.isCancelled, guestRequestValid(e), let host else { continue }
+                guard !Task.isCancelled else { break }
+                if peerOffline {
+                    if guestRequestValid(e) { hostEnqueue.insert((e, id, next), at: 0) }
+                    break
+                }
+                guard let track = found, guestRequestValid(e), let host else { continue }
                 if next {
                     // Publish before asking (playback may have moved on since
                     // the last tick) and after inserting, so the core's Play
@@ -275,6 +360,7 @@ final class Live {
 
     /// Play/pause from the UI or the lock screen.
     func userToggle() {
+        if refusesOffline() { return }
         let hostPlaying = guest?.target(latencyMs: 0)?.playing ?? false
         if hostPlaying, resumeLocally() { return }
         let handled = hostPlaying ? route(.pause) : requestPlay()
@@ -282,6 +368,7 @@ final class Live {
     }
 
     func userPlay() {
+        if refusesOffline() { return }
         if guest?.target(latencyMs: 0)?.playing == true, resumeLocally() { return }
         if !requestPlay(), !player.isPlaying { player.toggle() }
     }
@@ -302,12 +389,20 @@ final class Live {
         player.liveEngine.clearSystemPause()
         return true
     }
-    func userPause() { if !route(.pause) { if player.isPlaying { player.toggle() } } }
-    func userNext() { if !route(.next) { player.next() } }
+    func userPause() {
+        if refusesOffline() { return }
+        if !route(.pause) { if player.isPlaying { player.toggle() } }
+    }
+
+    func userNext() {
+        if refusesOffline() { return }
+        if !route(.next) { player.next() }
+    }
 
     /// Seeking. Guests with control ask the host, which moves everyone at
     /// once; returns `false` when the caller should seek locally.
     func userSeek(_ secs: Double) -> Bool {
+        if refusesOffline() { return true }
         if let guest, guestControl, !guest.hostSupportsSeek() {
             Chrome.shared.flash("The host's app is too old to seek for everyone")
             return true
@@ -315,8 +410,10 @@ final class Live {
         return route(.seek(positionMs: Int64(max(secs, 0) * 1000)))
     }
 
-    /// Previous track: guests always follow the host.
+    /// Previous track or a local play: guests always follow the host, and nobody changes
+    /// playback while the peer is out of reach.
     func guestRefuses() -> Bool {
+        if refusesOffline() { return true }
         guard guest != nil else { return false }
         refuse()
         return true
@@ -325,7 +422,7 @@ final class Live {
     /// "Add to Queue". Guests ask the host to append the songs; returns
     /// `false` when the caller should queue locally.
     func userEnqueue(_ tracks: [Track]) -> Bool {
-        send(tracks, next: false, flash: "Sent to the host's queue")
+        refusesOffline() || send(tracks, next: false, flash: "Sent to the host's queue")
     }
 
     /// "Play Next". Guests ask the host to play the songs after the current
@@ -333,6 +430,7 @@ final class Live {
     /// earlier Play Next songs. Returns `false` when the caller should queue
     /// locally.
     func userPlayNext(_ tracks: [Track]) -> Bool {
+        if refusesOffline() { return true }
         if let host {
             // The host's own Play Next joins the same run as the guests', so
             // neither jumps ahead of the other.
@@ -453,16 +551,35 @@ final class Live {
         if player.current?.id != trackId || (!player.liveEngine.liveHasItem && !player.loading) {
             guard switching != trackId else { return }
             // Only a reload of the track already here is limited: the host may come back to a track within the interval.
-            if player.current?.id == trackId, let l = loaded, l.id == trackId, Date().timeIntervalSince(l.at) < Self.reloadInterval { return }
+            if player.current?.id == trackId {
+                // Our copy finished naturally slightly ahead of the host within drift tolerance: wait for the next track.
+                if player.liveEngine.liveEndedTrackId == trackId {
+                    let guardSecs = min(Self.endGuard, player.duration / 2)
+                    if player.duration > 0, t.positionMs > 0, Double(t.positionMs) / 1000 >= player.duration - guardSecs { return }
+                } else if let l = loaded, l.id == trackId, Date().timeIntervalSince(l.at) < Self.reloadInterval {
+                    return
+                }
+            }
+            if player.current?.id != trackId, player.isPlaying { player.pause() }
+            if let f = failedResolve, f.id == trackId, Date().timeIntervalSince(f.at) < Self.resolveRetry { return }
+            lastPausedSeek = nil
             switching = trackId
+            lookup &+= 1
+            let op = lookup
             let gen = generation
             Task {
                 let track = await resolve(trackId)
                 guard gen == generation else { return }
-                defer { if switching == trackId { switching = nil } }
+                defer { if lookup == op { switching = nil } }
+                guard lookup == op else { return }
                 // Re-read the target: the host may have moved on while resolving.
-                guard !player.awaitingLivePlay, let track, let now = self.guest?.target(latencyMs: latencyMs),
+                guard !player.awaitingLivePlay, let now = self.guest?.target(latencyMs: latencyMs),
                       now.trackId == trackId else { return }
+                guard let track else {
+                    failedResolve = (trackId, Date())
+                    return
+                }
+                failedResolve = nil
                 loaded = (trackId, Date())
                 // A system pause (call, headphones unplugged) also holds a new
                 // host track: it loads paused until the user or system resumes.
@@ -471,27 +588,42 @@ final class Live {
             }
             return
         }
+        // The host came back to the loaded track: any in-flight lookup for another one is stale.
+        if switching != nil {
+            switching = nil
+            lookup &+= 1
+        }
+        if failedResolve?.id == trackId { failedResolve = nil }
         // Don't measure drift mid-seek or while rebuffering: the position is
         // frozen there, so the error looks huge and would trigger seek after seek.
-        if player.loading || switching != nil || player.liveEngine.liveSeeking { return }
+        if player.loading || player.liveEngine.liveSeeking {
+            if !t.playing, player.isPlaying { player.pause() }
+            return
+        }
         // Paused by the system (call, headphones unplugged): wait for the
         // user or the system to resume instead of restarting on the speaker.
         if t.playing && !player.isPlaying && player.liveEngine.systemPaused { return }
         if t.playing != player.isPlaying {
             if t.playing {
+                lastPausedSeek = nil
                 player.liveEngine.liveResume()
             } else {
                 player.toggle()
-                player.seek(to: Double(t.positionMs) / 1000)
+                pausedSeek(trackId: trackId, positionMs: t.positionMs)
             }
             return
         }
         guard t.playing else {
-            if abs(player.liveEngine.livePosition * 1000 - Double(t.positionMs)) > 1000 {
-                player.seek(to: Double(t.positionMs) / 1000)
+            let suppressed = lastPausedSeek.map {
+                $0.id == trackId && abs($0.ms - t.positionMs) <= 500
+                    && ($0.ok || Date().timeIntervalSince($0.at) < Self.pausedSeekRetry)
+            } ?? false
+            if !suppressed, abs(player.liveEngine.livePosition * 1000 - Double(t.positionMs)) > 1000 {
+                pausedSeek(trackId: trackId, positionMs: t.positionMs)
             }
             return
         }
+        lastPausedSeek = nil
         // Measure only while audio really plays with a healthy buffer, and
         // not right after a start or a seek: a player that is still filling
         // reports a frozen position, i.e. a large fake error.
@@ -534,17 +666,41 @@ final class Live {
         return (Double(t.positionMs) / 1000, t.playing)
     }
 
+    private func pausedSeek(trackId: String, positionMs: Int64) {
+        let gen = generation
+        player.liveEngine.livePausedSeek(to: Double(positionMs) / 1000) { [weak self] ok in
+            guard let self, self.generation == gen else { return }
+            self.lastPausedSeek = (trackId, positionMs, ok, Date())
+        }
+    }
+
     private static let log = Logger(subsystem: "dev.sdat", category: "live")
     /// Quiet time after a start or a drift seek before measuring again.
     private static let seekSettle: TimeInterval = 3
     private static let reloadInterval: TimeInterval = 5
+    private static let resolveRetry: TimeInterval = 5
+    private static let pausedSeekRetry: TimeInterval = 1.5
+    private static let endGuard: Double = 5
     /// Latency change that triggers one realigning seek (smaller ones are jitter).
     private static let latencyRealignMs: Int64 = 300
 
+    private func recordDurations(_ tracks: [Track]) {
+        guard let guest else { return }
+        let durations = tracks.compactMap { t -> LiveTrackDuration? in
+            let ms = Int64(t.durationSecs) * 1000
+            return ms > 0 ? LiveTrackDuration(trackId: t.id, durationMs: ms) : nil
+        }
+        if !durations.isEmpty { guest.setTrackDurations(durations: durations) }
+    }
+
     private func resolve(_ id: String) async -> Track? {
-        if let t = cache[id] { return t }
+        if let t = cache[id] {
+            recordDurations([t])
+            return t
+        }
         guard let t = try? await track(id: id) else { return nil }
         cache[id] = t
+        recordDurations([t])
         return t
     }
 
@@ -555,13 +711,49 @@ final class Live {
         let playing = guest.target(latencyMs: 0)?.itemId
         let start = playing.flatMap { p in entries.firstIndex { $0.itemId == p } }.map { $0 + 1 } ?? 1
         let next = Array(entries.dropFirst(start).prefix(30))
+        let key = next.map(\.itemId)
+        if key == inFlightUpNextKey { return }
+        if inFlightUpNextKey == nil, key == lastUpNextKey, upNext.map(\.id) == key { return }
+        var seen = Set<String>()
+        let missing = next.map(\.trackId).filter { seen.insert($0).inserted && cache[$0] == nil }
         let gen = generation
         upNextRefresh &+= 1
         let refresh = upNextRefresh
-        Task {
-            var out: [LiveRow] = []
-            for e in next { if let t = await resolve(e.trackId) { out.append(LiveRow(id: e.itemId, track: t)) } }
-            if gen == generation && refresh == upNextRefresh { upNext = out }
+        upNextTask?.cancel()
+        upNextTask = nil
+        inFlightUpNextKey = nil
+        if missing.isEmpty {
+            let out = next.compactMap { e in cache[e.trackId].map { LiveRow(id: e.itemId, track: $0) } }
+            lastUpNextKey = key
+            upNextFailedAt = nil
+            recordDurations(out.map(\.track))
+            upNext = out
+            player.setLiveCacheQueue(out.map(\.track))
+            return
+        }
+        if let failedAt = upNextFailedAt, Date().timeIntervalSince(failedAt) < Self.resolveRetry { return }
+        inFlightUpNextKey = key
+        upNextTask = Task {
+            defer { if gen == generation && refresh == upNextRefresh { inFlightUpNextKey = nil } }
+            var fetchFailed = false
+            do {
+                let fetched = try await tracksByIds(ids: missing)
+                guard gen == generation, refresh == upNextRefresh, !Task.isCancelled else { return }
+                for t in fetched { cache[t.id] = t }
+            } catch {
+                fetchFailed = true
+            }
+            guard gen == generation, refresh == upNextRefresh, !Task.isCancelled else { return }
+            let out = next.compactMap { e in cache[e.trackId].map { LiveRow(id: e.itemId, track: $0) } }
+            if !fetchFailed && out.count == next.count {
+                lastUpNextKey = key
+                upNextFailedAt = nil
+            } else {
+                upNextFailedAt = Date()
+            }
+            recordDurations(out.map(\.track))
+            upNext = out
+            player.setLiveCacheQueue(out.map(\.track))
         }
     }
 }
@@ -591,12 +783,12 @@ final class LiveControlBridge: LiveControlObserver, LivePlayNextObserver, @unche
     }
 }
 
-/// Callbacks arrive on core threads; hop to the main actor.
+/// Callbacks arrive on core threads; hop to the main actor in FIFO publication order.
 final class LiveBridge: LiveObserver, @unchecked Sendable {
     private let generation: Int
     init(generation: Int) { self.generation = generation }
     func onUpdate(update: LiveUpdate) {
         let gen = generation
-        Task { @MainActor in Live.shared.handle(update, generation: gen) }
+        DispatchQueue.main.async { MainActor.assumeIsolated { Live.shared.handle(update, generation: gen) } }
     }
 }

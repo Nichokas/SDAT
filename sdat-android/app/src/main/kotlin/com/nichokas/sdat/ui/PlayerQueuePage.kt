@@ -161,9 +161,7 @@ internal fun QueuePage(playback: Playback) {
 private fun QueueHeader(playback: Playback) {
     val colors = SdatTheme.colors
     Box(Modifier.fillMaxWidth().heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
-        IconTap("dot.radiowaves.left.and.right", "Listen Together", 20.dp, Modifier.align(Alignment.CenterStart), tint = if (Live.active) colors.accent else colors.tertiaryContent) {
-            Live.showSheet = true
-        }
+        LiveButton(20.dp, if (Live.active) colors.accent else colors.tertiaryContent, Modifier.align(Alignment.CenterStart))
         Text("Queue", style = SdatType.headline, color = colors.content)
         Row(Modifier.align(Alignment.CenterEnd)) {
             IconTap("shuffle", if (playback.shuffle) "Shuffle: On" else "Shuffle: Off", 20.dp, tint = if (playback.shuffle) colors.accent else colors.tertiaryContent) {

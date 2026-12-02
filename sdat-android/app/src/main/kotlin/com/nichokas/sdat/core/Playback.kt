@@ -1,9 +1,6 @@
 package com.nichokas.sdat.core
 
 import android.content.Context
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
@@ -12,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingSimpleBasePlayer
@@ -94,8 +92,9 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         override val failed get() = player.playerError != null
         override val positionMs get() = player.currentPosition
         override val logicalPositionMs get() = (position * 1000).toLong()
-        override val durationMs get() = player.duration
+        override val durationMs get() = player.duration.takeIf { it > 0 } ?: (this@Playback.duration * 1000).toLong()
         override val bufferedMs get() = player.bufferedPosition
+        override val isLocal get() = origin != Origin.NETWORK
 
         override fun playEngine() = player.play()
         override fun pauseEngine() = player.pause()
@@ -106,7 +105,10 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         override fun seek(ms: Long) = this@Playback.seek(ms / 1000.0)
         override fun toggle() = this@Playback.toggle()
         override fun load(track: Track, atMs: Long, playing: Boolean) = loadLiveTrack(track, atMs, playing)
-        override fun followingChanged() = syncNext()
+        override fun followingChanged() {
+            syncNext()
+            if (!liveEngine.liveFollowing) setLiveCacheQueue(emptyList()) else syncLiveCache()
+        }
         override fun prepareLiveJoin() = stop()
     }, scope, SystemClock::uptimeMillis)
     private var request: Job? = null
@@ -114,12 +116,11 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
     private val queue = PlayQueue<Track> { it.id }
     private var infinite: Shuffle? = null
     private var refilling: Deferred<Boolean>? = null
-    private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val autoplay = Autoplay(
         queue,
         scope,
         end = { queueEnd(queue, entry, prefs.autoplay, endless, liveEngine.liveFollowing, awaitingUpNext) },
-        online = ::online,
+        online = { Connectivity.online },
         radio = ::radioPages,
         extended = ::changed,
     )
@@ -132,6 +133,9 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
     /** The cold current track going into the cache after the next one, so playing it again starts from disk; one try
      * per entry. */
     private var replay: Job? = null
+    /** Upcoming tracks in a Listen Together session pre-cached on disk (never added to ExoPlayer's queue). */
+    private var liveCacheQueue: List<Track> = emptyList()
+    private var liveFill: Job? = null
     private val fills = CacheFills(context, player, scope, prefs) { (duration * 1000).toLong() }
     private val saver = QueueSaver(context.filesDir, scope)
     private var restoring = true
@@ -231,12 +235,12 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         }
 
         override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
-            if (!Live.isGuest) {
+            if (Live.isGuest) {
+                if (playWhenReady) Live.userPlay() else Live.userPause()
+            } else if (!Live.refusesOffline()) {
                 // Notification and headset play/pause count as user commands too.
                 controls++
                 if (playWhenReady) resumeCurrent() else player.pause()
-            } else {
-                if (playWhenReady) Live.userPlay() else Live.userPause()
             }
             return Futures.immediateVoidFuture()
         }
@@ -245,12 +249,13 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         // stopped it or nothing was loaded yet (a restored queue); the item left in the player may still be the
         // previous track's stream, so the current track starts again where it was.
         override fun handlePrepare(): ListenableFuture<*> {
-            if (!busy) track?.let { start(it, play = player.playWhenReady, resumeAt = position) }
+            if (!Live.refusesOffline() && !busy) track?.let { start(it, play = player.playWhenReady, resumeAt = position) }
             return Futures.immediateVoidFuture()
         }
 
         // A stream or refill still in flight would prepare() and play after the stop.
         override fun handleStop(): ListenableFuture<*> {
+            if (Live.refusesOffline()) return Futures.immediateVoidFuture()
             cancelFetch()
             pendingWait.cancel()
             autoplay.drop()
@@ -288,17 +293,25 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
     }
 
     init {
-        connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-            // The last track started offline: its radio is asked for now.
-            override fun onAvailable(network: Network) {
-                scope.launch { autoplay.sync() }
-            }
-        })
+        // The last track may have started offline: its radio is asked for once there is a network.
+        scope.launch { snapshotFlow { Connectivity.online }.collect { if (it) autoplay.sync() } }
         player.addListener(object : Player.Listener {
             // The requested state, so the icon matches what a tap does even while audio focus suppresses output.
             override fun onEvents(player: Player, events: Player.Events) {
                 liveEngine.syncPlaying()
                 tick()
+                if (
+                    events.containsAny(
+                        Player.EVENT_PLAY_WHEN_READY_CHANGED,
+                        Player.EVENT_IS_PLAYING_CHANGED,
+                        Player.EVENT_PLAYBACK_STATE_CHANGED,
+                        Player.EVENT_POSITION_DISCONTINUITY,
+                        Player.EVENT_MEDIA_ITEM_TRANSITION,
+                        Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED,
+                    )
+                ) {
+                    onLiveHostChange?.invoke()
+                }
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -348,12 +361,14 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
     }
 
     override fun play(tracks: List<Track>, startAt: Int, from: String?) {
+        if (Live.refusesOffline()) return
         val t = queue.play(tracks, startAt, from) ?: return
         replaceInfinite(null)
         start(t)
     }
 
     override fun playInOrder(tracks: List<Track>, from: String?) {
+        if (Live.refusesOffline()) return
         val t = queue.playInOrder(tracks, from) ?: return
         replaceInfinite(null)
         start(t)
@@ -361,6 +376,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
 
     /** Shuffle stays on for later lists, like iOS. */
     override fun playShuffled(tracks: List<Track>, from: String?) {
+        if (Live.refusesOffline()) return
         val t = queue.playShuffled(tracks, from) ?: return
         replaceInfinite(null)
         start(t)
@@ -368,6 +384,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
 
     /** Tapping a Discover cover: that song, the rest of the visible pool, then the endless Discover shuffle. */
     fun playDiscover(t: Track, pool: List<Track>, mixes: List<Mix>) {
+        if (Live.refusesOffline()) return
         queue.discover(t, pool.filter { it.streamable })
         replaceInfinite(mixes.takeIf { it.isNotEmpty() }?.let(::Shuffle))
         awaitingMixes = mixes.isEmpty()
@@ -376,6 +393,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
 
     /** Discover's shuffle: the endless queue alone. The current track plays on until its first batch arrives. */
     fun playInfinite(mixes: List<Mix>) {
+        if (Live.refusesOffline()) return
         val source = Shuffle(mixes)
         replaceInfinite(source)
         // Held as the pending refill, so a refill for the old queue waits for it and a later replace frees the
@@ -414,7 +432,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
     }
 
     override fun playNext(tracks: List<Track>) {
-        if (tracks.isEmpty()) return
+        if (tracks.isEmpty() || Live.refusesOffline()) return
         // With nothing playing the list starts from its first track, not from its end.
         if (track == null) return play(tracks)
         queue.playNext(tracks)
@@ -422,39 +440,43 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
     }
 
     override fun addToQueue(tracks: List<Track>) {
-        if (tracks.isEmpty()) return
+        if (tracks.isEmpty() || Live.refusesOffline()) return
         if (track == null) return play(tracks)
         queue.addToQueue(tracks)
         changed()
     }
 
     fun jumpToUpNext(offset: Int) {
+        if (Live.refusesOffline()) return
         queue.jumpToUpNext(offset)?.let { start(it) }
     }
 
     fun jumpToUser(offset: Int) {
+        if (Live.refusesOffline()) return
         queue.jumpToUser(offset)?.let { start(it) }
     }
 
     internal fun moveQueueTrack(slice: QueueSlice<Track>, from: Int, to: Int): Boolean {
-        if (Live.isGuest || !queue.move(slice, from, to)) return false
+        if (Live.isGuest || Live.refusesOffline() || !queue.move(slice, from, to)) return false
         changed()
         return true
     }
 
     internal fun removeQueueTrack(slice: QueueSlice<Track>, offset: Int): Boolean {
-        if (Live.isGuest || !queue.remove(slice, offset)) return false
+        if (Live.isGuest || Live.refusesOffline() || !queue.remove(slice, offset)) return false
         changed()
         return true
     }
 
     /** An endless queue keeps the source's order. */
     fun setShuffle(on: Boolean) {
+        if (Live.refusesOffline()) return
         queue.setShuffle(on, reorder = !endless)
         changed()
     }
 
     fun cycleRepeat() {
+        if (Live.refusesOffline()) return
         queue.cycleRepeat()
         changed()
     }
@@ -719,9 +741,6 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         }
     }
 
-    private fun online() =
-        connectivity.getNetworkCapabilities(connectivity.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
-
     private fun replaceInfinite(source: Shuffle?) {
         val old = infinite
         infinite = source
@@ -758,6 +777,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         liveEngine.cancelLive()
         dropPreload()
         dropReplay()
+        dropLiveCache()
         // Following a playing host: start only with a healthy buffer and on time, so nothing needs correcting after.
         val align = liveEngine.shouldAlign(play)
         val initialMs = (resumeAt * 1000).toLong()
@@ -782,7 +802,12 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
                 shownQuality = src.quality
                 origin = src.origin
                 loudness.load(src, inAlbum())
-                val startMs = liveEngine.loadResumeAtMs ?: initialMs
+                val preparedMs = if (liveEngine.aligning) {
+                    liveEngine.prepareInitialAlignMs(t.durationSecs.toLong() * 1000L, src.origin != Origin.NETWORK)
+                } else {
+                    null
+                }
+                val startMs = preparedMs ?: liveEngine.loadResumeAtMs ?: initialMs
                 player.setMediaItem(mediaItem(t, src), startMs)
                 player.prepare()
                 if (!isActive || mine != entry) return@launch
@@ -844,6 +869,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         scrobbler.nowPlaying(t)
         refillIfNeeded()
         syncNext()
+        syncLiveCache()
     }
 
     /** After a queue edit. */
@@ -911,6 +937,38 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         replay = scope.launch { fills.inTime(t) { fills.filling != null || nextPending() } }
     }
 
+    /** Pre-caches upcoming Listen Together tracks into [AudioCache] on disk without queuing them in ExoPlayer. */
+    fun setLiveCacheQueue(tracks: List<Track>) {
+        val next = tracks.take(LIVE_CACHE_AHEAD)
+        if (next.map { it.id } == liveCacheQueue.map { it.id }) return
+        liveCacheQueue = next
+        syncLiveCache()
+    }
+
+    fun refreshLiveCache() {
+        if (liveEngine.liveFollowing && liveFill?.isActive != true) syncLiveCache()
+    }
+
+    private fun syncLiveCache() {
+        dropLiveCache()
+        if (!liveEngine.liveFollowing || !AudioCache.on || liveCacheQueue.isEmpty()) return
+        val targets = liveCacheQueue
+        liveFill = scope.launch {
+            for (t in targets) {
+                if (!liveEngine.liveFollowing) break
+                val cached = local(t)
+                track?.let { AudioCache.lookup(it.id, prefs.streamingQuality) }
+                if (cached != null) continue
+                fills.inTime(t, deadlineMs = 0L) { fills.filling != null }
+            }
+        }
+    }
+
+    private fun dropLiveCache() {
+        liveFill?.cancel()
+        liveFill = null
+    }
+
     private fun dropReplay() {
         replay?.cancel()
         replay = null
@@ -944,11 +1002,15 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         if (restoring) return
         saver.save(queue, endless, position)
         onChange?.invoke()
+        onLiveHostChange?.invoke()
     }
 
     /** Called with every save: track, queue, repeat, play, pause and seek changes, and every few seconds while
      * playing. */
     var onChange: (() -> Unit)? = null
+
+    /** Listen Together host hook for immediate local play, pause, seek and track-change publishing. */
+    var onLiveHostChange: (() -> Unit)? = null
 
     /** Another device's playback (Handoff), loaded like the queue saved at launch and played from [atMs].
      * [discover]: Discover's endless queue, which goes on with this device's own shuffle. */
@@ -1029,6 +1091,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         liveEngine.cancelLive()
         dropPreload()
         dropReplay()
+        dropLiveCache()
         ticker?.cancel()
         ticker = null
         listen = null
@@ -1222,6 +1285,8 @@ internal fun seekMode(waiting: Boolean, fetching: Boolean, loaded: Boolean, live
     waiting && !loaded -> SeekMode.Restart
     else -> SeekMode.Immediate
 }
+
+private const val LIVE_CACHE_AHEAD = 3
 
 /** The tier the stream's formats deliver; [Stream.quality] only when it lists none. */
 val Stream.actualQuality get() = when {

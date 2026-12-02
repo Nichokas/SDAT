@@ -1,5 +1,9 @@
 package com.nichokas.sdat.core
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
 import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.getValue
@@ -23,10 +27,12 @@ import uniffi.tonearm_ffi.LiveGuestInfo
 import uniffi.tonearm_ffi.LiveHost
 import uniffi.tonearm_ffi.LiveObserver
 import uniffi.tonearm_ffi.LivePlayNextObserver
+import uniffi.tonearm_ffi.LiveTrackDuration
 import uniffi.tonearm_ffi.LiveUpdate
 import uniffi.tonearm_ffi.Track
 import uniffi.tonearm_ffi.liveIsInvite
 import uniffi.tonearm_ffi.track
+import uniffi.tonearm_ffi.tracksByIds
 
 /** A guest's upcoming entry, keyed by the shared queue item id so the same song queued twice gets two rows. */
 data class LiveRow(val id: String, val track: Track)
@@ -46,8 +52,8 @@ object Live {
         private set
     var hostName by mutableStateOf("")
         private set
-    var reconnecting by mutableStateOf(false)
-        private set
+    private var reach by mutableStateOf(LiveReach())
+    val reconnecting get() = reach.reconnecting
     /** Guest view of the host's queue. */
     var upNext by mutableStateOf(emptyList<LiveRow>())
         private set
@@ -60,6 +66,8 @@ object Live {
     private lateinit var player: Playback
     private lateinit var prefs: Preferences
     private lateinit var deviceName: () -> String
+    private var connectivity: ConnectivityManager? = null
+    private var netCallback: ConnectivityManager.NetworkCallback? = null
 
     /** Manual extra output delay in ms, persisted. */
     var extraLatencyMs: Int
@@ -75,6 +83,10 @@ object Live {
     /** Bumped on every start, join and teardown; core callbacks carry the value they began with. */
     private var generation = 0
     private var upNextRefresh = 0
+    private var upNextJob: Job? = null
+    private var lastUpNextKey: List<String> = emptyList()
+    private var inFlightUpNextKey: List<String>? = null
+    private var upNextFailedAt = 0L
     private val cache = HashMap<String, Track>()
 
     /** Guest: queue requests waiting for room in the command budget. */
@@ -84,17 +96,71 @@ object Live {
     private val hostEnqueue = ArrayDeque<Pair<String, Boolean>>()
     private var hostEnqueueJob: Job? = null
 
-    fun attach(player: Playback, prefs: Preferences, deviceName: () -> String) {
+    fun attach(context: Context, player: Playback, prefs: Preferences, deviceName: () -> String) {
+        this.connectivity = context.getSystemService(ConnectivityManager::class.java)
         this.player = player
         this.prefs = prefs
         this.deviceName = deviceName
     }
 
+    private fun watchNetwork() {
+        val cm = connectivity ?: return
+        if (netCallback != null) return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                scope.launch { onNetworkChanged() }
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                scope.launch { onNetworkChanged() }
+            }
+        }
+        try {
+            cm.registerDefaultNetworkCallback(cb)
+            netCallback = cb
+        } catch (e: Exception) {
+            Log.w(TAG, "network callback failed: $e")
+        }
+    }
+
+    private fun unwatchNetwork() {
+        val cb = netCallback ?: return
+        netCallback = null
+        try {
+            connectivity?.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun onNetworkChanged() {
+        host?.networkChange()
+        guest?.networkChange()
+        follower?.onNetworkRestored()
+        upNextFailedAt = 0L
+        refreshUpNext()
+        player.refreshLiveCache()
+        resumeDeferredWork()
+    }
+
+    internal fun resumeDeferredWork() {
+        if (peerOffline) return
+        if (hostEnqueue.isNotEmpty() && host?.guestControl() == true) pumpHostEnqueue()
+    }
+
     val active get() = mode.active
     /** Reads [mode], so the UI follows it. */
     val isGuest get() = mode == LiveMode.Joining || mode == LiveMode.Joined
-    /** A guest who may not play/pause, skip or add songs right now. */
-    val playbackLocked get() = isGuest && !guestControl
+    /** The other side is out of reach (see [LiveReach.peerOffline]); independent of [guestControl]. */
+    val peerOffline get() = reach.peerOffline(mode, Connectivity.online, guests.isNotEmpty())
+    /** May not play/pause, skip, seek or add songs right now. */
+    val playbackLocked get() = controlsLocked(isGuest, guestControl, peerOffline)
+
+    /** True, with a notice, while the peer is out of reach: user controls wait until both devices reconnect. */
+    fun refusesOffline(): Boolean {
+        if (!peerOffline) return false
+        Chrome.flash("Controls are paused until both devices reconnect")
+        return true
+    }
 
     // Lifecycle
 
@@ -112,12 +178,14 @@ object Live {
                     return@launch
                 }
                 host = h
+                watchNetwork()
                 guestControl = false
                 h.setControlObserver(ControlBridge(gen))
                 h.setPlayNextObserver(ControlBridge(gen))
                 invite = h.inviteUrl()
                 mode = LiveMode.Hosting
                 publisher = HostPublisher(h, SystemClock::uptimeMillis)
+                player.onLiveHostChange = ::hostTick
                 every(500) { hostTick() }
             } catch (e: CancellationException) {
                 throw e
@@ -137,6 +205,7 @@ object Live {
         try {
             val g = LiveGuest.join(text, deviceName(), null, Bridge(gen))
             guest = g
+            watchNetwork()
             g.setControlObserver(ControlBridge(gen))
             // The permission may have arrived before the observer was installed.
             guestControl = g.guestControl()
@@ -175,6 +244,7 @@ object Live {
 
     private fun finish(m: LiveMode) {
         generation++
+        unwatchNetwork()
         session?.cancel()
         session = null
         host?.setControlObserver(null)
@@ -184,18 +254,25 @@ object Live {
         guest?.close()
         host = null
         guest = null
+        player.onLiveHostChange = null
         publisher = null
         follower = null
         guestControl = false
         outbox.clear()
         outboxJob = null
+        upNextJob?.cancel()
+        upNextJob = null
+        lastUpNextKey = emptyList()
+        inFlightUpNextKey = null
+        upNextFailedAt = 0L
         hostEnqueue.clear()
         hostEnqueueJob = null
+        player.setLiveCacheQueue(emptyList())
         player.liveEngine.liveEnded()
         invite = null
         guests = emptyList()
         upNext = emptyList()
-        reconnecting = false
+        reach = LiveReach()
         mode = m
     }
 
@@ -212,19 +289,25 @@ object Live {
 
     private fun handle(u: LiveUpdate, gen: Int) {
         if (gen != generation || host == null && guest == null) return
+        reach = reach.after(u)
         when (u) {
             is LiveUpdate.Guests -> guests = u.guests
             is LiveUpdate.Joined -> {
                 hostName = u.hostName
-                reconnecting = false
+                upNextFailedAt = 0L
+                follower?.onNetworkRestored()
                 refreshUpNext()
             }
             LiveUpdate.QueueChanged -> refreshUpNext()
-            LiveUpdate.PlaybackChanged -> reconnecting = false
-            LiveUpdate.Reconnecting -> reconnecting = true
+            LiveUpdate.PlaybackChanged, LiveUpdate.Reconnecting, is LiveUpdate.PeersUnreachable -> {}
             is LiveUpdate.Ended -> return finish(mode.after(u))
         }
         mode = mode.after(u)
+        if (u is LiveUpdate.PeersUnreachable || u is LiveUpdate.Guests) resumeDeferredWork()
+        if (mode == LiveMode.Joined && (u is LiveUpdate.Joined || u == LiveUpdate.PlaybackChanged)) {
+            if (u == LiveUpdate.PlaybackChanged) refreshUpNext()
+            follower?.tick()
+        }
     }
 
     // Guest playback control
@@ -246,19 +329,35 @@ object Live {
     /** Host: applies an accepted guest command through the normal player path; the host tick publishes the result. */
     private fun guestCommand(cmd: LiveCommand, gen: Int) {
         if (gen != generation || host?.guestControl() != true) return
+        if (cmd is LiveCommand.Enqueue) {
+            // Queue requests defer inside hostEnqueue while peerOffline instead of being lost.
+            cmd.trackIds.forEach { hostEnqueue.addLast(it to false) }
+            pumpHostEnqueue()
+            return
+        }
+        if (peerOffline) return
         when (cmd) {
-            LiveCommand.Play -> if (!player.playing) player.toggle()
-            LiveCommand.Pause -> if (player.playing) player.toggle()
-            LiveCommand.Next -> player.next()
-            is LiveCommand.Seek -> player.seek(maxOf(cmd.positionMs, 0) / 1000.0)
-            is LiveCommand.Enqueue -> {
-                cmd.trackIds.forEach { hostEnqueue.addLast(it to false) }
-                pumpHostEnqueue()
+            LiveCommand.Play -> {
+                if (!player.playing) player.toggle()
+                hostTick()
             }
+            LiveCommand.Pause -> {
+                if (player.playing) player.toggle()
+                hostTick()
+            }
+            LiveCommand.Next -> {
+                player.next()
+                hostTick()
+            }
+            is LiveCommand.Seek -> {
+                player.seek(maxOf(cmd.positionMs, 0) / 1000.0)
+                hostTick()
+            }
+            is LiveCommand.Enqueue -> {}
         }
     }
 
-    /** Host: a guest's Play Next (accepted only while control is on). */
+    /** Host: a guest's Play Next (accepted only while control is on; defers while peerOffline). */
     private fun guestPlayNext(ids: List<String>, gen: Int) {
         if (gen != generation || host?.guestControl() != true) return
         ids.forEach { hostEnqueue.addLast(it to true) }
@@ -272,24 +371,33 @@ object Live {
     }
 
     private fun pumpHostEnqueue() {
-        if (hostEnqueueJob != null) return
+        if (peerOffline || hostEnqueueJob != null) return
         val s = session ?: return
         hostEnqueueJob = s.launch {
-            while (hostEnqueue.isNotEmpty()) {
-                val (id, next) = hostEnqueue.removeFirst()
-                val track = resolve(id) ?: continue
-                val h = host?.takeIf { it.guestControl() } ?: continue
-                if (next) {
-                    // Publish before asking (playback may have moved on) and after inserting, so the core's Play Next
-                    // run matches the queue.
-                    hostTick()
-                    player.insertUpNext(track, h.playNextOffset(listOf(id)).toInt())
-                    hostTick()
-                } else {
-                    player.addToQueue(listOf(track))
+            try {
+                while (hostEnqueue.isNotEmpty()) {
+                    if (peerOffline) break
+                    val (id, next) = hostEnqueue.removeFirst()
+                    val track = resolve(id)
+                    if (peerOffline) {
+                        hostEnqueue.addFirst(id to next)
+                        break
+                    }
+                    val resolved = track ?: continue
+                    val h = host?.takeIf { it.guestControl() } ?: continue
+                    if (next) {
+                        // Publish before asking (playback may have moved on) and after inserting, so the core's Play Next
+                        // run matches the queue.
+                        hostTick()
+                        player.insertUpNext(resolved, h.playNextOffset(listOf(id)).toInt())
+                        hostTick()
+                    } else {
+                        player.addToQueue(listOf(resolved))
+                    }
                 }
+            } finally {
+                hostEnqueueJob = null
             }
-            hostEnqueueJob = null
         }
     }
 
@@ -310,6 +418,7 @@ object Live {
 
     /** Play/pause from the UI or the media notification. */
     fun userToggle() {
+        if (refusesOffline()) return
         val hostPlaying = hostPlaying()
         if (hostPlaying && resumeLocally()) return
         val handled = if (hostPlaying) route(LiveCommand.Pause) else requestPlay()
@@ -317,15 +426,18 @@ object Live {
     }
 
     fun userPlay() {
+        if (refusesOffline()) return
         if (hostPlaying() && resumeLocally()) return
         if (!requestPlay() && !player.playing) player.toggle()
     }
 
     fun userPause() {
+        if (refusesOffline()) return
         if (!route(LiveCommand.Pause) && player.playing) player.toggle()
     }
 
     fun userNext() {
+        if (refusesOffline()) return
         if (!route(LiveCommand.Next)) player.next()
     }
 
@@ -345,6 +457,7 @@ object Live {
 
     /** Guests with control ask the host, which moves everyone at once; false: seek locally. */
     fun userSeek(secs: Double): Boolean {
+        if (refusesOffline()) return true
         val g = guest
         if (g != null && guestControl && !g.hostSupportsSeek()) {
             Chrome.flash("The host's app is too old to seek for everyone")
@@ -353,14 +466,15 @@ object Live {
         return route(LiveCommand.Seek((maxOf(secs, 0.0) * 1000).toLong()))
     }
 
-    /** Previous track: guests always follow the host. */
-    fun guestRefuses() = guest != null && refuse()
+    /** Previous track or a local play: guests always follow the host, and nobody changes playback while the peer is out of reach. */
+    fun guestRefuses() = refusesOffline() || guest != null && refuse()
 
     /** "Add to Queue": guests ask the host to append the songs; false: queue locally. */
-    fun userEnqueue(tracks: List<Track>) = send(tracks, next = false, "Sent to the host's queue")
+    fun userEnqueue(tracks: List<Track>) = refusesOffline() || send(tracks, next = false, "Sent to the host's queue")
 
     /** "Play Next": guests ask the host; the host inserts after earlier Play Next songs. False: queue locally. */
     fun userPlayNext(tracks: List<Track>): Boolean {
+        if (refusesOffline()) return true
         val h = host
         if (h != null) {
             // The host's own Play Next joins the same run as the guests', so neither jumps ahead of the other.
@@ -424,7 +538,10 @@ object Live {
     // Guest
 
     private suspend fun resolve(id: String): Track? {
-        cache[id]?.let { return it }
+        cache[id]?.let {
+            recordDurations(listOf(it))
+            return it
+        }
         val t = try {
             track(id)
         } catch (e: CancellationException) {
@@ -433,7 +550,17 @@ object Live {
             return null
         }
         cache[id] = t
+        recordDurations(listOf(t))
         return t
+    }
+
+    private fun recordDurations(tracks: List<Track>) {
+        val g = guest ?: return
+        val durations = tracks.mapNotNull { t ->
+            val ms = t.durationSecs.toLong() * 1000L
+            if (ms > 0) LiveTrackDuration(t.id, ms) else null
+        }
+        if (durations.isNotEmpty()) g.setTrackDurations(durations)
     }
 
     private fun refreshUpNext() {
@@ -443,10 +570,51 @@ object Live {
         val playing = g.target(0)?.itemId
         val start = entries.indexOfFirst { it.itemId == playing }.let { if (it < 0) 1 else it + 1 }
         val next = entries.drop(start).take(30)
+        val key = next.map { it.itemId }
+        if (key == inFlightUpNextKey) return
+        if (inFlightUpNextKey == null && key == lastUpNextKey && upNext.map { it.id } == key) return
+        val missing = next.map { it.trackId }.distinct().filter { it !in cache }
         val refresh = ++upNextRefresh
-        session?.launch {
-            val rows = next.mapNotNull { e -> resolve(e.trackId)?.let { LiveRow(e.itemId, it) } }
-            if (refresh == upNextRefresh) upNext = rows
+        upNextJob?.cancel()
+        upNextJob = null
+        inFlightUpNextKey = null
+        if (missing.isEmpty()) {
+            val rows = next.mapNotNull { e -> cache[e.trackId]?.let { LiveRow(e.itemId, it) } }
+            lastUpNextKey = key
+            upNextFailedAt = 0L
+            recordDurations(rows.map { it.track })
+            upNext = rows
+            player.setLiveCacheQueue(rows.map { it.track })
+            return
+        }
+        val nowMs = SystemClock.uptimeMillis()
+        if (upNextFailedAt > 0L && nowMs - upNextFailedAt < UP_NEXT_RETRY_MS) return
+        inFlightUpNextKey = key
+        upNextJob = session?.launch {
+            var fetchFailed = false
+            try {
+                try {
+                    tracksByIds(missing).forEach { cache[it.id] = it }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    fetchFailed = true
+                }
+                if (refresh != upNextRefresh) return@launch
+                val rows = next.mapNotNull { e -> cache[e.trackId]?.let { LiveRow(e.itemId, it) } }
+                val complete = !fetchFailed && rows.size == next.size
+                if (complete) {
+                    lastUpNextKey = key
+                    upNextFailedAt = 0L
+                } else {
+                    upNextFailedAt = SystemClock.uptimeMillis()
+                }
+                recordDurations(rows.map { it.track })
+                upNext = rows
+                player.setLiveCacheQueue(rows.map { it.track })
+            } finally {
+                if (refresh == upNextRefresh) inFlightUpNextKey = null
+            }
         }
     }
 
@@ -474,4 +642,5 @@ object Live {
     private const val TAG = "live"
     private const val MAX_ENQUEUE = 50
     private const val OUTBOX_RETRIES = 20
+    private const val UP_NEXT_RETRY_MS = 5_000L
 }

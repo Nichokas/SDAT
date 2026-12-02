@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use super::super::proto::{Anchor, EndReason, FEATURE_PLAY_NEXT, FEATURE_SEEK, GuestCommand, Msg, RejectReason};
 use super::super::queue::{Accepted, HostQueue, Op, OpKind, QueueError, QueueItem};
-use super::super::{HEARTBEAT_NS, PROTO_VERSION, new_id};
+use super::super::{HEARTBEAT_NS, HOST_TIMEOUT_NS, PEER_SILENT_NS, PROTO_VERSION, new_id};
 use super::{
     CMD_BURST, CMD_WINDOW_NS, DEBOUNCE_NS, GuestInfo, HostCommand, MAX_APP_QUEUE, MAX_GUESTS, MAX_PENDING_CMDS, Out, RESYNC_MIN_NS, all, fits_frame, to,
     valid_command,
@@ -20,6 +20,10 @@ pub struct HostSession {
     last_anchor_sent_ns: i64,
     last_heartbeat_ns: i64,
     guests: BTreeMap<String, GuestInfo>,
+    /// Last monotonic time each connected guest sent a message.
+    peer_last_heard_ns: BTreeMap<String, i64>,
+    /// Guests whose transport dropped without `Bye`, kept during reconnect grace up to [`HOST_TIMEOUT_NS`].
+    grace_peers: BTreeMap<String, i64>,
     /// Last answered `Resync` per guest (see [`RESYNC_MIN_NS`]).
     last_resync_ns: BTreeMap<String, i64>,
     /// Guests may send playback commands. Off by default.
@@ -155,6 +159,8 @@ impl HostSession {
             last_anchor_sent_ns: i64::MIN / 2,
             last_heartbeat_ns: now_ns,
             guests: BTreeMap::new(),
+            peer_last_heard_ns: BTreeMap::new(),
+            grace_peers: BTreeMap::new(),
             last_resync_ns: BTreeMap::new(),
             guest_control: false,
             cmd_times: BTreeMap::new(),
@@ -173,6 +179,10 @@ impl HostSession {
 
     pub fn guests(&self) -> Vec<GuestInfo> {
         self.guests.values().cloned().collect()
+    }
+
+    pub fn has_guest(&self, peer: &str) -> bool {
+        self.guests.contains_key(peer)
     }
 
     pub fn anchor(&self) -> &Anchor {
@@ -346,6 +356,14 @@ impl HostSession {
     pub fn replace_queue(&mut self, track_ids: Vec<String>) -> Result<(Vec<Out>, Vec<String>), QueueError> {
         self.sync_run();
         let track_ids: Vec<String> = track_ids.into_iter().take(super::super::MAX_QUEUE).collect();
+        if self.app_queue.is_none()
+            && self.run.pending.is_empty()
+            && self.queue.queue().items.len() == track_ids.len()
+            && self.queue.queue().items.iter().zip(&track_ids).all(|(item, id)| &item.track_id == id)
+        {
+            let ids = self.queue.queue().items.iter().map(|i| i.item_id.clone()).collect();
+            return Ok((Vec::new(), ids));
+        }
         // Back to inferring: the run's ids are the app's, start over. The
         // old run comes back if the queue rejects the replacement.
         let saved = self.app_queue.is_some().then(|| std::mem::replace(&mut self.run, PlayNextRun { after: self.anchor.item_id.clone(), ..PlayNextRun::default() }));
@@ -485,6 +503,8 @@ impl HostSession {
                 let name: String = name.chars().take(40).collect();
                 self.record_resync(peer, now_ns);
                 self.guests.insert(peer.to_owned(), GuestInfo { peer: peer.to_owned(), name });
+                self.peer_last_heard_ns.insert(peer.to_owned(), now_ns);
+                self.grace_peers.remove(peer);
                 let mut anchor = self.anchor.clone();
                 anchor.position_ms = anchor.position_at(now_ns);
                 anchor.host_mono_ns = now_ns;
@@ -502,11 +522,18 @@ impl HostSession {
                 )]
             }
             _ if !self.guests.contains_key(peer) => Vec::new(), // must say Hello first
-            Msg::Ping { id, t0 } => vec![to(peer, Msg::Pong { id, t0, t1: now_ns, t2: now_ns })],
+            Msg::Ping { id, t0 } => {
+                self.peer_last_heard_ns.insert(peer.to_owned(), now_ns);
+                vec![to(peer, Msg::Pong { id, t0, t1: now_ns, t2: now_ns })]
+            }
             // At most one answer per guest per RESYNC_MIN_NS: a guest asking
             // for full snapshots in a loop cannot make the host buffer them.
-            Msg::Resync { .. } if self.last_resync_ns.get(peer).is_some_and(|t| now_ns - t < RESYNC_MIN_NS) => Vec::new(),
+            Msg::Resync { .. } if self.last_resync_ns.get(peer).is_some_and(|t| now_ns - t < RESYNC_MIN_NS) => {
+                self.peer_last_heard_ns.insert(peer.to_owned(), now_ns);
+                Vec::new()
+            }
             Msg::Resync { have } => {
+                self.peer_last_heard_ns.insert(peer.to_owned(), now_ns);
                 self.record_resync(peer, now_ns);
                 match self.queue.ops_since(have).filter(|ops| fits_frame(ops)) {
                 Some(ops) => {
@@ -519,9 +546,11 @@ impl HostSession {
             }
             // Forbidden: tell the guest so a stale UI locks its controls.
             Msg::Command { .. } if !self.guest_control => {
+                self.peer_last_heard_ns.insert(peer.to_owned(), now_ns);
                 if self.within_budget(peer, now_ns) { vec![to(peer, Msg::Control { guest_control: false })] } else { Vec::new() }
             }
             Msg::Command { cmd, next } => {
+                self.peer_last_heard_ns.insert(peer.to_owned(), now_ns);
                 if self.within_budget(peer, now_ns) && valid_command(&cmd) {
                     // `next` only means something on an enqueue the app can place.
                     let next = next && self.play_next && matches!(cmd, GuestCommand::Enqueue { .. });
@@ -535,6 +564,8 @@ impl HostSession {
             }
             Msg::Bye => {
                 self.guests.remove(peer);
+                self.peer_last_heard_ns.remove(peer);
+                self.grace_peers.remove(peer);
                 Vec::new()
             }
             // Guests cannot send host messages.
@@ -544,6 +575,34 @@ impl HostSession {
 
     pub fn peer_disconnected(&mut self, peer: &str) {
         self.guests.remove(peer);
+        self.peer_last_heard_ns.remove(peer);
+        self.grace_peers.remove(peer);
+    }
+
+    /// Transport dropped without `Bye`: move the guest into reconnect grace
+    /// so host controls lock while the peer is unreachable in a tunnel, then
+    /// expire after [`HOST_TIMEOUT_NS`] if it does not come back.
+    pub fn peer_dropped(&mut self, peer: &str, now_ns: i64) {
+        if self.guests.remove(peer).is_some() {
+            let last = self.peer_last_heard_ns.remove(peer).unwrap_or(now_ns);
+            self.grace_peers.insert(peer.to_owned(), last);
+        }
+    }
+
+    /// True when at least one active guest cannot currently be reached
+    /// (went silent past [`PEER_SILENT_NS`] or dropped without `Bye` within
+    /// the reconnect grace window). False when no guests have joined or all
+    /// guests left cleanly via `Bye`.
+    pub fn peers_unreachable(&self, now_ns: i64) -> bool {
+        if self.grace_peers.values().any(|t| now_ns.saturating_sub(*t) <= HOST_TIMEOUT_NS) {
+            return true;
+        }
+        self.guests.keys().any(|p| {
+            self.peer_last_heard_ns.get(p).is_some_and(|t| {
+                let silent = now_ns.saturating_sub(*t);
+                silent >= PEER_SILENT_NS && silent <= HOST_TIMEOUT_NS
+            })
+        })
     }
 
     /// Host player state changed (play, pause, seek, new track). Coalesced
@@ -592,8 +651,18 @@ impl HostSession {
         }
     }
 
-    /// Call about every 250 ms: heartbeats and debounced anchors.
+    /// Call about every 250 ms: heartbeats, debounced anchors, and silent/grace peer expiry.
     pub fn tick(&mut self, now_ns: i64) -> Vec<Out> {
+        self.grace_peers.retain(|_, t| now_ns.saturating_sub(*t) <= HOST_TIMEOUT_NS);
+        let expired: Vec<String> = self
+            .peer_last_heard_ns
+            .iter()
+            .filter_map(|(p, t)| (now_ns.saturating_sub(*t) > HOST_TIMEOUT_NS).then(|| p.clone()))
+            .collect();
+        for p in expired {
+            self.guests.remove(&p);
+            self.peer_last_heard_ns.remove(&p);
+        }
         let mut out = Vec::new();
         if self.pending_anchor && now_ns - self.last_anchor_sent_ns >= DEBOUNCE_NS {
             out.extend(self.flush_anchor(now_ns));
@@ -607,6 +676,8 @@ impl HostSession {
 
     pub fn end(&mut self) -> Vec<Out> {
         self.guests.clear();
+        self.peer_last_heard_ns.clear();
+        self.grace_peers.clear();
         self.pending_cmds.clear();
         vec![all(Msg::End { reason: EndReason::HostEnded })]
     }

@@ -100,6 +100,7 @@ struct MiniPlayer: View {
                         Button { Live.shared.userNext() } label: { Image(systemName: "forward.fill").frame(width: 36, height: 40) }
                             .buttonStyle(.plain)
                             .opacity(Live.shared.playbackLocked ? 0.4 : 1)
+                            .slashed(Live.shared.peerOffline)
                     }
                 }
                 .padding(.leading, 9).padding(.trailing, 10)
@@ -112,6 +113,7 @@ struct MiniPlayer: View {
         Button { Live.shared.userToggle() } label: { PlayRing(size: size, active: active) }
             .buttonStyle(.plain)
             .opacity(Live.shared.playbackLocked ? 0.4 : 1)
+            .slashed(Live.shared.peerOffline)
     }
 }
 
@@ -159,9 +161,10 @@ struct MiniFanOverlay: View {
     private func bubble(_ item: MiniFan.Item) -> some View {
         let hovered = fan.hover == item
         let live = Live.shared
+        let offline = item != .close && live.peerOffline
         let locked = switch item {
         case .close: false
-        case .previous: live.isGuest
+        case .previous: live.isGuest || offline
         case .toggle, .next: live.playbackLocked
         }
         let (symbol, label): (String, String) = switch item {
@@ -175,6 +178,7 @@ struct MiniFanOverlay: View {
                 .font(.system(size: item.size * 0.36, weight: .semibold))
                 .foregroundStyle(hovered ? Color.white : Color.primary)
                 .opacity(locked ? 0.4 : 1)
+                .slashed(offline)
                 .frame(width: item.size, height: item.size)
                 .contentShape(.circle)
         }

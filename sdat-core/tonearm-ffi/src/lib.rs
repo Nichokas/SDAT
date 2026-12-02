@@ -79,9 +79,10 @@ impl From<CoreError> for FfiError {
     }
 }
 
-/// Runs blocking core work on a worker thread.
-pub(crate) async fn run<T: Send + 'static>(f: impl FnOnce() -> tonearm_core::CoreResult<T> + Send + 'static) -> Result<T, FfiError> {
-    blocking::unblock(f).await.map_err(Into::into)
+/// Starts blocking core work on a worker thread; awaiting it gives the result.
+pub(crate) fn run<T: Send + 'static>(f: impl FnOnce() -> tonearm_core::CoreResult<T> + Send + 'static) -> impl Future<Output = Result<T, FfiError>> + Send {
+    let work = blocking::unblock(f);
+    async move { work.await.map_err(Into::into) }
 }
 
 /// Forces the locale of the core's few translated strings (e.g. `es_ES`).
