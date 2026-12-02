@@ -346,6 +346,14 @@ impl HostSession {
     pub fn replace_queue(&mut self, track_ids: Vec<String>) -> Result<(Vec<Out>, Vec<String>), QueueError> {
         self.sync_run();
         let track_ids: Vec<String> = track_ids.into_iter().take(super::super::MAX_QUEUE).collect();
+        if self.app_queue.is_none()
+            && self.run.pending.is_empty()
+            && self.queue.queue().items.len() == track_ids.len()
+            && self.queue.queue().items.iter().zip(&track_ids).all(|(item, id)| &item.track_id == id)
+        {
+            let ids = self.queue.queue().items.iter().map(|i| i.item_id.clone()).collect();
+            return Ok((Vec::new(), ids));
+        }
         // Back to inferring: the run's ids are the app's, start over. The
         // old run comes back if the queue rejects the replacement.
         let saved = self.app_queue.is_some().then(|| std::mem::replace(&mut self.run, PlayNextRun { after: self.anchor.item_id.clone(), ..PlayNextRun::default() }));

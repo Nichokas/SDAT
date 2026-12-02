@@ -35,11 +35,11 @@ internal class CacheFills(
         connectivity.getNetworkCapabilities(connectivity.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
 
     /** Fills [t] at the streaming quality as [fillStep] and [mayFill] allow; null when it gives up or fails. */
-    suspend fun inTime(t: Track, blocked: () -> Boolean): CachedTrack? {
+    suspend fun inTime(t: Track, deadlineMs: Long = FILL_DEADLINE_MS, blocked: () -> Boolean): CachedTrack? {
         while (true) {
             if (!mayFill()) return null
             val headroom = hasHeadroom(player.playbackState == Player.STATE_READY, player.currentPosition, player.bufferedPosition, durationMs())
-            when (fillStep(remainingMs(), headroom, blocked())) {
+            when (fillStep(remainingMs(), headroom, blocked(), deadlineMs)) {
                 FillStep.Start -> break
                 FillStep.Wait -> delay(FILL_POLL_MS)
                 FillStep.GiveUp -> return null
@@ -53,7 +53,7 @@ internal class CacheFills(
             while (fill.isActive) {
                 // A stalled stream needs the bandwidth more than the fill.
                 if (player.playbackState == Player.STATE_BUFFERING || !mayFill()) return null
-                if (fillStep(remainingMs(), headroom = true, blocked = false) == FillStep.GiveUp) return null
+                if (fillStep(remainingMs(), headroom = true, blocked = false, deadlineMs = deadlineMs) == FillStep.GiveUp) return null
                 delay(FILL_POLL_MS)
             }
             return fill.await().also { landed = true }
@@ -81,8 +81,8 @@ internal enum class FillStep { Start, Wait, GiveUp }
 
 /** A fill starts once the current track's stream has headroom and no other fill runs, and gives up when only
  * [FILL_DEADLINE_MS] of the current track remain: the next track then streams as before, in time for a gapless start. */
-internal fun fillStep(remainingMs: Long, headroom: Boolean, blocked: Boolean) = when {
-    remainingMs <= FILL_DEADLINE_MS -> FillStep.GiveUp
+internal fun fillStep(remainingMs: Long, headroom: Boolean, blocked: Boolean, deadlineMs: Long = FILL_DEADLINE_MS) = when {
+    deadlineMs > 0 && remainingMs <= deadlineMs -> FillStep.GiveUp
     headroom && !blocked -> FillStep.Start
     else -> FillStep.Wait
 }

@@ -27,10 +27,12 @@ import uniffi.tonearm_ffi.LiveGuestInfo
 import uniffi.tonearm_ffi.LiveHost
 import uniffi.tonearm_ffi.LiveObserver
 import uniffi.tonearm_ffi.LivePlayNextObserver
+import uniffi.tonearm_ffi.LiveTrackDuration
 import uniffi.tonearm_ffi.LiveUpdate
 import uniffi.tonearm_ffi.Track
 import uniffi.tonearm_ffi.liveIsInvite
 import uniffi.tonearm_ffi.track
+import uniffi.tonearm_ffi.tracksByIds
 
 /** A guest's upcoming entry, keyed by the shared queue item id so the same song queued twice gets two rows. */
 data class LiveRow(val id: String, val track: Track)
@@ -81,6 +83,10 @@ object Live {
     /** Bumped on every start, join and teardown; core callbacks carry the value they began with. */
     private var generation = 0
     private var upNextRefresh = 0
+    private var upNextJob: Job? = null
+    private var lastUpNextKey: List<String> = emptyList()
+    private var inFlightUpNextKey: List<String>? = null
+    private var upNextFailedAt = 0L
     private val cache = HashMap<String, Track>()
 
     /** Guest: queue requests waiting for room in the command budget. */
@@ -130,6 +136,9 @@ object Live {
         host?.networkChange()
         guest?.networkChange()
         follower?.onNetworkRestored()
+        upNextFailedAt = 0L
+        refreshUpNext()
+        player.refreshLiveCache()
     }
 
     val active get() = mode.active
@@ -236,8 +245,14 @@ object Live {
         guestControl = false
         outbox.clear()
         outboxJob = null
+        upNextJob?.cancel()
+        upNextJob = null
+        lastUpNextKey = emptyList()
+        inFlightUpNextKey = null
+        upNextFailedAt = 0L
         hostEnqueue.clear()
         hostEnqueueJob = null
+        player.setLiveCacheQueue(emptyList())
         player.liveEngine.liveEnded()
         invite = null
         guests = emptyList()
@@ -264,6 +279,7 @@ object Live {
             is LiveUpdate.Joined -> {
                 hostName = u.hostName
                 reconnecting = false
+                upNextFailedAt = 0L
                 follower?.onNetworkRestored()
                 refreshUpNext()
             }
@@ -274,6 +290,7 @@ object Live {
         }
         mode = mode.after(u)
         if (mode == LiveMode.Joined && (u is LiveUpdate.Joined || u == LiveUpdate.PlaybackChanged)) {
+            if (u == LiveUpdate.PlaybackChanged) refreshUpNext()
             follower?.tick()
         }
     }
@@ -487,7 +504,10 @@ object Live {
     // Guest
 
     private suspend fun resolve(id: String): Track? {
-        cache[id]?.let { return it }
+        cache[id]?.let {
+            recordDurations(listOf(it))
+            return it
+        }
         val t = try {
             track(id)
         } catch (e: CancellationException) {
@@ -496,7 +516,17 @@ object Live {
             return null
         }
         cache[id] = t
+        recordDurations(listOf(t))
         return t
+    }
+
+    private fun recordDurations(tracks: List<Track>) {
+        val g = guest ?: return
+        val durations = tracks.mapNotNull { t ->
+            val ms = t.durationSecs.toLong() * 1000L
+            if (ms > 0) LiveTrackDuration(t.id, ms) else null
+        }
+        if (durations.isNotEmpty()) g.setTrackDurations(durations)
     }
 
     private fun refreshUpNext() {
@@ -506,10 +536,51 @@ object Live {
         val playing = g.target(0)?.itemId
         val start = entries.indexOfFirst { it.itemId == playing }.let { if (it < 0) 1 else it + 1 }
         val next = entries.drop(start).take(30)
+        val key = next.map { it.itemId }
+        if (key == inFlightUpNextKey) return
+        if (inFlightUpNextKey == null && key == lastUpNextKey && upNext.map { it.id } == key) return
+        val missing = next.map { it.trackId }.distinct().filter { it !in cache }
         val refresh = ++upNextRefresh
-        session?.launch {
-            val rows = next.mapNotNull { e -> resolve(e.trackId)?.let { LiveRow(e.itemId, it) } }
-            if (refresh == upNextRefresh) upNext = rows
+        upNextJob?.cancel()
+        upNextJob = null
+        inFlightUpNextKey = null
+        if (missing.isEmpty()) {
+            val rows = next.mapNotNull { e -> cache[e.trackId]?.let { LiveRow(e.itemId, it) } }
+            lastUpNextKey = key
+            upNextFailedAt = 0L
+            recordDurations(rows.map { it.track })
+            upNext = rows
+            player.setLiveCacheQueue(rows.map { it.track })
+            return
+        }
+        val nowMs = SystemClock.uptimeMillis()
+        if (upNextFailedAt > 0L && nowMs - upNextFailedAt < UP_NEXT_RETRY_MS) return
+        inFlightUpNextKey = key
+        upNextJob = session?.launch {
+            var fetchFailed = false
+            try {
+                try {
+                    tracksByIds(missing).forEach { cache[it.id] = it }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    fetchFailed = true
+                }
+                if (refresh != upNextRefresh) return@launch
+                val rows = next.mapNotNull { e -> cache[e.trackId]?.let { LiveRow(e.itemId, it) } }
+                val complete = !fetchFailed && rows.size == next.size
+                if (complete) {
+                    lastUpNextKey = key
+                    upNextFailedAt = 0L
+                } else {
+                    upNextFailedAt = SystemClock.uptimeMillis()
+                }
+                recordDurations(rows.map { it.track })
+                upNext = rows
+                player.setLiveCacheQueue(rows.map { it.track })
+            } finally {
+                if (refresh == upNextRefresh) inFlightUpNextKey = null
+            }
         }
     }
 
@@ -537,4 +608,5 @@ object Live {
     private const val TAG = "live"
     private const val MAX_ENQUEUE = 50
     private const val OUTBOX_RETRIES = 20
+    private const val UP_NEXT_RETRY_MS = 5_000L
 }

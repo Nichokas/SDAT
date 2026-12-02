@@ -1268,6 +1268,8 @@ fn clock_jump_mid_session_recalibrates_fast_and_notifies() {
     t += PING_INTERVAL_NS + S;
     w.guest_tick(t);
     assert!(w.guest.clock().offset().is_none(), "jump reset the filter");
+    // A jump-invalidated clock must not fall back to the stale offset even if silent.
+    assert!(w.guest.target(t - w.skew + super::super::SILENT_RECONNECT_NS, 0).is_none());
 
     // Recalibration must complete via the fast burst (< 1 s), not 9 s, and
     // emit PlaybackChanged once the target is usable again.
@@ -1278,4 +1280,108 @@ fn clock_jump_mid_session_recalibrates_fast_and_notifies() {
     }
     assert!(w.guest.clock().offset().is_some(), "expected fast recalibration within 1 s");
     assert!(w.events.contains(&GuestEvent::PlaybackChanged), "expected PlaybackChanged on calibration: {:?}", w.events);
+}
+
+#[test]
+fn dead_reckoning_advances_queue_offline_and_stops_at_end() {
+    use super::super::SILENT_RECONNECT_NS;
+    let mut w = World::new(0, 10 * MS);
+    w.host.queue_op(OpKind::Replace { items: items(3) }).expect("replace");
+    w.host.set_playback(Some("i0".into()), Some("t0".into()), 15_000, true, 100 * S);
+    w.join(100 * S);
+    let mut t = 100 * S;
+    for _ in 0..=BURST_PINGS {
+        t += BURST_INTERVAL_NS;
+        w.guest_tick(t);
+    }
+    w.guest.set_track_durations([("t0".into(), 20_000), ("t1".into(), 30_000), ("t2".into(), 25_000)]);
+
+    // While still connected (< SILENT_RECONNECT_NS since last message), target does NOT jump ahead.
+    let heard = w.guest.last_heard_ns();
+    // Anchor was at 100s -> 15_000ms. At 105.5s, 20_500ms elapsed on t0, but if we just heard from host at 105s, stay on t0.
+    let _ = w.guest.on_message(Msg::Heartbeat { host_mono_ns: 105 * S }, 105 * S);
+    let connected = w.guest.target(105 * S + 500 * MS, 0).expect("target");
+    assert_eq!(connected.item_id.as_deref(), Some("i0"));
+    assert_eq!(connected.track_id.as_deref(), Some("t0"));
+
+    // Inside a tunnel (>= SILENT_RECONNECT_NS without host messages):
+    // At 100s + 10s = 110s -> 15s + 10s = 25s total -> 5s into t1 ("i1").
+    assert!(110 * S - heard >= SILENT_RECONNECT_NS);
+    let t1 = w.guest.target(110 * S, 0).expect("t1");
+    assert_eq!(t1.item_id.as_deref(), Some("i1"));
+    assert_eq!(t1.track_id.as_deref(), Some("t1"));
+    assert!((t1.position_ms - 5_000).abs() <= 20, "pos={}", t1.position_ms);
+    assert!(t1.playing);
+
+    // At 100s + 40s = 140s -> 15s + 40s = 55s total -> 5s into t2 ("i2").
+    let t2 = w.guest.target(140 * S, 0).expect("t2");
+    assert_eq!(t2.item_id.as_deref(), Some("i2"));
+    assert_eq!(t2.track_id.as_deref(), Some("t2"));
+    assert!((t2.position_ms - 5_000).abs() <= 20, "pos={}", t2.position_ms);
+    assert!(t2.playing);
+
+    // Past the end of the shared queue: pauses cleanly at the end of t2.
+    let end = w.guest.target(170 * S, 0).expect("end");
+    assert_eq!(end.item_id.as_deref(), Some("i2"));
+    assert_eq!(end.position_ms, 25_000);
+    assert!(!end.playing);
+}
+
+#[test]
+fn dead_reckoning_survives_partial_reconnect_and_requires_exact_item_id() {
+    let mut w = World::new(0, 10 * MS);
+    w.host.queue_op(OpKind::Replace { items: items(3) }).expect("replace");
+    w.host.set_playback(Some("i0".into()), Some("t0".into()), 15_000, true, 100 * S);
+    w.join(100 * S);
+    let mut t = 100 * S;
+    for _ in 0..=BURST_PINGS {
+        t += BURST_INTERVAL_NS;
+        w.guest_tick(t);
+    }
+    w.guest.set_track_durations([("t0".into(), 20_000), ("t1".into(), 30_000)]);
+
+    // Partial reconnect resets ClockSync without receiving pongs: offline
+    // dead-reckoning still advances to t1 using the last calibrated offset.
+    let _ = w.guest.on_reconnect(108 * S);
+    assert!(w.guest.clock().offset().is_none());
+    let t1 = w.guest.target(110 * S, 0).expect("target during partial reconnect");
+    assert_eq!(t1.item_id.as_deref(), Some("i1"));
+    assert_eq!(t1.track_id.as_deref(), Some("t1"));
+    assert!((t1.position_ms - 5_000).abs() <= 20);
+
+    // If the anchored item_id was removed from the queue (even if another copy
+    // of the same track appears later), do not skip intervening entries.
+    let mut w2 = World::new(0, 10 * MS);
+    w2.host
+        .queue_op(OpKind::Replace {
+            items: vec![
+                QueueItem { item_id: "a".into(), track_id: "t0".into() },
+                QueueItem { item_id: "b".into(), track_id: "t1".into() },
+                QueueItem { item_id: "c".into(), track_id: "t0".into() },
+            ],
+        })
+        .expect("replace");
+    w2.host.set_playback(Some("a".into()), Some("t0".into()), 15_000, true, 100 * S);
+    w2.join(100 * S);
+    let mut t2 = 100 * S;
+    for _ in 0..=BURST_PINGS {
+        t2 += BURST_INTERVAL_NS;
+        w2.guest_tick(t2);
+    }
+    let rm = w2.host.queue_op(OpKind::Remove { item_id: "a".into() }).expect("rm");
+    w2.deliver(rm, t2 + MS);
+    w2.guest.set_track_durations([("t0".into(), 20_000), ("t1".into(), 30_000)]);
+    let stayed = w2.guest.target(110 * S, 0).expect("stayed");
+    assert_eq!(stayed.item_id.as_deref(), Some("a"));
+    assert_eq!(stayed.track_id.as_deref(), Some("t0"));
+}
+
+#[test]
+fn replace_queue_unchanged_emits_no_op() {
+    let mut h = HostSession::new("Host".into(), 0);
+    let (outs1, ids1) = h.replace_queue(vec!["1".into(), "2".into()]).expect("first");
+    assert_eq!(outs1.len(), 1);
+    let (outs2, ids2) = h.replace_queue(vec!["1".into(), "2".into()]).expect("second");
+    assert!(outs2.is_empty(), "unchanged queue must not broadcast");
+    assert_eq!(ids1, ids2);
 }

@@ -35,6 +35,10 @@ final class Live {
     private var generation = 0
     /// Bumped by every refreshUpNext(): only the newest refresh may publish.
     private var upNextRefresh = 0
+    private var upNextTask: Task<Void, Never>?
+    private var lastUpNextKey: [String] = []
+    private var inFlightUpNextKey: [String]?
+    private var upNextFailedAt: Date?
     private let player = Player.shared
 
     // host bookkeeping
@@ -120,6 +124,8 @@ final class Live {
         host?.networkChange()
         guest?.networkChange()
         failedResolve = nil
+        upNextFailedAt = nil
+        refreshUpNext()
     }
 
     func notifyHostChange() {
@@ -151,11 +157,16 @@ final class Live {
         guestControl = false
         outbox = []; outboxFailures = 0; outboxTask?.cancel(); outboxTask = nil
         dropGuestEnqueues()
+        upNextTask?.cancel(); upNextTask = nil
+        lastUpNextKey = []
+        inFlightUpNextKey = nil
+        upNextFailedAt = nil
         switching = nil
         lookup &+= 1
         loaded = nil
         failedResolve = nil
         lastPausedSeek = nil
+        player.setLiveCacheQueue([])
         player.liveEngine.liveEnded()
         invite = nil; guests = []; upNext = []; reconnecting = false
         mode = m
@@ -177,14 +188,17 @@ final class Live {
         switch u {
         case .guests(let g): guests = g
         case .joined(let name):
-            hostName = name; reconnecting = false; failedResolve = nil
+            hostName = name; reconnecting = false; failedResolve = nil; upNextFailedAt = nil
             if mode == .joining { mode = .joined }
             refreshUpNext()
             guestTick()
         case .queueChanged: refreshUpNext()
         case .playbackChanged:
             if reconnecting { reconnecting = false }
-            if mode == .joined { guestTick() }
+            if mode == .joined {
+                refreshUpNext()
+                guestTick()
+            }
         case .reconnecting: reconnecting = true
         case .ended(let r): finish(.ended(Self.message(r)))
         }
@@ -612,10 +626,23 @@ final class Live {
     /// Latency change that triggers one realigning seek (smaller ones are jitter).
     private static let latencyRealignMs: Int64 = 300
 
+    private func recordDurations(_ tracks: [Track]) {
+        guard let guest else { return }
+        let durations = tracks.compactMap { t -> LiveTrackDuration? in
+            let ms = Int64(t.durationSecs) * 1000
+            return ms > 0 ? LiveTrackDuration(trackId: t.id, durationMs: ms) : nil
+        }
+        if !durations.isEmpty { guest.setTrackDurations(durations: durations) }
+    }
+
     private func resolve(_ id: String) async -> Track? {
-        if let t = cache[id] { return t }
+        if let t = cache[id] {
+            recordDurations([t])
+            return t
+        }
         guard let t = try? await track(id: id) else { return nil }
         cache[id] = t
+        recordDurations([t])
         return t
     }
 
@@ -626,13 +653,49 @@ final class Live {
         let playing = guest.target(latencyMs: 0)?.itemId
         let start = playing.flatMap { p in entries.firstIndex { $0.itemId == p } }.map { $0 + 1 } ?? 1
         let next = Array(entries.dropFirst(start).prefix(30))
+        let key = next.map(\.itemId)
+        if key == inFlightUpNextKey { return }
+        if inFlightUpNextKey == nil, key == lastUpNextKey, upNext.map(\.id) == key { return }
+        var seen = Set<String>()
+        let missing = next.map(\.trackId).filter { seen.insert($0).inserted && cache[$0] == nil }
         let gen = generation
         upNextRefresh &+= 1
         let refresh = upNextRefresh
-        Task {
-            var out: [LiveRow] = []
-            for e in next { if let t = await resolve(e.trackId) { out.append(LiveRow(id: e.itemId, track: t)) } }
-            if gen == generation && refresh == upNextRefresh { upNext = out }
+        upNextTask?.cancel()
+        upNextTask = nil
+        inFlightUpNextKey = nil
+        if missing.isEmpty {
+            let out = next.compactMap { e in cache[e.trackId].map { LiveRow(id: e.itemId, track: $0) } }
+            lastUpNextKey = key
+            upNextFailedAt = nil
+            recordDurations(out.map(\.track))
+            upNext = out
+            player.setLiveCacheQueue(out.map(\.track))
+            return
+        }
+        if let failedAt = upNextFailedAt, Date().timeIntervalSince(failedAt) < Self.resolveRetry { return }
+        inFlightUpNextKey = key
+        upNextTask = Task {
+            defer { if gen == generation && refresh == upNextRefresh { inFlightUpNextKey = nil } }
+            var fetchFailed = false
+            do {
+                let fetched = try await tracksByIds(ids: missing)
+                guard gen == generation, refresh == upNextRefresh, !Task.isCancelled else { return }
+                for t in fetched { cache[t.id] = t }
+            } catch {
+                fetchFailed = true
+            }
+            guard gen == generation, refresh == upNextRefresh, !Task.isCancelled else { return }
+            let out = next.compactMap { e in cache[e.trackId].map { LiveRow(id: e.itemId, track: $0) } }
+            if !fetchFailed && out.count == next.count {
+                lastUpNextKey = key
+                upNextFailedAt = nil
+            } else {
+                upNextFailedAt = Date()
+            }
+            recordDurations(out.map(\.track))
+            upNext = out
+            player.setLiveCacheQueue(out.map(\.track))
         }
     }
 }
