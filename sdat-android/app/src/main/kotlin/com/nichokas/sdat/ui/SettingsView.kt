@@ -80,7 +80,7 @@ import uniffi.tonearm_ffi.audioCacheLimitPresets
 
 /** iOS SettingsView: same sections, rows and confirmations. */
 @Composable
-fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashReporting: CrashReporting, setQuality: (Quality) -> Unit, setPreload: (Boolean) -> Unit, setNormalization: (VolumeNormalization) -> Unit, onBack: () -> Unit) {
+fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashReporting: CrashReporting, setQuality: (Quality) -> Unit, setPreload: (Boolean) -> Unit, setAutoplay: (Boolean) -> Unit, setNormalization: (VolumeNormalization) -> Unit, onBack: () -> Unit) {
     val context = LocalContext.current
     var confirmLogout by remember { mutableStateOf(false) }
     var confirmErase by remember { mutableStateOf(false) }
@@ -109,6 +109,7 @@ fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashRe
             Section("Playback") {
                 QualityRow("Streaming quality", prefs.streamingQuality, setQuality)
                 ToggleRow("Preload next tracks", prefs.preloadNext, setPreload)
+                ToggleRow("Autoplay similar music", prefs.autoplay, setAutoplay)
                 ListRow("Normalize volume", trailing = { ChoiceMenu(prefs.volumeNormalization, VolumeNormalization.entries, { it.label }, "Normalize volume", setNormalization) })
             }
             GroupedFooter("Evens out loudness between tracks with TIDAL's loudness data. Automatic keeps an album's own balance while you play the album. Tracks are only turned down, never up.")

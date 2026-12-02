@@ -229,19 +229,20 @@ class PlayQueue<T>(private val random: Random = Random.Default, private val id: 
     }
 
     /** Appends the batch's tracks not queued (Play Next included) or recently played; returns whether any were new. */
-    fun append(batch: List<T>): Boolean {
+    fun appendNew(batch: List<T>): Boolean {
         remember(tracks.map(id))
-        // Play Next tracks still waiting sit outside the base queue; played ones are in it.
-        val ids = HashSet(recentIDs).apply { userQueue.forEach { add(id(it)) } }
+        // The recent ids are capped, so a longer base queue counts too; Play Next tracks still waiting sit outside it.
+        val ids = HashSet(recentIDs).apply { (tracks + userQueue).forEach { add(id(it)) } }
         val fresh = batch.filter { ids.add(id(it)) }
         if (fresh.isEmpty()) return false
-        setBase(original + fresh, order + (original.size until original.size + fresh.size))
-        remember(fresh.map(id))
-        trimPlayedHistory()
+        extend(fresh)
         return true
     }
 
-    /** Appends to the base queue as given: unlike [append], a track already queued or played stays in. */
+    /** [appendNew] for an endless queue, which drops its oldest played tracks; a fixed one keeps them all. */
+    fun append(batch: List<T>): Boolean = appendNew(batch).also { if (it) trimPlayedHistory() }
+
+    /** Appends to the base queue as given: unlike [appendNew], a track already queued or played stays in. */
     fun extend(list: List<T>) {
         setBase(original + list, order + (original.size until original.size + list.size))
         remember(list.map(id))

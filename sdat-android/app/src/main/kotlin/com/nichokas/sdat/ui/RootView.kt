@@ -101,7 +101,7 @@ fun RootView(session: Session, playback: Playback, prefs: Preferences, secrets: 
                         TabStack(nav.tab, nav.stack) { route ->
                             when (route) {
                                 null -> TabRoot(nav.tab, session, playback, prefs, secrets)
-                                Route.Settings -> SettingsView(session, prefs, secrets, crashReporting, playback::setStreamingQuality, playback::setPreloadNext, playback::setVolumeNormalization, onBack = Chrome::pop)
+                                Route.Settings -> SettingsView(session, prefs, secrets, crashReporting, playback::setStreamingQuality, playback::setPreloadNext, playback::setAutoplay, playback::setVolumeNormalization, onBack = Chrome::pop)
                                 Route.Diagnostics -> DiagnosticsView(crashReporting, onBack = Chrome::pop)
                                 Route.Country -> CountryView(onBack = Chrome::pop)
                                 is Route.Explore -> ExploreView(route.path, route.title)

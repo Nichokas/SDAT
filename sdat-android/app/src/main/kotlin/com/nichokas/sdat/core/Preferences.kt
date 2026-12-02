@@ -74,6 +74,7 @@ class Preferences(context: Context) {
     private val quality = mutableStateOf(Quality.HI_FI)
     private val cellular = mutableStateOf(false)
     private val preload = mutableStateOf(true)
+    private val autoplayOn = mutableStateOf(true)
     private val normalization = mutableStateOf(VolumeNormalization.AUTO)
     private val cacheLimit = mutableLongStateOf(0)
     private val lastFm = mutableStateOf(false)
@@ -91,6 +92,10 @@ class Preferences(context: Context) {
     var preloadNext: Boolean
         get() = preload.value
         set(on) { preload.value = on; d.edit { putBoolean("preloadNext", on) } }
+    /** Set through [Playback.setAutoplay]. */
+    var autoplay: Boolean
+        get() = autoplayOn.value
+        set(on) { autoplayOn.value = on; d.edit { putBoolean("autoplay", on) } }
     /** Set through [Playback.setVolumeNormalization]. */
     var volumeNormalization: VolumeNormalization
         get() = normalization.value
@@ -130,6 +135,7 @@ class Preferences(context: Context) {
         quality.value = qualityOf(d.getString("streamingQuality", null)) ?: Quality.HI_FI
         cellular.value = d.getBoolean("downloadOverCellular", false)
         preload.value = d.getBoolean("preloadNext", true)
+        autoplayOn.value = d.getBoolean("autoplay", true)
         normalization.value = d.getString("volumeNormalization", null).let { key -> VolumeNormalization.entries.firstOrNull { it.key == key } }
             ?: VolumeNormalization.AUTO
         cacheLimit.longValue = d.getLong("audioCacheLimit", audioCacheLimitDefault().toLong())
