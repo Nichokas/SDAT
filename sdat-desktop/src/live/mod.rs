@@ -1116,6 +1116,7 @@ fn refresh_upcoming_metadata() {
     }
     let req_gen = UPCOMING_GEN.with(Cell::get);
     let sent = missing.clone();
+    let window_tracks: std::collections::HashSet<String> = window.iter().map(|e| e.track_id.clone()).collect();
     UPCOMING_IN_FLIGHT.with(|f| f.borrow_mut().extend(sent.iter().cloned()));
     let generation = current_generation();
     glib::spawn_future_local(async move {
@@ -1139,7 +1140,7 @@ fn refresh_upcoming_metadata() {
                 TRACK_CACHE.with(|c| {
                     let mut c = c.borrow_mut();
                     if c.len() > 200 {
-                        c.clear();
+                        c.retain(|id, _| window_tracks.contains(id));
                     }
                     for t in fetched {
                         c.insert(t.id().to_string(), t);
