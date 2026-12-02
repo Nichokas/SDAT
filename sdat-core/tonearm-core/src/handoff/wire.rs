@@ -194,13 +194,13 @@ fn unix_ms(s: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(s).ok().map(|t| t.timestamp_millis())
 }
 
-/// Tracks of `rels` in order, from the response's included objects.
-fn tracks(v: &Value, rels: &Value) -> Vec<Track> {
-    let Ok(included) = openapi::from_value_lenient::<openapi::IncludedObjects>(v.get("included").cloned().unwrap_or(Value::Null)) else {
-        return Vec::new();
-    };
-    let rels: Vec<openapi::Relationship> = openapi::from_value_lenient(rels.clone()).unwrap_or_default();
-    included.tracks(&rels).iter().map(track_from_openapi).collect()
+fn included_objects(v: &Value) -> openapi::IncludedObjects {
+    v.get("included").and_then(|i| openapi::from_value_lenient(i.clone()).ok()).unwrap_or_default()
+}
+
+fn track(included: &openapi::IncludedObjects, rel: &Value) -> Option<Track> {
+    let rel: openapi::Relationship = openapi::from_value_lenient(rel.clone()).ok()?;
+    included.tracks(std::slice::from_ref(&rel)).first().map(track_from_openapi)
 }
 
 pub(super) fn parse_head(v: &Value) -> Head {
@@ -218,7 +218,7 @@ pub(super) fn parse_head(v: &Value) -> Head {
             Some(DISCOVER) => QueueSource::Discover,
             _ => QueueSource::Fixed,
         },
-        track: cur.and_then(|c| tracks(v, &Value::Array(vec![c.clone()])).into_iter().next()),
+        track: cur.and_then(|c| track(&included_objects(v), c)),
         stream: stream_href(v),
     }
 }
@@ -291,12 +291,13 @@ fn future(queue: &str, cap: usize, with_tracks: bool, mut get: impl FnMut(&str) 
     let (mut entries, mut out) = (Vec::new(), Vec::new());
     loop {
         let v = get(&path)?;
+        let page = if with_tracks { included_objects(&v) } else { openapi::IncludedObjects::default() };
         for rel in v.get("data").and_then(Value::as_array).into_iter().flatten() {
             let Some(e) = entry(rel) else { continue };
             if with_tracks {
                 // Entries and tracks stay aligned: a track whose metadata is
                 // missing is looked up, and left out of both if that fails too.
-                let found = match tracks(&v, &Value::Array(vec![rel.clone()])).into_iter().next() {
+                let found = match track(&page, rel) {
                     Some(t) => Some(t),
                     // Gone from the catalogue: left out. Any other failure fails the read, which is retried.
                     None => match crate::service::get_track(&e.track_id) {

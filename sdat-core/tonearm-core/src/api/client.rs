@@ -1307,7 +1307,7 @@ mod search_live {
         let hits = &r.data.relationships.top_hits.data;
         let (ar, al, pl, tr) = (r.included.artists(hits).len(), r.included.albums(hits).len(), r.included.playlists(hits).len(), r.included.tracks(hits).len());
         let mut c = std::collections::BTreeMap::new();
-        for o in &r.included.0 { *c.entry(o.type_.clone()).or_insert(0) += 1; }
+        for o in r.included.0.iter() { *c.entry(o.type_.clone()).or_insert(0) += 1; }
         let mut h = std::collections::BTreeMap::new();
         for o in hits { *h.entry(o.type_.clone()).or_insert(0) += 1; }
         eprintln!("included {c:?} hits {h:?}");
