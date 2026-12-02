@@ -337,7 +337,10 @@ impl Worker {
             }
         }
         if let Some(t) = &self.awaiting {
-            if !t.reported_by(&l, Instant::now()) {
+            // Keep current-only reports held while the resumed queue's tail is still pending or retrying,
+            // so a transient tail read failure cannot flush a current-only write and invalidate the adoption.
+            let waiting_for_tail = self.future_due.as_ref().is_some_and(|r| t.resumed.current.as_ref() == Some(&r.track));
+            if waiting_for_tail || !t.reported_by(&l, Instant::now()) {
                 self.held = Some((l, at));
                 return;
             }
@@ -642,18 +645,33 @@ impl Worker {
         Ok(Some(Resume { from, current: track, position_ms, repeat: head.repeat, discover: head.source == QueueSource::Discover }))
     }
 
+    /// Releases a held takeover report once tail reading has ended and no tracks will be appended.
+    fn release_held_takeover(&mut self) {
+        if let Some(t) = &self.awaiting
+            && self.held.as_ref().is_some_and(|(l, _)| t.reported_by(l, Instant::now()))
+            && let Some((l, at)) = self.held.take()
+        {
+            self.reported(l, at);
+        }
+    }
+
     /// Reads what follows a resumed track and tells the app, also when that is
     /// nothing. A failed read is tried again a little later; after the last
     /// try the track plays alone and TIDAL's queue is left as it is.
     pub(super) fn read_future(&mut self, mut r: Resumed) {
         let nothing = |current: String| HandoffEvent::Upcoming(Upcoming { current, tracks: Vec::new() });
         match r.tail.take().map_or_else(|| Self::read_tail(&r.queue), Ok) {
-            Ok((_, tracks, _)) if tracks.is_empty() => self.emit(nothing(r.track)),
+            Ok((_, tracks, _)) if tracks.is_empty() => {
+                self.emit(nothing(r.track));
+                self.release_held_takeover();
+            }
             Ok((entries, tracks, revision)) => {
                 // The queue was rewritten since, here or elsewhere: what follows is no longer the resume's.
                 if !self.mirror.holds_adoption(&revision) {
                     log::info!("handoff: the resumed queue changed before what follows was read");
-                    return self.emit(nothing(r.track));
+                    self.emit(nothing(r.track));
+                    self.release_held_takeover();
+                    return;
                 }
                 // Taken into the mirror only while the app's report of the track alone is held back: one
                 // already taken would plan a rewrite to that track. Without it, the app's append rewrites them.
@@ -669,11 +687,15 @@ impl Worker {
                 log::info!("handoff: reading what follows the resumed track failed, retrying error={e}");
                 r.retries += 1;
                 r.at = Instant::now() + FUTURE_RETRY;
+                if let Some(t) = self.awaiting.as_mut().filter(|t| t.resumed.current.as_ref() == Some(&r.track)) {
+                    t.until = r.at + TAKEOVER;
+                }
                 self.future_due = Some(r);
             }
             Err(e) => {
                 log::warn!("handoff: gave up reading what follows the resumed track error={e}");
                 self.emit(nothing(r.track));
+                self.release_held_takeover();
             }
         }
     }

@@ -62,6 +62,7 @@ struct Account {
     fail_send_with_queue: Option<&'static str>,
     fail_send_selection: bool,
     fail_queue_restore: bool,
+    fail_future_once: bool,
     unavailable: Option<&'static str>,
     rewrites: usize,
     claims: Vec<String>,
@@ -90,6 +91,7 @@ impl Account {
             fail_send_with_queue: None,
             fail_send_selection: false,
             fail_queue_restore: false,
+            fail_future_once: false,
             unavailable: None,
             rewrites: 0,
             claims: Vec::new(),
@@ -145,6 +147,10 @@ impl Account {
             }, "included":if self.missing { vec![] } else { vec![track(&self.current)] }}),
             ),
             ("GET", "/v2/playQueues/queue/relationships/future") => {
+                if self.fail_future_once {
+                    self.fail_future_once = false;
+                    return (UNAVAILABLE, json!({}));
+                }
                 // Track 1 appears again later as a *different* queue occurrence.
                 let data = if self.repeat == "ONE" {
                     vec![entry("1", "i1")]
@@ -358,6 +364,7 @@ fn handoff_against_mock_service() {
     a_reclaimed_queue_is_not_rewritten_by_a_pre_pull_report();
     a_failed_pull_can_finish_on_the_receiver_after_a_concurrent_source_seek();
     repeat_one_does_not_append_the_current_occurrence();
+    transient_tail_failure_holds_current_only_report_and_preserves_queue();
 }
 
 fn missing_pushed_track_releases_local_writes() {
@@ -670,4 +677,44 @@ fn repeat_one_does_not_append_the_current_occurrence() {
     worker.read_future(future);
     assert!(events.try_iter().any(|event| matches!(event, HandoffEvent::Upcoming(upcoming) if upcoming.tracks.is_empty())));
     assert_eq!(account.lock().expect("account").repeat, "ONE");
+}
+
+fn transient_tail_failure_holds_current_only_report_and_preserves_queue() {
+    let (account, mut worker, events) = setup();
+    {
+        let mut account = account.lock().expect("account");
+        account.repeat = "OFF";
+        account.fail_future_once = true;
+    }
+    let resume = worker.continue_here(deadline()).expect("pull resume");
+    assert_eq!(resume.current.id(), "1");
+
+    // First tail read fails transiently and schedules a retry.
+    let future = worker.future_due.take().expect("scheduled tail");
+    worker.read_future(future);
+    assert!(worker.future_due.is_some(), "tail retry stays scheduled");
+
+    // Current-track-only report during retry backoff must be held so it cannot write and break adoption.
+    worker.reported(
+        LocalPlayback { current: Some("1".into()), position_ms: resume.position_ms, ..LocalPlayback::default() },
+        Instant::now(),
+    );
+    assert!(worker.write_local(false));
+    assert_eq!(account.lock().expect("account").rewrites, 0);
+    assert!(account.lock().expect("account").positions.is_empty());
+
+    // Retry succeeds, adopts the tail, and delivers the remaining tracks.
+    let retry = worker.future_due.take().expect("scheduled retry");
+    worker.read_future(retry);
+    let upcoming: Vec<_> = events
+        .try_iter()
+        .filter_map(|event| match event {
+            HandoffEvent::Upcoming(upcoming) => Some(upcoming),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(upcoming.len(), 1);
+    let ids: Vec<_> = upcoming[0].tracks.iter().map(|t| t.id().to_string()).collect();
+    assert_eq!(ids, vec!["2", "1"]);
+    assert_eq!(account.lock().expect("account").rewrites, 0);
 }
