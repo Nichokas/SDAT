@@ -373,13 +373,19 @@ final class Player: LivePlaybackPort {
     func seek(to secs: Double) {
         guard secs.isFinite else { return }
         if loading {
-            // The queue ran dry and waits for more tracks: nothing is loading that could take the position.
-            if advanceTask != nil, !liveEngine.liveFollowing, let t = current { start(t, resumeAt: secs); return }
-            guard liveEngine.loadResumeAt != nil, !liveEngine.liveFollowing else { return }
-            liveEngine.loadResumeAt = secs
-            position = secs
-            updateNowPlaying()
-            return
+            guard !liveEngine.liveFollowing else { return }
+            if liveEngine.loadResumeAt != nil {
+                liveEngine.loadResumeAt = secs
+                position = secs
+                updateNowPlaying()
+                return
+            }
+            // The queue ran dry and waits for more tracks: the seek takes back the Next.
+            guard advanceTask != nil, let t = current else { return }
+            guard playbackItem != nil else { start(t, resumeAt: secs); return }
+            advanceTask?.cancel(); advanceTask = nil
+            loading = false
+            if playbackRequested { activateAudio(); avPlayer.play() }
         }
         if playbackItem != nil {
             seekGeneration += 1
