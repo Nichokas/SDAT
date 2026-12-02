@@ -2,6 +2,7 @@ package com.nichokas.sdat.core
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.SystemClock
@@ -287,6 +288,12 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
     }
 
     init {
+        connectivity.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            // The last track started offline: its radio is asked for now.
+            override fun onAvailable(network: Network) {
+                scope.launch { autoplay.sync() }
+            }
+        })
         player.addListener(object : Player.Listener {
             // The requested state, so the icon matches what a tap does even while audio focus suppresses output.
             override fun onEvents(player: Player, events: Player.Events) {
@@ -480,7 +487,6 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         syncPreload()
     }
 
-    /** Settings: off drops songs still on their way, on fetches them at once. */
     fun setAutoplay(on: Boolean) {
         prefs.autoplay = on
         autoplay.sync()
@@ -703,11 +709,10 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         false
     }
 
-    /** The radio of [t], page by page; nothing when TIDAL has none. */
     private fun radioPages(t: Track) = flow {
         trackRadio(t.id)?.use { pager ->
             var page = pager.nextPage()
-            while (!page.isNullOrEmpty()) {
+            while (page != null) {
                 emit(page.filter { it.streamable })
                 page = pager.nextPage()
             }
@@ -847,7 +852,6 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         syncNext()
     }
 
-    /** Keeps what comes next ready. Idempotent: called after anything that may change it. */
     private fun syncNext() {
         autoplay.sync()
         syncPreload()
@@ -1006,6 +1010,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
             if (!fetching) scrobbler.nowPlaying(it)
         }
         player.play()
+        syncNext()
     }
 
     /** Stops playback, cancels pending loads and waits, and clears the queue (sign-out and Listen Together join). */

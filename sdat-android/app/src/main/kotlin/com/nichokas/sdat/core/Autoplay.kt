@@ -73,11 +73,11 @@ internal class Autoplay<T>(
             play.tries--
             return@launch
         }
-        play.tries = 0
+        // An answer for a queue that was away meanwhile says nothing about this one.
+        if (added != null || end() == play.end) play.tries = 0
         if (added != null) extended()
     }
 
-    /** Waits for the songs, asking once more after a failure. */
     suspend fun await() {
         sync()
         while (fetching) {
@@ -86,7 +86,6 @@ internal class Autoplay<T>(
         }
     }
 
-    /** Forgets the play and its fetch: playing on from here asks again. */
     fun drop() {
         play?.fetch?.cancel()
         play = null

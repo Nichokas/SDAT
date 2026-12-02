@@ -343,6 +343,17 @@ class AutoplayTest {
         assertEquals(listOf("a", "a"), p.asked)
     }
 
+    @Test fun anAnswerDuringAnotherQueueDoesNotCountAsNone() = test { p ->
+        p.play("a")
+        settle()
+        p.endless = true
+        p.answer(listOf("r1"))
+        p.endless = false
+        p.sync()
+        settle()
+        assertEquals(listOf("a", "a"), p.asked)
+    }
+
     @Test fun turningItBackOnAsksAgain() = test { p ->
         p.play("a")
         settle()

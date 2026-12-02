@@ -380,12 +380,15 @@ final class Player: LivePlaybackPort {
                 updateNowPlaying()
                 return
             }
-            // The queue ran dry and waits for more tracks: the seek takes back the Next.
             guard advanceTask != nil, let t = current else { return }
             guard playbackItem != nil else { start(t, resumeAt: secs); return }
-            advanceTask?.cancel(); advanceTask = nil
             loading = false
             if playbackRequested { activateAudio(); avPlayer.play() }
+        }
+        if advanceTask != nil {
+            // The seek takes back a Next that waits for more tracks.
+            advanceTask?.cancel(); advanceTask = nil
+            schedulePreload()
         }
         if playbackItem != nil {
             seekGeneration += 1
@@ -1167,7 +1170,7 @@ final class Player: LivePlaybackPort {
         guard let pager = try await trackRadio(trackId: id) else { return [] }
         while let page = try await pager.nextPage() {
             var seen = recentIDs.union(queue.map(\.track.id))
-            let songs = page.filter { seen.insert($0.id).inserted }
+            let songs = page.filter { $0.streamable && seen.insert($0.id).inserted }
             if !songs.isEmpty { return songs }
         }
         return []
