@@ -721,6 +721,10 @@ pub const GAP_TIMEOUT_NS: i64 = 2_000_000_000;
 /// Minimum time between two answered `Resync`s from one guest. Below
 /// [`GAP_TIMEOUT_NS`], so an honest guest's retry is always answered.
 pub const RESYNC_MIN_NS: i64 = 500_000_000;
+/// How long a guest waits for `Welcome` before retrying `Hello`. Above
+/// [`RESYNC_MIN_NS`], so a reconnect whose first `Hello` was rate-limited
+/// while the old connection was still open recovers on the next try.
+pub const HELLO_RETRY_NS: i64 = 2 * RESYNC_MIN_NS;
 
 #[derive(Debug)]
 #[allow(clippy::struct_excessive_bools, reason = "independent host capability and state flags")]
@@ -734,6 +738,9 @@ pub struct GuestSession {
     anchor: Option<Anchor>,
     drift: DriftController,
     last_heard_ns: i64,
+    /// When `Hello` was last sent while awaiting `Welcome`; `tick` retries it
+    /// after [`HELLO_RETRY_NS`].
+    hello_sent_ns: Option<i64>,
     next_ping_id: u64,
     pings_sent: u64,
     last_ping_ns: i64,
@@ -766,6 +773,7 @@ impl GuestSession {
             anchor: None,
             drift: DriftController::new(),
             last_heard_ns: now_ns,
+            hello_sent_ns: Some(now_ns),
             next_ping_id: 0,
             pings_sent: 0,
             last_ping_ns: i64::MIN / 2,
@@ -862,6 +870,7 @@ impl GuestSession {
         self.pings_sent = 0;
         self.outstanding.clear();
         self.last_heard_ns = now_ns;
+        self.hello_sent_ns = Some(now_ns);
         let mut v = vec![self.hello()];
         if self.queue.has_snapshot() {
             v.push(Msg::Resync { have: self.queue.queue().version });
@@ -874,6 +883,7 @@ impl GuestSession {
             return Vec::new();
         }
         self.phase = GuestPhase::Ended(r);
+        self.hello_sent_ns = None;
         vec![GuestEvent::Ended(r)]
     }
 
@@ -947,22 +957,31 @@ impl GuestSession {
     pub fn on_message(&mut self, msg: Msg, now_ns: i64) -> (Vec<Msg>, Vec<GuestEvent>) {
         let mut out = Vec::new();
         let mut ev = Vec::new();
-        if matches!(self.phase, GuestPhase::Ended(_) | GuestPhase::Rejected(_)) {
+        // Ignore pre-Welcome messages before refreshing `last_heard_ns`, so
+        // heartbeats cannot keep a connection waiting on `Hello` alive.
+        let allowed = match self.phase {
+            GuestPhase::Joining => matches!(msg, Msg::Welcome { .. } | Msg::Reject { .. }),
+            GuestPhase::Joined if self.hello_sent_ns.is_some() => {
+                matches!(msg, Msg::Welcome { .. } | Msg::Reject { .. } | Msg::End { .. })
+            }
+            GuestPhase::Joined => true,
+            GuestPhase::Ended(_) | GuestPhase::Rejected(_) => false,
+        };
+        if !allowed {
             return (out, ev);
         }
         self.last_heard_ns = now_ns;
-        if self.phase == GuestPhase::Joining && !matches!(msg, Msg::Welcome { .. } | Msg::Reject { .. }) {
-            return (out, ev); // state arrives with the Welcome
-        }
         match msg {
             Msg::Welcome { proto, host_name, snapshot, anchor, guest_control, features, .. } => {
                 if proto != PROTO_VERSION {
                     self.phase = GuestPhase::Rejected(RejectReason::IncompatibleVersion);
+                    self.hello_sent_ns = None;
                     ev.push(GuestEvent::Rejected(RejectReason::IncompatibleVersion));
                     return (out, ev);
                 }
                 let first = self.phase == GuestPhase::Joining;
                 self.phase = GuestPhase::Joined;
+                self.hello_sent_ns = None;
                 self.host_name.clone_from(&host_name);
                 // A different host epoch means the host restarted: start over.
                 if self.anchor.as_ref().is_some_and(|a| a.epoch != anchor.epoch) {
@@ -984,6 +1003,7 @@ impl GuestSession {
             }
             Msg::Reject { reason, .. } => {
                 self.phase = GuestPhase::Rejected(reason);
+                self.hello_sent_ns = None;
                 ev.push(GuestEvent::Rejected(reason));
             }
             Msg::Pong { id, t0, t1, t2 } => {
@@ -1033,7 +1053,7 @@ impl GuestSession {
         (out, ev)
     }
 
-    /// Call about every 100-250 ms. Sends pings and resyncs, detects a lost host.
+    /// Call about every 100-250 ms. Retries `Hello`, sends pings and resyncs, detects a lost host.
     pub fn tick(&mut self, now_ns: i64) -> (Vec<Msg>, Vec<GuestEvent>) {
         let mut out = Vec::new();
         let mut ev = Vec::new();
@@ -1043,6 +1063,13 @@ impl GuestSession {
         }
         if now_ns - self.last_heard_ns > HOST_TIMEOUT_NS {
             ev.extend(self.ended(EndReason::HostLost));
+            return (out, ev);
+        }
+        if let Some(sent_ns) = self.hello_sent_ns {
+            if now_ns - sent_ns >= HELLO_RETRY_NS {
+                self.hello_sent_ns = Some(now_ns);
+                out.push(self.hello());
+            }
             return (out, ev);
         }
         if self.phase == GuestPhase::Joined {
@@ -2120,5 +2147,113 @@ mod tests {
         assert_eq!(h.queue_op(OpKind::Replace { items: bad }), Err(QueueError::InvalidItem));
         let bad = vec![QueueItem { item_id: "a\"b".into(), track_id: "t".into() }];
         assert_eq!(h.queue_op(OpKind::Replace { items: bad }), Err(QueueError::InvalidItem));
+    }
+
+    #[test]
+    fn rate_limited_reconnecting_hello_retries_and_joins() {
+        let mut h = HostSession::new("Host".into(), 0);
+        let mut g = GuestSession::new(h.secret.clone(), "Guest".into(), 0);
+        // First connection's Hello reached the host, but its Welcome was lost.
+        let w1 = h.on_message("g", g.hello(), 0);
+        assert!(matches!(w1.as_slice(), [Out { msg: Msg::Welcome { .. }, .. }]));
+        assert_eq!(*g.phase(), GuestPhase::Joining);
+
+        // Guest reconnects within RESYNC_MIN_NS while the old connection is still open:
+        // host drops the Hello silently.
+        let t_reconn = 100 * MS;
+        let msgs = g.on_reconnect(t_reconn);
+        for m in msgs {
+            assert!(h.on_message("g", m, t_reconn).is_empty(), "rate-limited Hello is dropped");
+        }
+        assert_eq!(*g.phase(), GuestPhase::Joining);
+
+        // Even if heartbeats arrive while Joining, they are ignored and do not prevent retry.
+        let (out, ev) = g.on_message(Msg::Heartbeat { host_mono_ns: t_reconn + 200 * MS }, t_reconn + 200 * MS);
+        assert!(out.is_empty() && ev.is_empty());
+
+        // No retry before HELLO_RETRY_NS.
+        let (out, ev) = g.tick(t_reconn + HELLO_RETRY_NS - MS);
+        assert!(out.is_empty() && ev.is_empty());
+
+        // At HELLO_RETRY_NS (> RESYNC_MIN_NS) the guest retries Hello and gets welcomed.
+        let (mut out, ev) = g.tick(t_reconn + HELLO_RETRY_NS);
+        assert!(ev.is_empty());
+        assert_eq!(out.len(), 1);
+        let retry = out.pop().expect("retry hello");
+        assert!(matches!(retry, Msg::Hello { .. }));
+
+        let mut replies = h.on_message("g", retry, t_reconn + HELLO_RETRY_NS);
+        assert_eq!(replies.len(), 1);
+        let welcome = replies.pop().expect("welcome").msg;
+        assert!(matches!(welcome, Msg::Welcome { .. }));
+
+        let (_, ev) = g.on_message(welcome, t_reconn + HELLO_RETRY_NS + MS);
+        assert_eq!(*g.phase(), GuestPhase::Joined);
+        assert!(matches!(ev.first(), Some(GuestEvent::Joined { host_name }) if host_name == "Host"));
+
+        // After Welcome, normal ping burst begins on the next tick.
+        let (out, _) = g.tick(t_reconn + HELLO_RETRY_NS + 2 * MS);
+        assert!(out.iter().any(|m| matches!(m, Msg::Ping { .. })), "{out:?}");
+    }
+
+    #[test]
+    fn pre_join_heartbeats_do_not_prevent_host_timeout() {
+        let mut g = GuestSession::new("sec".into(), "Guest".into(), 0);
+        let mut retries = 0;
+        let mut t = 0;
+        while t < HOST_TIMEOUT_NS {
+            t += 500 * MS;
+            if t % HEARTBEAT_NS == 0 {
+                let (out, ev) = g.on_message(Msg::Heartbeat { host_mono_ns: t }, t);
+                assert!(out.is_empty() && ev.is_empty());
+            }
+            let (out, ev) = g.tick(t);
+            assert!(ev.is_empty(), "must not time out before HOST_TIMEOUT_NS at {t}");
+            retries += out.iter().filter(|m| matches!(m, Msg::Hello { .. })).count();
+        }
+        assert!(retries > 0, "guest retried Hello while Joining");
+        assert_eq!(*g.phase(), GuestPhase::Joining);
+
+        // One more tick past HOST_TIMEOUT_NS ends cleanly despite the heartbeats.
+        let (out, ev) = g.tick(HOST_TIMEOUT_NS + MS);
+        assert!(out.is_empty());
+        assert_eq!(ev, vec![GuestEvent::Ended(EndReason::HostLost)]);
+        assert_eq!(*g.phase(), GuestPhase::Ended(EndReason::HostLost));
+        assert!(g.tick(HOST_TIMEOUT_NS + 2 * HELLO_RETRY_NS).0.is_empty());
+    }
+
+    #[test]
+    fn joined_guest_rate_limited_reconnect_retries_hello_without_burning_ping_burst() {
+        let mut w = World::new(0, MS);
+        w.host.queue_op(OpKind::Replace { items: items(2) }).expect("replace");
+        w.join(10 * S);
+        assert_eq!(*w.guest.phase(), GuestPhase::Joined);
+        w.events.clear();
+
+        // Guest reconnects within RESYNC_MIN_NS while the old connection is still in host.guests.
+        let t_reconn = 10 * S + 100 * MS;
+        let msgs = w.guest.on_reconnect(t_reconn);
+        for m in msgs {
+            assert!(w.host.on_message("g", m, t_reconn).is_empty(), "rate-limited");
+        }
+
+        // Before HELLO_RETRY_NS, ticks neither retry Hello nor burn the ping burst.
+        for i in 1..=6 {
+            let (out, ev) = w.guest.tick(t_reconn + i * BURST_INTERVAL_NS);
+            assert!(out.is_empty() && ev.is_empty(), "unexpected output before Welcome: {out:?}");
+        }
+        // Stray heartbeats do not prevent timeout or clear the retry wait.
+        let (out, ev) = w.guest.on_message(Msg::Heartbeat { host_mono_ns: t_reconn + 500 * MS }, t_reconn + 500 * MS);
+        assert!(out.is_empty() && ev.is_empty());
+
+        // At HELLO_RETRY_NS, Hello is retried, host sends Welcome, and ping burst runs.
+        w.guest_tick(t_reconn + HELLO_RETRY_NS);
+        assert_eq!(*w.guest.phase(), GuestPhase::Joined);
+        assert!(!w.events.iter().any(|e| matches!(e, GuestEvent::Joined { .. })), "Joined is not emitted twice");
+
+        for i in 1..=BURST_PINGS as i64 {
+            w.guest_tick(t_reconn + HELLO_RETRY_NS + i * BURST_INTERVAL_NS);
+        }
+        assert!(w.guest.clock().offset().is_some(), "full ping burst recalibrated the clock");
     }
 }
