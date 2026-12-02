@@ -146,20 +146,15 @@ final class HandoffHub {
                 let r = try await h.continueHere()
                 // Joined Listen Together meanwhile (the host drives playback now), or
                 // the user started something else: that wins.
-                if gen == generation, !Live.shared.isGuest, !Live.shared.peerOffline, (player.starts, player.plays) == started { play(r) }
+                if gen == generation, !Live.shared.isGuest, (player.starts, player.plays) == started { play(r) }
             } catch {
                 if gen == generation { Chrome.shared.flash("Couldn't continue here") }
             }
             guard gen == generation else { return }
             continuing = false
             // Also when this result was not played: it may be for a track that arrived meanwhile.
-            // Keep pendingUpcoming deferred while peerOffline is true so reconnect can apply it.
-            if Live.shared.isGuest {
-                pendingUpcoming = nil
-            } else if !Live.shared.peerOffline, let u = pendingUpcoming {
-                pendingUpcoming = nil
-                appendUpcoming(u.currentId, u.tracks)
-            }
+            if let u = pendingUpcoming, !Live.shared.isGuest { appendUpcoming(u.currentId, u.tracks) }
+            pendingUpcoming = nil
         }
     }
 
@@ -192,13 +187,6 @@ final class HandoffHub {
         if player.appendUpNext(after: currentId, tracks) { report() }
     }
 
-    /// Applies an Upcoming tail deferred while a Listen Together peer was unreachable.
-    func flushPendingUpcoming() {
-        guard !continuing, !Live.shared.isGuest, !Live.shared.peerOffline, let u = pendingUpcoming else { return }
-        pendingUpcoming = nil
-        appendUpcoming(u.currentId, u.tracks)
-    }
-
     // MARK: events
 
     /// Events can arrive before `Handoff.start` returns; the core sends each
@@ -209,8 +197,8 @@ final class HandoffHub {
         case .devices(let d): devices = d
         case .elsewhere(let other): elsewhere = other
         case .arrived(let r):
-            // A Listen Together guest follows its host; a locked host also waits for reconnect.
-            guard !Live.shared.isGuest, !Live.shared.peerOffline else { return }
+            // A Listen Together guest follows its host.
+            guard !Live.shared.isGuest else { return }
             play(r)
             Chrome.shared.flash("Continued from \(Self.name(r.from))")
         case .movedTo(let d):
@@ -219,7 +207,7 @@ final class HandoffHub {
             Chrome.shared.flash("Playing on \(Self.name(d))")
         case .upcoming(let currentId, let tracks):
             guard !Live.shared.isGuest else { return }
-            if continuing || Live.shared.peerOffline { pendingUpcoming = (currentId, tracks) } else { appendUpcoming(currentId, tracks) }
+            if continuing { pendingUpcoming = (currentId, tracks) } else { appendUpcoming(currentId, tracks) }
         }
     }
 

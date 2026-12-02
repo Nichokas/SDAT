@@ -131,7 +131,7 @@ object Handoff {
                 val r = h.continueHere()
                 // Joined Listen Together meanwhile (the host drives playback now), or
                 // the user started, paused or resumed something: that wins.
-                if (gen == generation && !Live.isGuest && !Live.peerOffline && player.entry == entry && player.controls == controls) play(r)
+                if (gen == generation && !Live.isGuest && player.entry == entry && player.controls == controls) play(r)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -141,10 +141,8 @@ object Handoff {
                 if (gen == generation) {
                     continuing = false
                     // Also when this result was not played: an Arrived that superseded it may own the held tracks.
-                    // If peerOffline is active, append() retains pendingUpcoming until reconnect.
-                    val pending = pendingUpcoming
+                    pendingUpcoming?.let(::append)
                     pendingUpcoming = null
-                    pending?.let(::append)
                 }
             }
         }
@@ -177,20 +175,7 @@ object Handoff {
 
     /** The report this queue edit sends is what the core waits for. */
     private fun append(u: HandoffEvent.Upcoming) {
-        if (Live.isGuest) return
-        if (Live.peerOffline) {
-            pendingUpcoming = u
-            return
-        }
-        player.appendUpNext(u.currentId, u.tracks)
-    }
-
-    /** Applies an Upcoming tail deferred while a Listen Together peer was unreachable. */
-    fun flushPendingUpcoming() {
-        if (continuing || Live.isGuest || Live.peerOffline) return
-        val pending = pendingUpcoming ?: return
-        pendingUpcoming = null
-        append(pending)
+        if (!Live.isGuest) player.appendUpNext(u.currentId, u.tracks)
     }
 
     private fun handle(e: HandoffEvent, gen: Int) {
@@ -198,8 +183,8 @@ object Handoff {
         when (e) {
             is HandoffEvent.Devices -> devices = e.devices
             is HandoffEvent.Elsewhere -> elsewhere = e.elsewhere
-            // A guest's playback is the host's to drive; a locked host also waits for reconnect.
-            is HandoffEvent.Arrived -> if (!Live.isGuest && !Live.peerOffline) {
+            // A guest's playback is the host's to drive.
+            is HandoffEvent.Arrived -> if (!Live.isGuest) {
                 play(e.resume)
                 Chrome.flash("Continued from ${e.resume.from.label}")
             }

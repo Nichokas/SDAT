@@ -134,7 +134,6 @@ final class Live {
     func resumeDeferredWork() {
         guard !peerOffline else { return }
         if !hostEnqueue.isEmpty, host?.guestControl() == true { pumpHostEnqueue() }
-        HandoffHub.shared.flushPendingUpcoming()
     }
 
     func notifyHostChange() {
@@ -179,7 +178,6 @@ final class Live {
         player.liveEngine.liveEnded()
         invite = nil; guests = []; upNext = []; reconnecting = false; peersUnreachable = false
         mode = m
-        HandoffHub.shared.flushPendingUpcoming()
     }
 
     private func run(every secs: Double, _ tick: @escaping @MainActor (Live) -> Void) {
@@ -273,7 +271,14 @@ final class Live {
     /// Host: applies an accepted guest command through the normal player path;
     /// the regular host tick then publishes the result to every guest.
     fileprivate func guestCommand(_ cmd: LiveCommand, generation gen: Int) {
-        guard gen == generation, let host, host.guestControl(), !peerOffline else { return }
+        guard gen == generation, let host, host.guestControl() else { return }
+        if case .enqueue(let ids) = cmd {
+            // Queue requests defer inside hostEnqueue while peerOffline instead of being lost.
+            hostEnqueue += ids.map { (enqueueEpoch, $0, false) }
+            pumpHostEnqueue()
+            return
+        }
+        guard !peerOffline else { return }
         switch cmd {
         case .play:
             if !player.isPlaying { player.toggle() }
@@ -287,15 +292,13 @@ final class Live {
         case .seek(let ms):
             player.seek(to: Double(max(ms, 0)) / 1000)
             hostTick()
-        case .enqueue(let ids):
-            hostEnqueue += ids.map { (enqueueEpoch, $0, false) }
-            pumpHostEnqueue()
+        case .enqueue: break
         }
     }
 
-    /// Host: a guest's Play Next (accepted only while control is on).
+    /// Host: a guest's Play Next (accepted only while control is on; defers while peerOffline).
     fileprivate func guestPlayNext(_ ids: [String], generation gen: Int) {
-        guard gen == generation, let host, host.guestControl(), !peerOffline else { return }
+        guard gen == generation, let host, host.guestControl() else { return }
         hostEnqueue += ids.map { (enqueueEpoch, $0, true) }
         pumpHostEnqueue()
     }

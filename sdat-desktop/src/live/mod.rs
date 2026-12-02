@@ -374,7 +374,18 @@ pub fn set_allow_guest_control(allowed: bool) {
 /// the usual queue and playback publishing then updates every guest.
 fn apply_guest_command(c: &HostCommand) {
     let Some(h) = host() else { return };
-    if !h.guest_control() || peer_offline().get() {
+    if !h.guest_control() {
+        return;
+    }
+    if let GuestCommand::Enqueue { track_ids } = &c.cmd {
+        log::info!("applying a Listen Together guest command peer={} cmd={:?}", c.peer, c.cmd);
+        // A Play Next takes its place in line now, like the host's own; pumping defers while peer_offline.
+        let ticket = c.next.then(player::play_next_ticket);
+        HOST_ENQUEUE.with(|q| q.borrow_mut().push_back((current_generation(), track_ids.clone(), ticket)));
+        pump_host_enqueue();
+        return;
+    }
+    if peer_offline().get() {
         return;
     }
     log::info!("applying a Listen Together guest command peer={} cmd={:?}", c.peer, c.cmd);
@@ -386,13 +397,7 @@ fn apply_guest_command(c: &HostCommand) {
         GuestCommand::Seek { position_ms } => {
             let _ = player::seek_to_position(Duration::from_millis(u64::try_from(*position_ms).unwrap_or(0)), true);
         }
-        GuestCommand::Enqueue { track_ids } => {
-            // A Play Next takes its place in line now, like the host's own.
-            let ticket = c.next.then(player::play_next_ticket);
-            HOST_ENQUEUE.with(|q| q.borrow_mut().push_back((current_generation(), track_ids.clone(), ticket)));
-            pump_host_enqueue();
-        }
-        GuestCommand::Unknown => {}
+        GuestCommand::Enqueue { .. } | GuestCommand::Unknown => {}
     }
 }
 

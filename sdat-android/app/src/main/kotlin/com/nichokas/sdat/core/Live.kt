@@ -145,7 +145,6 @@ object Live {
     internal fun resumeDeferredWork() {
         if (peerOffline) return
         if (hostEnqueue.isNotEmpty() && host?.guestControl() == true) pumpHostEnqueue()
-        Handoff.flushPendingUpcoming()
     }
 
     val active get() = mode.active
@@ -275,7 +274,6 @@ object Live {
         upNext = emptyList()
         reach = LiveReach()
         mode = m
-        Handoff.flushPendingUpcoming()
     }
 
     private fun newSession() = CoroutineScope(SupervisorJob() + Dispatchers.Main).also { session = it }
@@ -330,7 +328,14 @@ object Live {
 
     /** Host: applies an accepted guest command through the normal player path; the host tick publishes the result. */
     private fun guestCommand(cmd: LiveCommand, gen: Int) {
-        if (gen != generation || host?.guestControl() != true || peerOffline) return
+        if (gen != generation || host?.guestControl() != true) return
+        if (cmd is LiveCommand.Enqueue) {
+            // Queue requests defer inside hostEnqueue while peerOffline instead of being lost.
+            cmd.trackIds.forEach { hostEnqueue.addLast(it to false) }
+            pumpHostEnqueue()
+            return
+        }
+        if (peerOffline) return
         when (cmd) {
             LiveCommand.Play -> {
                 if (!player.playing) player.toggle()
@@ -348,16 +353,13 @@ object Live {
                 player.seek(maxOf(cmd.positionMs, 0) / 1000.0)
                 hostTick()
             }
-            is LiveCommand.Enqueue -> {
-                cmd.trackIds.forEach { hostEnqueue.addLast(it to false) }
-                pumpHostEnqueue()
-            }
+            is LiveCommand.Enqueue -> {}
         }
     }
 
-    /** Host: a guest's Play Next (accepted only while control is on). */
+    /** Host: a guest's Play Next (accepted only while control is on; defers while peerOffline). */
     private fun guestPlayNext(ids: List<String>, gen: Int) {
-        if (gen != generation || host?.guestControl() != true || peerOffline) return
+        if (gen != generation || host?.guestControl() != true) return
         ids.forEach { hostEnqueue.addLast(it to true) }
         pumpHostEnqueue()
     }
