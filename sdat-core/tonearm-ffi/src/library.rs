@@ -4,6 +4,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tonearm_core::service::{self, Paginator, SearchTarget};
+use tonearm_core::sort::Order;
 use tonearm_core::{api, discover, explore, model, state};
 
 use crate::convert::tracks;
@@ -53,7 +54,7 @@ pub async fn home_mixes() -> Result<Vec<Mix>, FfiError> {
 /// Songs of a mix or playlist.
 #[uniffi::export]
 pub fn playlist_tracks(id: String) -> Arc<TrackPager> {
-    TrackPager::new(service::get_playlist_tracks(&id))
+    TrackPager::new(service::get_playlist_tracks(&id, None))
 }
 
 // ---- Search
@@ -110,15 +111,15 @@ pub fn collection_tracks() -> Arc<TrackPager> {
 }
 #[uniffi::export]
 pub fn collection_albums() -> Arc<AlbumPager> {
-    AlbumPager::new(service::user_collection_albums("me"))
+    AlbumPager::new(service::user_collection_albums("me", Order::default()))
 }
 #[uniffi::export]
 pub fn collection_artists() -> Arc<ArtistPager> {
-    ArtistPager::new(service::user_collection_artists("me"))
+    ArtistPager::new(service::user_collection_artists("me", Order::default()))
 }
 #[uniffi::export]
 pub fn collection_playlists() -> Arc<PlaylistPager> {
-    PlaylistPager::new(service::user_collection_playlists("me"))
+    PlaylistPager::new(service::user_collection_playlists("me", Order::default()))
 }
 
 // ---- Album / Playlist / Artist

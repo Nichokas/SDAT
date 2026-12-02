@@ -18,6 +18,7 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
 use super::{legacy, openapi};
+use crate::sort::{CollectionKey, Order, TrackSort};
 
 pub const CLIENT_VERSION: &str = "2025.12.13";
 pub const UNAUTHENTICATED_CLIENT_ID: &str = "txNoH4kkV41MfH25";
@@ -694,25 +695,20 @@ fn relationship_q(cursor: &str, include: &[&str]) -> Vec<(&'static str, String)>
 pub fn album_items(id: &str, cursor: &str, include: &[&str]) -> Result<openapi::Relationships> {
     relationship(&format!("/v2/albums/{id}/relationships/items"), cursor, include)
 }
-pub fn playlist_items(id: &str, cursor: &str, include: &[&str]) -> Result<openapi::Relationships> {
-    relationship(&format!("/v2/playlists/{id}/relationships/items"), cursor, include)
+/// `None` is the playlist's own order.
+pub fn playlist_items(id: &str, order: Option<Order<TrackSort>>, cursor: &str, include: &[&str]) -> Result<openapi::Relationships> {
+    let mut q = relationship_q(cursor, include);
+    q.extend(order.map(|o| ("sort", o.to_string())));
+    get_json(&openapi(&format!("/v2/playlists/{id}/relationships/items")), &q)
 }
 pub fn track_radio(id: &str, cursor: &str, include: &[&str]) -> Result<openapi::Relationships> {
     relationship(&format!("/v2/tracks/{id}/relationships/radio"), cursor, include)
 }
-pub fn user_collection_items(kind: &str, user_id: &str, cursor: &str, include: &[&str]) -> Result<openapi::Relationships> {
-    // kind: Tracks | Albums | Artists | Playlists
-    relationship(&format!("/v2/userCollection{kind}/{user_id}/relationships/items"), cursor, include)
-}
-
-/// Like [`user_collection_items`] with an explicit `sort` (e.g. `-addedAt`).
-pub fn user_collection_items_sorted(kind: &str, user_id: &str, cursor: &str, include: &[&str], sort: &str) -> Result<openapi::Relationships> {
-    let mut q = vec![("sort", sort.to_string())];
-    if !cursor.is_empty() {
-        q.push(("page[cursor]", cursor.to_string()));
-    }
-    q.extend(include_q(include));
-    get_json(&openapi(&format!("/v2/userCollection{kind}/{user_id}/relationships/items")), &q)
+/// A page of the collection that `K` sorts.
+pub fn user_collection_items<K: CollectionKey>(user_id: &str, order: Order<K>, cursor: &str, include: &[&str]) -> Result<openapi::Relationships> {
+    let mut q = vec![("sort", order.to_string())];
+    q.extend(relationship_q(cursor, include));
+    get_json(&openapi(&format!("/v2/userCollection{}/{user_id}/relationships/items", K::COLLECTION)), &q)
 }
 
 fn search_json<T: DeserializeOwned>(path: &str, query: &[(&str, String)], operation: &str) -> Result<T> {

@@ -17,6 +17,7 @@ use crate::ui::components::tracklist::{Col, TrackList};
 use crate::ui::components::{self as comp, RowTitle, media_card, tracklist_header};
 use crate::ui::dsl::{W, vstack, label, spacing, hstack, clamp, spacer};
 use crate::{api, imgutil, player, secrets};
+use tonearm_core::sort::{AlbumSort, ArtistSort, Order, PlaylistSort, TrackSort};
 
 pub fn register() {
     router::register("home", |_| home());
@@ -630,7 +631,7 @@ async fn album(id: String) -> Response {
 
 async fn playlist(id: String) -> Response {
     let i = id.clone();
-    let tracklist = glib::spawn_future_local(paginated_tracklist_page(service::get_playlist_tracks(&id), std_columns(), 30, Some(cache::Job::Playlist(id.clone())), None));
+    let tracklist = glib::spawn_future_local(paginated_tracklist_page(service::get_playlist_tracks(&id, None), std_columns(), 30, Some(cache::Job::Playlist(id.clone())), None));
     let p = match api::run(move || service::get_playlist(&i)).await {
         Ok(p) => p,
         Err(e) => return Response::from_error(tr("Playlist"), e),
@@ -1036,10 +1037,10 @@ async fn my_collection() -> Response {
     if let Some(r) = collection_auth() {
         return r;
     }
-    let ar = api::run(|| api::user_collection_items("Artists", "me", "", &["items.profileArt"]));
-    let al = api::run(|| api::user_collection_items("Albums", "me", "", &["items.coverArt"]));
-    let pl = api::run(|| api::user_collection_items("Playlists", "me", "", &["items.coverArt"]));
-    let tr_ = api::run(|| api::user_collection_items("Tracks", "me", "", &["items.artists", "items.albums.coverArt"]));
+    let ar = api::run(|| api::user_collection_items("me", Order::<ArtistSort>::default(), "", &["items.profileArt"]));
+    let al = api::run(|| api::user_collection_items("me", Order::<AlbumSort>::default(), "", &["items.coverArt"]));
+    let pl = api::run(|| api::user_collection_items("me", Order::<PlaylistSort>::default(), "", &["items.coverArt"]));
+    let tr_ = api::run(|| api::user_collection_items("me", Order::<TrackSort>::default(), "", &["items.artists", "items.albums.coverArt"]));
     let res = async { Ok::<_, anyhow::Error>((ar.await?, al.await?, pl.await?, tr_.await?)) }.await;
     let (ar, al, pl, tr_) = match res {
         Ok(v) => v,
@@ -1093,7 +1094,7 @@ async fn my_albums() -> Response {
     if let Some(r) = collection_auth() {
         return r;
     }
-    match paginated_media_card_page(service::user_collection_albums("me"), media_card::album).await {
+    match paginated_media_card_page(service::user_collection_albums("me", Order::default()), media_card::album).await {
         Ok(v) => Response::new(tr("My Albums"), v),
         Err(e) => Response::from_error(tr("My Albums"), e),
     }
@@ -1102,7 +1103,7 @@ async fn my_artists() -> Response {
     if let Some(r) = collection_auth() {
         return r;
     }
-    match paginated_media_card_page(service::user_collection_artists("me"), media_card::artist).await {
+    match paginated_media_card_page(service::user_collection_artists("me", Order::default()), media_card::artist).await {
         Ok(v) => Response::new(tr("My Artists"), v),
         Err(e) => Response::from_error(tr("My Artists"), e),
     }
@@ -1111,7 +1112,7 @@ async fn my_playlists() -> Response {
     if let Some(r) = collection_auth() {
         return r;
     }
-    match paginated_media_card_page(service::user_collection_playlists("me"), media_card::playlist).await {
+    match paginated_media_card_page(service::user_collection_playlists("me", Order::default()), media_card::playlist).await {
         Ok(v) => Response::new(tr("My Playlists"), v),
         Err(e) => Response::from_error(tr("My Playlists"), e),
     }

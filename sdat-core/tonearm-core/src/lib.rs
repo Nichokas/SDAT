@@ -31,6 +31,7 @@ pub mod playqueue;
 pub mod scrobbling;
 pub mod service;
 pub mod signals;
+pub mod sort;
 pub mod spotify;
 pub mod spotify_import;
 pub mod state;

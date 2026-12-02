@@ -15,6 +15,7 @@ pub use tonearm_core::cache::*;
 use crate::model::Track;
 use crate::service::{self, Paginator};
 use crate::api;
+use tonearm_core::sort::Order;
 
 /// Full track list for `job`: from the cache, or fetched with foreground priority
 /// (and then cached).
@@ -51,7 +52,7 @@ impl Job {
     }
     pub fn paginator(&self) -> Paginator<Track> {
         match self {
-            Job::Playlist(id) => service::get_playlist_tracks(id),
+            Job::Playlist(id) => service::get_playlist_tracks(id, None),
             Job::Album(id) => service::get_album_tracks(id),
             Job::FavouriteTracks => service::user_collection_tracks("me"),
         }
@@ -184,7 +185,7 @@ pub fn start_prefetch() {
         }
         let mut queue = Queue::default();
         queue.push(Job::FavouriteTracks);
-        match api::run(|| service::user_collection_playlists("me").get_all()).await {
+        match api::run(|| service::user_collection_playlists("me", Order::default()).get_all()).await {
             Ok(ps) => ps.iter().for_each(|p| queue.push(Job::Playlist(p.info.id.clone()))),
             Err(e) => log::debug!("prefetch: playlists list failed error={e:#}"),
         }
@@ -192,7 +193,7 @@ pub fn start_prefetch() {
             clear_started_if_current(epoch);
             return;
         }
-        match api::run(|| service::user_collection_albums("me").get_all()).await {
+        match api::run(|| service::user_collection_albums("me", Order::default()).get_all()).await {
             Ok(al) => al.iter().for_each(|a| queue.push(Job::Album(a.info.id.clone()))),
             Err(e) => log::debug!("prefetch: albums list failed error={e:#}"),
         }
