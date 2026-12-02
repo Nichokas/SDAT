@@ -72,6 +72,10 @@ final class KeychainTokenStore: TokenStore, @unchecked Sendable {
         return StoredSession(refreshToken: refresh, userId: Keychain.get(Self.legacyUserKey) ?? "")
     }
 
+    func credentials() -> LoginTokens? {
+        readSession().map { LoginTokens(refreshToken: $0.refreshToken, userId: $0.userId) }
+    }
+
     func refreshToken() -> String? { readSession()?.refreshToken }
     func userId() -> String? { readSession()?.userId }
 

@@ -15,6 +15,8 @@ pub trait TokenStore: Send + Sync {
     fn refresh_token(&self) -> Option<String>;
     /// TIDAL user id, `None` when signed out.
     fn user_id(&self) -> Option<String>;
+    /// Both fields from the same stored session.
+    fn credentials(&self) -> Option<LoginTokens>;
 }
 
 /// Settings kept by the app (`UserDefaults`).
@@ -31,8 +33,11 @@ impl auth::TokenStore for Tokens {
     fn has_refresh_token(&self) -> bool {
         self.0.refresh_token().is_some_and(|t| !t.is_empty())
     }
-    fn get_refresh_token(&self) -> String {
-        self.0.refresh_token().unwrap_or_default()
+    fn credentials(&self) -> Option<auth::UserCredentials> {
+        self.0.credentials().filter(|t| !t.refresh_token.is_empty()).map(|t| auth::UserCredentials {
+            refresh_token: t.refresh_token,
+            user_id: t.user_id,
+        })
     }
     fn user_id(&self) -> String {
         self.0.user_id().unwrap_or_default()

@@ -3,12 +3,21 @@
 
 use std::sync::OnceLock;
 
+/// Refresh token and user id from the same stored session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserCredentials {
+    /// A nonempty TIDAL refresh token.
+    pub refresh_token: String,
+    /// May be empty for sessions without a known user id.
+    pub user_id: String,
+}
+
 /// Read access to the user's TIDAL credentials.
 pub trait TokenStore: Send + Sync {
     /// Whether a refresh token is stored (signed in).
     fn has_refresh_token(&self) -> bool;
-    /// The stored refresh token, or an empty string.
-    fn get_refresh_token(&self) -> String;
+    /// Reads both fields together, returning None when signed out.
+    fn credentials(&self) -> Option<UserCredentials>;
     /// The signed-in user's id, or an empty string.
     fn user_id(&self) -> String;
 }
@@ -20,8 +29,8 @@ impl TokenStore for SignedOut {
     fn has_refresh_token(&self) -> bool {
         false
     }
-    fn get_refresh_token(&self) -> String {
-        String::new()
+    fn credentials(&self) -> Option<UserCredentials> {
+        None
     }
     fn user_id(&self) -> String {
         String::new()

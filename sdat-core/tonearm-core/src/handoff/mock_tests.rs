@@ -29,8 +29,8 @@ impl TokenStore for SignedIn {
     fn has_refresh_token(&self) -> bool {
         true
     }
-    fn get_refresh_token(&self) -> String {
-        "mock-refresh".into()
+    fn credentials(&self) -> Option<crate::auth::UserCredentials> {
+        Some(crate::auth::UserCredentials { user_id: self.user_id(), refresh_token: "mock-refresh".into() })
     }
     fn user_id(&self) -> String {
         "mock-user".into()
