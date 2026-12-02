@@ -141,8 +141,10 @@ object Handoff {
                 if (gen == generation) {
                     continuing = false
                     // Also when this result was not played: an Arrived that superseded it may own the held tracks.
-                    pendingUpcoming?.let(::append)
+                    // If peerOffline is active, append() retains pendingUpcoming until reconnect.
+                    val pending = pendingUpcoming
                     pendingUpcoming = null
+                    pending?.let(::append)
                 }
             }
         }
@@ -175,7 +177,20 @@ object Handoff {
 
     /** The report this queue edit sends is what the core waits for. */
     private fun append(u: HandoffEvent.Upcoming) {
-        if (!Live.isGuest && !Live.peerOffline) player.appendUpNext(u.currentId, u.tracks)
+        if (Live.isGuest) return
+        if (Live.peerOffline) {
+            pendingUpcoming = u
+            return
+        }
+        player.appendUpNext(u.currentId, u.tracks)
+    }
+
+    /** Applies an Upcoming tail deferred while a Listen Together peer was unreachable. */
+    fun flushPendingUpcoming() {
+        if (continuing || Live.isGuest || Live.peerOffline) return
+        val pending = pendingUpcoming ?: return
+        pendingUpcoming = null
+        append(pending)
     }
 
     private fun handle(e: HandoffEvent, gen: Int) {
@@ -190,7 +205,7 @@ object Handoff {
             }
             // May follow a running Continue here's result, so it waits for that.
             is HandoffEvent.Upcoming -> if (continuing) pendingUpcoming = e else append(e)
-            is HandoffEvent.MovedTo -> if (!Live.isGuest && !Live.peerOffline) {
+            is HandoffEvent.MovedTo -> if (!Live.isGuest) {
                 player.pause()
                 Chrome.flash("Playing on ${e.device.label}")
             }

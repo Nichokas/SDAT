@@ -153,8 +153,13 @@ final class HandoffHub {
             guard gen == generation else { return }
             continuing = false
             // Also when this result was not played: it may be for a track that arrived meanwhile.
-            if let u = pendingUpcoming, !Live.shared.isGuest, !Live.shared.peerOffline { appendUpcoming(u.currentId, u.tracks) }
-            pendingUpcoming = nil
+            // Keep pendingUpcoming deferred while peerOffline is true so reconnect can apply it.
+            if Live.shared.isGuest {
+                pendingUpcoming = nil
+            } else if !Live.shared.peerOffline, let u = pendingUpcoming {
+                pendingUpcoming = nil
+                appendUpcoming(u.currentId, u.tracks)
+            }
         }
     }
 
@@ -187,6 +192,13 @@ final class HandoffHub {
         if player.appendUpNext(after: currentId, tracks) { report() }
     }
 
+    /// Applies an Upcoming tail deferred while a Listen Together peer was unreachable.
+    func flushPendingUpcoming() {
+        guard !continuing, !Live.shared.isGuest, !Live.shared.peerOffline, let u = pendingUpcoming else { return }
+        pendingUpcoming = nil
+        appendUpcoming(u.currentId, u.tracks)
+    }
+
     // MARK: events
 
     /// Events can arrive before `Handoff.start` returns; the core sends each
@@ -202,12 +214,12 @@ final class HandoffHub {
             play(r)
             Chrome.shared.flash("Continued from \(Self.name(r.from))")
         case .movedTo(let d):
-            guard !Live.shared.isGuest, !Live.shared.peerOffline else { return }
+            guard !Live.shared.isGuest else { return }
             player.pause()
             Chrome.shared.flash("Playing on \(Self.name(d))")
         case .upcoming(let currentId, let tracks):
-            guard !Live.shared.isGuest, !Live.shared.peerOffline else { return }
-            if continuing { pendingUpcoming = (currentId, tracks) } else { appendUpcoming(currentId, tracks) }
+            guard !Live.shared.isGuest else { return }
+            if continuing || Live.shared.peerOffline { pendingUpcoming = (currentId, tracks) } else { appendUpcoming(currentId, tracks) }
         }
     }
 

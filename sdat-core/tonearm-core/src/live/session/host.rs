@@ -181,6 +181,10 @@ impl HostSession {
         self.guests.values().cloned().collect()
     }
 
+    pub fn has_guest(&self, peer: &str) -> bool {
+        self.guests.contains_key(peer)
+    }
+
     pub fn anchor(&self) -> &Anchor {
         &self.anchor
     }
@@ -593,7 +597,12 @@ impl HostSession {
         if self.grace_peers.values().any(|t| now_ns.saturating_sub(*t) <= HOST_TIMEOUT_NS) {
             return true;
         }
-        self.guests.keys().any(|p| self.peer_last_heard_ns.get(p).is_some_and(|t| now_ns.saturating_sub(*t) >= PEER_SILENT_NS))
+        self.guests.keys().any(|p| {
+            self.peer_last_heard_ns.get(p).is_some_and(|t| {
+                let silent = now_ns.saturating_sub(*t);
+                silent >= PEER_SILENT_NS && silent <= HOST_TIMEOUT_NS
+            })
+        })
     }
 
     /// Host player state changed (play, pause, seek, new track). Coalesced
@@ -642,9 +651,18 @@ impl HostSession {
         }
     }
 
-    /// Call about every 250 ms: heartbeats, debounced anchors, and reconnect grace expiry.
+    /// Call about every 250 ms: heartbeats, debounced anchors, and silent/grace peer expiry.
     pub fn tick(&mut self, now_ns: i64) -> Vec<Out> {
         self.grace_peers.retain(|_, t| now_ns.saturating_sub(*t) <= HOST_TIMEOUT_NS);
+        let expired: Vec<String> = self
+            .peer_last_heard_ns
+            .iter()
+            .filter_map(|(p, t)| (now_ns.saturating_sub(*t) > HOST_TIMEOUT_NS).then(|| p.clone()))
+            .collect();
+        for p in expired {
+            self.guests.remove(&p);
+            self.peer_last_heard_ns.remove(&p);
+        }
         let mut out = Vec::new();
         if self.pending_anchor && now_ns - self.last_anchor_sent_ns >= DEBOUNCE_NS {
             out.extend(self.flush_anchor(now_ns));

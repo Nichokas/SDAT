@@ -224,6 +224,9 @@ fn refresh_peer_offline() {
     let offline = state::peer_offline(&phase().get(), PEERS_UNREACHABLE.with(Cell::get), crate::connectivity::online().get());
     if peer_offline().get() != offline {
         peer_offline().set(offline);
+        if !offline && HOST_ENQUEUE.with(|q| !q.borrow().is_empty()) {
+            pump_host_enqueue();
+        }
     }
 }
 
@@ -396,32 +399,56 @@ fn apply_guest_command(c: &HostCommand) {
 /// `true` while the host session that accepted a guest request is still
 /// live and still lets guests control playback.
 pub(crate) fn guest_request_still_valid(generation: u64) -> bool {
-    generation == current_generation() && host().is_some_and(|h| h.guest_control()) && !peer_offline().get()
+    generation == current_generation() && host().is_some_and(|h| h.guest_control())
 }
 
 /// Host: fetches queued guest tracks one at a time, so they land in the
 /// order they were sent and a busy guest can't flood the API workers, and
-/// drops them once the session ends or control is turned off.
+/// drops them once the session ends or control is turned off. Pauses without
+/// discarding accepted tracks while a peer is temporarily unreachable.
 fn pump_host_enqueue() {
-    if HOST_ENQUEUE_BUSY.with(|b| b.replace(true)) {
+    if peer_offline().get() || HOST_ENQUEUE_BUSY.with(|b| b.replace(true)) {
         return;
     }
     glib::spawn_future_local(async {
-        while let Some((generation, ids, ticket)) = HOST_ENQUEUE.with(|q| q.borrow_mut().pop_front()) {
+        loop {
+            if peer_offline().get() {
+                break;
+            }
+            let Some((generation, ids, mut ticket)) = HOST_ENQUEUE.with(|q| q.borrow_mut().pop_front()) else {
+                break;
+            };
             let mut tracks = Vec::new();
-            for id in ids {
+            let mut deferred = false;
+            for (idx, id) in ids.iter().enumerate() {
                 if !guest_request_still_valid(generation) {
                     break;
                 }
+                if peer_offline().get() {
+                    let rest = if ticket.is_some() { ids.clone() } else { ids[idx..].to_vec() };
+                    HOST_ENQUEUE.with(|q| q.borrow_mut().push_front((generation, rest, ticket.take())));
+                    deferred = true;
+                    break;
+                }
                 let fetch_id = id.clone();
-                match crate::api::run(move || crate::service::get_track(&fetch_id)).await {
+                let res = crate::api::run(move || crate::service::get_track(&fetch_id)).await;
+                if peer_offline().get() {
+                    let rest = if ticket.is_some() { ids.clone() } else { ids[idx..].to_vec() };
+                    HOST_ENQUEUE.with(|q| q.borrow_mut().push_front((generation, rest, ticket.take())));
+                    deferred = true;
+                    break;
+                }
+                match res {
                     Ok(track) if ticket.is_some() => tracks.push(track),
                     Ok(track) if guest_request_still_valid(generation) => player::add_tracklist_to_user_queue(vec![track]),
                     Ok(_) => {}
                     Err(e) => log::warn!("failed to queue a guest track id={id} error={e}"),
                 }
             }
-            if let Some(ticket) = ticket {
+            if deferred {
+                break;
+            }
+            if let Some(ticket) = ticket.take() {
                 // Completed even when dropped, so later Play Next requests aren't held up.
                 player::complete_play_next(ticket, tracks, Some(generation));
             }

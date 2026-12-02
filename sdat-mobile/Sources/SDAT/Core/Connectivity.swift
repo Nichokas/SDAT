@@ -29,6 +29,7 @@ final class Connectivity {
         // Failures seen on the previous network say nothing about this one; the next failed call sets them again.
         if satisfied { resetServiceHealth() }
         online = satisfied
+        if satisfied { Live.shared.resumeDeferredWork() }
         poll()
     }
 

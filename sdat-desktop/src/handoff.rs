@@ -58,6 +58,12 @@ fn handoff() -> Option<Arc<Handoff>> {
 /// Runs while signed in. Call once, on the main thread.
 pub fn init() {
     install_hooks();
+    crate::live::peer_offline().on_lazy(|offline| {
+        if !*offline {
+            apply_upcoming();
+        }
+        CONTINUE
+    });
     state::signed_in_changed().on(|signed_in| {
         if *signed_in {
             start();
@@ -181,9 +187,10 @@ fn on_event(ev: HandoffEvent) {
                 banner().set(e);
             }
         }
-        // A Listen Together guest follows its host; a locked host also waits for reconnect.
-        HandoffEvent::Arrived(_) | HandoffEvent::MovedTo(_) | HandoffEvent::Upcoming(_)
-            if crate::live::is_guest() || crate::live::peer_offline().get() => {}
+        // A Listen Together guest follows its host.
+        HandoffEvent::Arrived(_) | HandoffEvent::MovedTo(_) | HandoffEvent::Upcoming(_) if crate::live::is_guest() => {}
+        // A locked host defers starting an incoming takeover while its peer is unreachable.
+        HandoffEvent::Arrived(_) if crate::live::peer_offline().get() => {}
         HandoffEvent::Arrived(r) => {
             let from = name(&r.from);
             forget_resume();
@@ -248,10 +255,14 @@ fn upcoming_step(continuing: bool, owned: bool, loaded: bool, alone: bool) -> St
 }
 
 fn apply_upcoming() {
-    let Some(u) = UPCOMING.with(RefCell::take) else { return };
-    if crate::live::is_guest() || crate::live::peer_offline().get() {
+    if crate::live::is_guest() {
+        UPCOMING.with(RefCell::take);
         return;
     }
+    if crate::live::peer_offline().get() {
+        return;
+    }
+    let Some(u) = UPCOMING.with(RefCell::take) else { return };
     let (owned, loaded) = RESUMED.with(|r| match r.borrow().as_ref() {
         Some(r) if r.id == u.current && r.generation == player::list_generation() => (true, r.loaded),
         _ => (false, false),

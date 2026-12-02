@@ -1422,9 +1422,16 @@ fn host_peers_unreachable_tracks_silence_drop_grace_and_clean_bye() {
     assert!(!h.peers_unreachable(drop_at + 6 * S));
 
     // If a dropped guest never returns past HOST_TIMEOUT_NS, tick expires grace and unlocks.
-    let _ = h.on_message("p1", hello, 200 * S);
+    let _ = h.on_message("p1", hello.clone(), 200 * S);
     h.peer_dropped("p1", 200 * S);
     assert!(h.peers_unreachable(200 * S + HOST_TIMEOUT_NS));
     let _ = h.tick(200 * S + HOST_TIMEOUT_NS + S);
     assert!(!h.peers_unreachable(200 * S + HOST_TIMEOUT_NS + S));
+
+    // A connected guest that stops speaking past HOST_TIMEOUT_NS also expires on tick and unlocks.
+    let _ = h.on_message("p1", hello, 400 * S);
+    assert!(h.peers_unreachable(400 * S + PEER_SILENT_NS));
+    let _ = h.tick(400 * S + HOST_TIMEOUT_NS + S);
+    assert!(h.guests().is_empty());
+    assert!(!h.peers_unreachable(400 * S + HOST_TIMEOUT_NS + S));
 }

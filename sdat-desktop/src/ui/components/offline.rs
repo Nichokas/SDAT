@@ -270,12 +270,16 @@ fn segments(d: &str) -> Vec<(char, Vec<f64>)> {
     out
 }
 
+fn is_relative_svg_cmd(cmd: char) -> bool {
+    cmd.is_ascii_lowercase()
+}
+
 /// Traces an SVG path in a 24×24 view box: M L H V C S Z, absolute and relative.
 fn svg_path(cr: &cairo::Context, d: &str) {
     let (mut cur, mut start, mut control) = ((0.0, 0.0), (0.0, 0.0), None::<(f64, f64)>);
     for (cmd, args) in segments(d) {
         let lower = cmd.to_ascii_lowercase();
-        let relative = cmd != lower;
+        let relative = is_relative_svg_cmd(cmd);
         let arity = match lower {
             'm' | 'l' => 2,
             'h' | 'v' => 1,
@@ -341,6 +345,14 @@ mod tests {
     #[test]
     fn nothing_shows_while_everything_is_reachable() {
         assert_eq!(offline_services(true, HEALTHY, false, &|_| true), Vec::new());
+    }
+
+    #[test]
+    fn svg_lowercase_commands_are_relative_and_uppercase_absolute() {
+        assert!(is_relative_svg_cmd('l'));
+        assert!(is_relative_svg_cmd('m'));
+        assert!(!is_relative_svg_cmd('L'));
+        assert!(!is_relative_svg_cmd('M'));
     }
 
     #[test]

@@ -27,6 +27,7 @@ object Connectivity {
                 online = true
                 // Failures seen on the previous network say nothing about this one; the next failed call sets them again.
                 resetServiceHealth()
+                Live.resumeDeferredWork()
             }
 
             override fun onLost(network: Network) {

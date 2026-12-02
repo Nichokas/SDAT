@@ -139,6 +139,13 @@ object Live {
         upNextFailedAt = 0L
         refreshUpNext()
         player.refreshLiveCache()
+        resumeDeferredWork()
+    }
+
+    internal fun resumeDeferredWork() {
+        if (peerOffline) return
+        if (hostEnqueue.isNotEmpty() && host?.guestControl() == true) pumpHostEnqueue()
+        Handoff.flushPendingUpcoming()
     }
 
     val active get() = mode.active
@@ -268,6 +275,7 @@ object Live {
         upNext = emptyList()
         reach = LiveReach()
         mode = m
+        Handoff.flushPendingUpcoming()
     }
 
     private fun newSession() = CoroutineScope(SupervisorJob() + Dispatchers.Main).also { session = it }
@@ -297,6 +305,7 @@ object Live {
             is LiveUpdate.Ended -> return finish(mode.after(u))
         }
         mode = mode.after(u)
+        if (u is LiveUpdate.PeersUnreachable || u is LiveUpdate.Guests) resumeDeferredWork()
         if (mode == LiveMode.Joined && (u is LiveUpdate.Joined || u == LiveUpdate.PlaybackChanged)) {
             if (u == LiveUpdate.PlaybackChanged) refreshUpNext()
             follower?.tick()
@@ -360,24 +369,33 @@ object Live {
     }
 
     private fun pumpHostEnqueue() {
-        if (hostEnqueueJob != null) return
+        if (peerOffline || hostEnqueueJob != null) return
         val s = session ?: return
         hostEnqueueJob = s.launch {
-            while (hostEnqueue.isNotEmpty()) {
-                val (id, next) = hostEnqueue.removeFirst()
-                val track = resolve(id) ?: continue
-                val h = host?.takeIf { it.guestControl() && !peerOffline } ?: continue
-                if (next) {
-                    // Publish before asking (playback may have moved on) and after inserting, so the core's Play Next
-                    // run matches the queue.
-                    hostTick()
-                    player.insertUpNext(track, h.playNextOffset(listOf(id)).toInt())
-                    hostTick()
-                } else {
-                    player.addToQueue(listOf(track))
+            try {
+                while (hostEnqueue.isNotEmpty()) {
+                    if (peerOffline) break
+                    val (id, next) = hostEnqueue.removeFirst()
+                    val track = resolve(id)
+                    if (peerOffline) {
+                        hostEnqueue.addFirst(id to next)
+                        break
+                    }
+                    val resolved = track ?: continue
+                    val h = host?.takeIf { it.guestControl() } ?: continue
+                    if (next) {
+                        // Publish before asking (playback may have moved on) and after inserting, so the core's Play Next
+                        // run matches the queue.
+                        hostTick()
+                        player.insertUpNext(resolved, h.playNextOffset(listOf(id)).toInt())
+                        hostTick()
+                    } else {
+                        player.addToQueue(listOf(resolved))
+                    }
                 }
+            } finally {
+                hostEnqueueJob = null
             }
-            hostEnqueueJob = null
         }
     }
 

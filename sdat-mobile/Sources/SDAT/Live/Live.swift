@@ -128,6 +128,13 @@ final class Live {
         failedResolve = nil
         upNextFailedAt = nil
         refreshUpNext()
+        resumeDeferredWork()
+    }
+
+    func resumeDeferredWork() {
+        guard !peerOffline else { return }
+        if !hostEnqueue.isEmpty, host?.guestControl() == true { pumpHostEnqueue() }
+        HandoffHub.shared.flushPendingUpcoming()
     }
 
     func notifyHostChange() {
@@ -172,6 +179,7 @@ final class Live {
         player.liveEngine.liveEnded()
         invite = nil; guests = []; upNext = []; reconnecting = false; peersUnreachable = false
         mode = m
+        HandoffHub.shared.flushPendingUpcoming()
     }
 
     private func run(every secs: Double, _ tick: @escaping @MainActor (Live) -> Void) {
@@ -188,8 +196,12 @@ final class Live {
     fileprivate func handle(_ u: LiveUpdate, generation gen: Int) {
         guard gen == generation, host != nil || guest != nil else { return }
         switch u {
-        case .guests(let g): guests = g
-        case .peersUnreachable(let unreachable): peersUnreachable = unreachable
+        case .guests(let g):
+            guests = g
+            resumeDeferredWork()
+        case .peersUnreachable(let unreachable):
+            peersUnreachable = unreachable
+            resumeDeferredWork()
         case .joined(let name):
             hostName = name; reconnecting = false; failedResolve = nil; upNextFailedAt = nil
             if mode == .joining { mode = .joined }
@@ -295,21 +307,28 @@ final class Live {
     }
 
     private func guestRequestValid(_ epoch: Int) -> Bool {
-        epoch == enqueueEpoch && host?.guestControl() == true && !peerOffline
+        epoch == enqueueEpoch && host?.guestControl() == true
     }
 
     /// One worker per epoch fetches guest tracks in arrival order. A worker
     /// from an older epoch stops (checked again after every fetch), so it can
-    /// neither append a dropped track nor race a newer worker.
+    /// neither append a dropped track nor race a newer worker. Pauses without
+    /// discarding accepted tracks while a peer is temporarily unreachable.
     private func pumpHostEnqueue() {
-        guard hostEnqueueTask == nil else { return }
+        guard !peerOffline, hostEnqueueTask == nil else { return }
         let epoch = enqueueEpoch
         hostEnqueueTask = Task {
             while epoch == enqueueEpoch, !Task.isCancelled, !hostEnqueue.isEmpty {
+                if peerOffline { break }
                 let (e, id, next) = hostEnqueue.removeFirst()
                 guard guestRequestValid(e) else { continue }
                 let found = try? await track(id: id)
-                guard let track = found, !Task.isCancelled, guestRequestValid(e), let host else { continue }
+                guard !Task.isCancelled else { break }
+                if peerOffline {
+                    if guestRequestValid(e) { hostEnqueue.insert((e, id, next), at: 0) }
+                    break
+                }
+                guard let track = found, guestRequestValid(e), let host else { continue }
                 if next {
                     // Publish before asking (playback may have moved on since
                     // the last tick) and after inserting, so the core's Play

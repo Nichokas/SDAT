@@ -309,12 +309,19 @@ impl LiveHost {
             let ticket = host_ticket(&state.lock().unwrap_or_else(PoisonError::into_inner), addr);
             let peers: Peers = Arc::default();
             let stop = Arc::new(Stop::default());
+            let reported = Reported::default();
             let reported_unreachable = ReportedUnreachable::default();
             // Accept loop.
             {
-                let (ep, state, peers, listener, stop, reported_unreachable) =
-                    (endpoint.clone(), state.clone(), peers.clone(), listener.clone(), stop.clone(), reported_unreachable.clone());
-                let reported = Reported::default();
+                let (ep, state, peers, listener, stop, reported, reported_unreachable) = (
+                    endpoint.clone(),
+                    state.clone(),
+                    peers.clone(),
+                    listener.clone(),
+                    stop.clone(),
+                    reported.clone(),
+                    reported_unreachable.clone(),
+                );
                 tokio::spawn(async move {
                     loop {
                         let inc = tokio::select! { i = ep.accept() => i, () = stop.wait() => None };
@@ -331,8 +338,8 @@ impl LiveHost {
             }
             // Ticks: heartbeats, debounced anchors, peer reachability.
             {
-                let (state, peers, stop, reported_unreachable, listener) =
-                    (state.clone(), peers.clone(), stop.clone(), reported_unreachable.clone(), listener.clone());
+                let (state, peers, stop, reported, reported_unreachable, listener) =
+                    (state.clone(), peers.clone(), stop.clone(), reported.clone(), reported_unreachable.clone(), listener.clone());
                 tokio::spawn(async move {
                     let mut iv = tokio::time::interval(Duration::from_millis(250));
                     loop {
@@ -340,8 +347,17 @@ impl LiveHost {
                         {
                             let mut s = state.lock().unwrap_or_else(PoisonError::into_inner);
                             let outs = s.tick(mono_now_ns());
+                            peers.lock().unwrap_or_else(PoisonError::into_inner).retain(|id, (_, tx)| {
+                                if s.has_guest(id) {
+                                    true
+                                } else {
+                                    tx.kicked.trigger();
+                                    false
+                                }
+                            });
                             route(&peers, outs);
                         }
+                        report_guests(&reported, &state, &*listener);
                         report_unreachable(&reported_unreachable, &state, &*listener);
                     }
                 });
