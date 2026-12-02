@@ -34,6 +34,15 @@ final class Recents {
         items.removeAll { $0.id == item.id && $0.kind == item.kind }
         items.insert(item, at: 0)
         items = Array(items.prefix(100))
+        save()
+    }
+
+    func remove(playlist id: String) {
+        items.removeAll { $0.kind == .playlist && $0.id == id }
+        save()
+    }
+
+    private func save() {
         if let data = try? JSONEncoder().encode(items) {
             UserDefaults.standard.set(data, forKey: key)
         }

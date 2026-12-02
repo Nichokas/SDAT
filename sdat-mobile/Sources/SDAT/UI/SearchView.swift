@@ -127,9 +127,10 @@ struct SearchView: View {
                         }
                     }
                 }
-                if !r.playlists.isEmpty {
+                let playlists = OwnPlaylists.shared.edits.applied(to: r.playlists)
+                if !playlists.isEmpty {
                     Section("Playlists") {
-                        ForEach(r.playlists, id: \.id) { p in
+                        ForEach(playlists, id: \.id) { p in
                             NavigationLink(value: Route.playlist(p.id)) { MediaRow(title: p.title, subtitle: p.creator ?? "", cover: p.coverUrl) }
                         }
                     }
@@ -220,8 +221,9 @@ struct ExploreContent: View {
                     } }
                 }
             }
-            if !s.playlists.isEmpty {
-                shelf(s.playlists.map { ($0.id, $0.title, $0.creator ?? "", $0.coverUrl, Route.playlist($0.id), false) })
+            let playlists = OwnPlaylists.shared.edits.applied(to: s.playlists)
+            if !playlists.isEmpty {
+                shelf(playlists.map { ($0.id, $0.title, $0.creator ?? "", $0.coverUrl, Route.playlist($0.id), false) })
             }
             if !s.albums.isEmpty {
                 shelf(s.albums.map { ($0.id, $0.title, $0.artistLine, $0.coverUrl, Route.album($0.id), false) })

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct CollectionView: View {
     @Environment(Recents.self) private var local
+    @State private var own = OwnPlaylists.shared
     @State private var recents: [RecentItem] = []
     @State private var recentsError: String?
 
@@ -50,8 +51,18 @@ struct CollectionView: View {
         var route: Route
     }
 
-    /// TIDAL listening history, falling back to what was opened on this device.
     private var tiles: [Tile] {
+        history.compactMap { tile in
+            guard case .playlist(let id) = tile.route else { return tile }
+            guard !own.edits.deleted.contains(id) else { return nil }
+            var tile = tile
+            tile.title = own.edits.names[id] ?? tile.title
+            return tile
+        }
+    }
+
+    /// TIDAL listening history, falling back to what was opened on this device.
+    private var history: [Tile] {
         let localTiles = local.items.map {
             Tile(title: $0.title, subtitle: $0.subtitle, cover: $0.coverUrl, round: false,
                  route: $0.kind == .album ? .album($0.id) : .playlist($0.id))
@@ -110,7 +121,8 @@ struct Paged<Pager, Item, Row: View>: View {
     let makePager: () -> Pager
     let nextPage: (Pager) async throws -> [Item]?
     var onLoaded: (([Item]) -> Void)? = nil
-    var keep: ((Item) -> Bool)? = nil
+    /// What to show of the loaded items.
+    var present: (([Item]) -> [Item])? = nil
     var header: AnyView? = nil
     @ViewBuilder let row: ([Item], Int) -> Row
     @State private var pager: Pager?
@@ -120,7 +132,7 @@ struct Paged<Pager, Item, Row: View>: View {
     @State private var error: String?
 
     var body: some View {
-        let shown = keep.map { items.filter($0) } ?? items
+        let shown = present?(items) ?? items
         List {
             if let header { header.listRowSeparator(.hidden) }
             ForEach(shown.indices, id: \.self) { i in
@@ -164,14 +176,16 @@ struct PagedTracks: View {
     @State private var loaded: [Track] = []
 
     /// Hides tracks unfavourited since the list loaded.
-    private var keep: ((Track) -> Bool)? { favourites ? { Favs.shared.known($0.id) != false } : nil }
+    private func present(_ tracks: [Track]) -> [Track] {
+        favourites ? tracks.filter { Favs.shared.known($0.id) != false } : tracks
+    }
 
     var body: some View {
-        let shown = keep.map { loaded.filter($0) } ?? loaded
+        let shown = present(loaded)
         Paged(title: title, makePager: makePager, nextPage: { try await $0.nextPage() }, onLoaded: { all in
             loaded = all
             if favourites { Favs.shared.listed(all.map(\.id)) }
-        }, keep: keep, header: shown.isEmpty ? nil : AnyView(PlayShuffleButtons(
+        }, present: present, header: shown.isEmpty ? nil : AnyView(PlayShuffleButtons(
             play: { player.shuffle ? player.setShuffle(false) : (); player.play(shown, from: title) },
             shuffle: { player.playShuffled(shown, from: title) }
         ))) { items, i in
@@ -210,8 +224,12 @@ struct PagedArtists: View {
 struct PagedPlaylists: View {
     let title: String
     let makePager: () -> PlaylistPager
+    /// Starts with the playlists created here that TIDAL does not list yet.
+    var withCreated = false
     var body: some View {
-        Paged(title: title, makePager: makePager, nextPage: { try await $0.nextPage() }) { items, i in
+        let edits = OwnPlaylists.shared.edits
+        Paged(title: title, makePager: makePager, nextPage: { try await $0.nextPage() },
+              present: { edits.applied(to: $0, withCreated: withCreated) }) { items, i in
             NavigationLink(value: Route.playlist(items[i].id)) {
                 MediaRow(title: items[i].title, subtitle: items[i].creator ?? "", cover: items[i].coverUrl)
             }
