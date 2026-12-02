@@ -43,12 +43,16 @@ final class Session {
             guard loginAttempt == attempt else { return }
             // Over a session: the old one detaches with its own credentials; the hub then starts the new one.
             if signedIn { HandoffHub.shared.stop() }
-            clearAccountState()
-            tokens.save(result)
-            sessionChanged()
-            HandoffHub.shared.signedIn()
-            Boot.shared.start()   // first-time warm-up, only after a fresh sign-in
-            signedIn = true
+            if tokens.save(result) {
+                clearAccountState()
+                sessionChanged()
+                HandoffHub.shared.signedIn()
+                Boot.shared.start()   // first-time warm-up, only after a fresh sign-in
+                signedIn = true
+            } else {
+                if signedIn { HandoffHub.shared.signedIn() }
+                error = "Couldn’t save your TIDAL sign-in to the Keychain. Please try again."
+            }
         } catch {
             guard loginAttempt == attempt else { return }
             self.error = friendlyMessage(error)
