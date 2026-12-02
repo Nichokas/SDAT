@@ -856,8 +856,9 @@ pub async fn play_tracklist(source: PlaybackSource, tracks: Vec<Track>, start: L
 pub async fn play_album(album_id: &str, start: ListStart) -> Result<()> {
     let id = album_id.to_string();
     let i = id.clone();
-    let info = api::run(move || service::get_album_info(&i)).await?;
+    let info = api::run(move || service::get_album_info(&i));
     let tracks = crate::cache::all_tracks(crate::cache::Job::Album(id)).await?;
+    let info = info.await?;
     clear_queues();
     stop();
     play_tracks(tracks, start)?;
@@ -867,23 +868,30 @@ pub async fn play_album(album_id: &str, start: ListStart) -> Result<()> {
 
 pub async fn play_artist_top_songs(artist_id: &str, start: ListStart) -> Result<()> {
     let id = artist_id.to_string();
-    let (info, tracks) = api::run(move || {
-        let info = service::get_artist_info(&id)?;
+    let i = id.clone();
+    let info = api::run(move || service::get_artist_info(&i));
+    let tracks = api::run(move || {
         let page = api::artist_page(&id)?;
-        let mut tracks = vec![];
-        if let Some(module) = page.items.iter().find(|i| i.module_id == "ARTIST_TOP_TRACKS") {
-            for item in &module.items {
-                if let api::legacy::ItemData::Track(t) = &item.data {
-                    match service::get_track(&t.id.to_string()) {
-                        Ok(track) => tracks.push(track),
-                        Err(e) => log::error!("error while resolving Top Track item {}: {e}", t.id),
-                    }
-                }
-            }
-        }
-        Ok::<_, anyhow::Error>((info, tracks))
+        let top: Vec<Track> = page
+            .items
+            .iter()
+            .find(|i| i.module_id == "ARTIST_TOP_TRACKS")
+            .into_iter()
+            .flat_map(|module| &module.items)
+            .filter_map(|item| match &item.data {
+                api::legacy::ItemData::Track(t) => Some(crate::model::track_from_v2(t)),
+                _ => None,
+            })
+            .collect();
+        // The page's own tracks have small covers only.
+        let ids: Vec<String> = top.iter().map(|t| t.id().to_owned()).collect();
+        Ok::<_, anyhow::Error>(service::get_tracks(&ids).unwrap_or_else(|e| {
+            log::error!("error while resolving the Top Tracks: {e}");
+            top
+        }))
     })
     .await?;
+    let info = info.await?;
     clear_queues();
     stop();
     play_tracks(tracks, start)?;
@@ -894,8 +902,9 @@ pub async fn play_artist_top_songs(artist_id: &str, start: ListStart) -> Result<
 pub async fn play_playlist(playlist_id: &str, shuffle: bool) -> Result<()> {
     let id = playlist_id.to_string();
     let i = id.clone();
-    let info = api::run(move || service::get_playlist_info(&i)).await?;
+    let info = api::run(move || service::get_playlist_info(&i));
     let tracks = crate::cache::all_tracks(crate::cache::Job::Playlist(id)).await?;
+    let info = info.await?;
     let start = if shuffle { ListStart::Shuffle } else { ListStart::InOrder(0) };
     play_tracklist(PlaybackSource::Playlist(info), tracks, start).await
 }
@@ -903,9 +912,9 @@ pub async fn play_playlist(playlist_id: &str, shuffle: bool) -> Result<()> {
 pub async fn play_playlist_track(playlist_id: &str, clicked: &Track, position: usize) -> Result<bool> {
     let id = playlist_id.to_string();
     let i = id.clone();
-    let info = api::run(move || service::get_playlist_info(&i)).await?;
+    let info = api::run(move || service::get_playlist_info(&i));
     let tracks = crate::cache::all_tracks(crate::cache::Job::Playlist(id)).await?;
-    play_playlist_selection(info, tracks, clicked, position).await
+    play_playlist_selection(info.await?, tracks, clicked, position).await
 }
 
 async fn play_playlist_selection(info: PlaylistInfo, tracks: Vec<Track>, clicked: &Track, position: usize) -> Result<bool> {

@@ -590,20 +590,18 @@ async fn explore(name: String) -> Response {
 
 async fn album(id: String) -> Response {
     let i = id.clone();
-    let a = match api::run(move || service::get_album(&i)).await {
-        Ok(a) => a,
-        Err(e) => return Response::from_error(tr("Album"), e),
-    };
-    let i = id.clone();
-    let (page, list) = match paginated_tracklist_page(
-        service::get_album_tracks(&i),
+    let tracklist = glib::spawn_future_local(paginated_tracklist_page(
+        service::get_album_tracks(&id),
         vec![Col::position(), Col::title(), Col::artists(), Col::duration(), Col::controls()],
         30,
         Some(cache::Job::Album(id.clone())),
         None,
-    )
-    .await
-    {
+    ));
+    let a = match api::run(move || service::get_album(&i)).await {
+        Ok(a) => a,
+        Err(e) => return Response::from_error(tr("Album"), e),
+    };
+    let (page, list) = match tracklist.await.unwrap_or_else(|e| Err(anyhow::anyhow!("{e}"))) {
         Ok(r) => r,
         Err(e) => return Response::from_error(a.info.title.clone(), e),
     };
@@ -632,12 +630,13 @@ async fn album(id: String) -> Response {
 
 async fn playlist(id: String) -> Response {
     let i = id.clone();
+    let tracklist = glib::spawn_future_local(paginated_tracklist_page(service::get_playlist_tracks(&id), std_columns(), 30, Some(cache::Job::Playlist(id.clone())), None));
     let p = match api::run(move || service::get_playlist(&i)).await {
         Ok(p) => p,
         Err(e) => return Response::from_error(tr("Playlist"), e),
     };
     let title = p.info.title.clone();
-    let (page, list) = match paginated_tracklist_page(service::get_playlist_tracks(&id), std_columns(), 30, Some(cache::Job::Playlist(id.clone())), None).await {
+    let (page, list) = match tracklist.await.unwrap_or_else(|e| Err(anyhow::anyhow!("{e}"))) {
         Ok(r) => r,
         Err(e) => return Response::from_error(title, e),
     };
@@ -679,11 +678,11 @@ async fn playlist(id: String) -> Response {
 
 async fn artist(id: String) -> Response {
     let i = id.clone();
-    let r = api::run(move || Ok::<_, anyhow::Error>((service::get_artist(&i)?, api::artist_page(&i)?))).await;
-    let (a, page) = match r {
-        Ok(v) => v,
+    let page = match api::run(move || api::artist_page(&i)).await {
+        Ok(page) => page,
         Err(e) => return Response::from_error(tr("Artist"), e),
     };
+    let a = model::artist_page_from_v2(&page);
     let body = gtk::Box::new(gtk::Orientation::Vertical, 25).mtop(20).pbottom(20);
     for item in &page.items {
         body.append(&comp::for_page_item(item));
@@ -1037,15 +1036,11 @@ async fn my_collection() -> Response {
     if let Some(r) = collection_auth() {
         return r;
     }
-    let res = api::run(|| {
-        Ok::<_, anyhow::Error>((
-            api::user_collection_items("Artists", "me", "", &["items.profileArt"])?,
-            api::user_collection_items("Albums", "me", "", &["items.coverArt"])?,
-            api::user_collection_items("Playlists", "me", "", &["items.coverArt"])?,
-            api::user_collection_items("Tracks", "me", "", &["items.artists", "items.albums.coverArt"])?,
-        ))
-    })
-    .await;
+    let ar = api::run(|| api::user_collection_items("Artists", "me", "", &["items.profileArt"]));
+    let al = api::run(|| api::user_collection_items("Albums", "me", "", &["items.coverArt"]));
+    let pl = api::run(|| api::user_collection_items("Playlists", "me", "", &["items.coverArt"]));
+    let tr_ = api::run(|| api::user_collection_items("Tracks", "me", "", &["items.artists", "items.albums.coverArt"]));
+    let res = async { Ok::<_, anyhow::Error>((ar.await?, al.await?, pl.await?, tr_.await?)) }.await;
     let (ar, al, pl, tr_) = match res {
         Ok(v) => v,
         Err(e) => return my_collection_err(e),
