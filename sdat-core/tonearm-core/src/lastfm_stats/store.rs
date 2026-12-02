@@ -51,6 +51,12 @@ impl<K, V> Default for Memo<K, V> {
     }
 }
 
+impl<K: Ord, V> Memo<K, V> {
+    fn remove_expired(&mut self, day: Day) {
+        self.0.retain(|_, (expires, _)| *expires > day);
+    }
+}
+
 impl<K: Serialize, V: Serialize> Serialize for Memo<K, V> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let today = today();
@@ -103,6 +109,26 @@ pub struct Caches {
     pub mainstreams: Card<Mainstream>,
 }
 
+impl Caches {
+    fn remove_expired(&mut self, day: Day) {
+        self.totals.remove_expired(day);
+        self.charts.remove_expired(day);
+        self.artists.remove_expired(day);
+        self.artist_tags.remove_expired(day);
+        self.tracks.remove_expired(day);
+        self.albums.remove_expired(day);
+        self.album_years.remove_expired(day);
+        self.played_before.remove_expired(day);
+        self.friend_charts.remove_expired(day);
+        self.overviews.remove_expired(day);
+        self.listening.remove_expired(day);
+        self.genres.remove_expired(day);
+        self.discovery.remove_expired(day);
+        self.decades.remove_expired(day);
+        self.mainstreams.remove_expired(day);
+    }
+}
+
 /// Picks one of the [`Caches`].
 pub type Field<K, V> = fn(&mut Caches) -> &mut Memo<K, V>;
 
@@ -142,6 +168,7 @@ struct Store {
     path: Option<PathBuf>,
     /// `None` until an answer is first looked up or kept, which reads the file.
     caches: Option<Caches>,
+    last_pruned: Option<Day>,
     calls: Calls,
     /// Whether an answer came in since the last save.
     unsaved: bool,
@@ -149,7 +176,7 @@ struct Store {
 
 impl Store {
     const fn new() -> Self {
-        Self { path: None, caches: None, calls: Calls { forgets: 0, current: 0, stale: 0 }, unsaved: false }
+        Self { path: None, caches: None, last_pruned: None, calls: Calls { forgets: 0, current: 0, stale: 0 }, unsaved: false }
     }
 
     fn caches(&mut self) -> &mut Caches {
@@ -158,6 +185,13 @@ impl Store {
     }
 
     fn save(&mut self) {
+        let day = today();
+        if self.last_pruned != Some(day)
+            && let Some(caches) = &mut self.caches
+        {
+            caches.remove_expired(day);
+            self.last_pruned = Some(day);
+        }
         let (Some(path), Some(caches), true) = (&self.path, &self.caches, self.unsaved) else { return };
         match write(path, caches) {
             Ok(()) => self.unsaved = false,
@@ -639,6 +673,25 @@ pub mod tests {
         assert_eq!(tags("kept"), None);
         call(generation(), || fetch::artist("Mira Lane")).expect("a call that saves");
         assert!(app.saved().contains("mira lane") && !app.saved().contains("kept"), "{}", app.saved());
+        assert_eq!(store().caches().artist_tags.0.len(), 0);
+    }
+
+    #[test]
+    fn a_stats_call_releases_an_expired_friend_chart_without_a_cache_file() {
+        let app = App::closed(|_, _| json!({}));
+        let key = ("noor".into(), ChartKind::Track, FIRST_VERSION_RANGE);
+        let chart = Arc::new(Chart { entries: vec![ChartEntry { name: "Glass Hours".into(), artist: "Saint Ivory".into(), plays: 9 }] });
+        let weak = Arc::downgrade(&chart);
+        insert(|c| &mut c.friend_charts, key, chart, 1);
+        insert(|c| &mut c.artist_tags, "saint ivory".into(), vec!["pop".into()], KEEP_DAYS);
+        // A day goes by.
+        store().caches().friend_charts.0.values_mut().for_each(|(expires, _)| *expires -= 1);
+
+        mainstream(generation(), "maya", LONG_AGO).expect("an unrelated stats call");
+
+        assert_eq!(weak.strong_count(), 0, "expired friend chart owners");
+        assert_eq!(get(|c| &mut c.artist_tags, &"saint ivory".into()), Some(vec!["pop".into()]));
+        assert!(app.left().is_empty());
     }
 
     #[test]

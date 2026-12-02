@@ -14,6 +14,7 @@ import uniffi.tonearm_ffi.VolumeNormalization
 import uniffi.tonearm_ffi.audioCacheLimitDefault
 import uniffi.tonearm_ffi.diagClear
 import uniffi.tonearm_ffi.handoffNewInstallationKey
+import uniffi.tonearm_ffi.lastfmStatsForget
 
 /** Picker order, keys and copy as on iOS. */
 val qualities = listOf(Quality.HI_FI, Quality.CD, Quality.AAC)
@@ -156,6 +157,16 @@ class Secrets(context: Context) {
     fun set(key: String, value: String?) {
         d.edit { if (value == null) remove(key) else putString(key, Vault.encrypt(value)) }
         if (key == LASTFM_USER) lastFmName.value = value
+    }
+
+    fun disconnectLastFm() {
+        d.edit {
+            remove(LASTFM_SESSION)
+            remove(LASTFM_USER)
+        }
+        lastFmName.value = null
+        Stats.reset()
+        lastfmStatsForget()
     }
 
     fun clear() {

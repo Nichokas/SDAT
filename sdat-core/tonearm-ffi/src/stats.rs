@@ -202,6 +202,12 @@ pub fn lastfm_stats_open(path: String) {
     s::open(path.into());
 }
 
+/// Clears the cached stats when the Last.fm account is disconnected.
+#[uniffi::export]
+pub fn lastfm_stats_forget() {
+    s::forget();
+}
+
 /// Capture before queuing a page load and use for all of its sections.
 #[uniffi::export]
 pub fn lastfm_stats_generation() -> u64 {

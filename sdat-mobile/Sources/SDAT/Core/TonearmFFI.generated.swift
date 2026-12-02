@@ -13742,6 +13742,15 @@ public func lastfmStatsDiscovery(generation: UInt64, user: String, period: Stats
         )
 }
 /**
+ * Clears the cached stats when the Last.fm account is disconnected.
+ */
+public func lastfmStatsForget()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_func_lastfm_stats_forget(uniffiCallStatus
+    )
+}
+}
+/**
  * Capture before queuing a page load and use for all of its sections.
  */
 public func lastfmStatsGeneration() -> UInt64  {
@@ -14086,6 +14095,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_discovery() != 63936) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_forget() != 6390) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_generation() != 40716) {
