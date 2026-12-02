@@ -30,6 +30,7 @@ struct SettingsView: View {
                     set: { prefs.streamingQuality = $0; player.reloadQuality() }
                 ))
                 Toggle("Preload next tracks", isOn: $prefs.preloadNext)
+                Toggle("Autoplay similar music", isOn: $prefs.autoplay)
                 Picker("Normalize volume", selection: Binding(
                     get: { prefs.volumeNormalization },
                     set: { player.setVolumeNormalization($0) }

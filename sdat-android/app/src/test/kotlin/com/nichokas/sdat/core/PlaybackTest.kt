@@ -74,15 +74,25 @@ class PlaybackTest {
         assertEquals(42.0, clampSeek(42.0, 0.0), 1e-9)
     }
 
-    @Test fun seekDefersWhileFetchingUnlessWaitingOrGuestFollowing() {
-        assertEquals(SeekMode.Ignore, seekMode(hasTrack = false, pendingWait = false, fetching = false, liveFollowing = false))
-        assertEquals(SeekMode.Ignore, seekMode(hasTrack = false, pendingWait = false, fetching = true, liveFollowing = false))
-        assertEquals(SeekMode.Ignore, seekMode(hasTrack = true, pendingWait = true, fetching = false, liveFollowing = false))
-        assertEquals(SeekMode.Ignore, seekMode(hasTrack = true, pendingWait = true, fetching = true, liveFollowing = false))
-        assertEquals(SeekMode.Defer, seekMode(hasTrack = true, pendingWait = false, fetching = true, liveFollowing = false))
-        assertEquals(SeekMode.Ignore, seekMode(hasTrack = true, pendingWait = false, fetching = true, liveFollowing = true))
-        assertEquals(SeekMode.Immediate, seekMode(hasTrack = true, pendingWait = false, fetching = false, liveFollowing = false))
-        assertEquals(SeekMode.Immediate, seekMode(hasTrack = true, pendingWait = false, fetching = false, liveFollowing = true))
+    @Test fun seekWhileAStreamLoadsOnlyMovesItsStart() {
+        for (waiting in listOf(false, true)) for (loaded in listOf(false, true)) {
+            assertEquals(SeekMode.Defer, seekMode(waiting, fetching = true, loaded, liveFollowing = false))
+            assertEquals(SeekMode.Ignore, seekMode(waiting, fetching = true, loaded, liveFollowing = true))
+        }
+    }
+
+    @Test fun seekDuringAWaitStaysInTheLoadedTrack() {
+        assertEquals(SeekMode.Immediate, seekMode(waiting = true, fetching = false, loaded = true, liveFollowing = false))
+    }
+
+    @Test fun seekDuringAWaitStartsAgainOnlyWhenNothingIsLoaded() {
+        assertEquals(SeekMode.Restart, seekMode(waiting = true, fetching = false, loaded = false, liveFollowing = false))
+    }
+
+    @Test fun seekOutsideAWaitNeverStartsTheTrackAgain() {
+        for (loaded in listOf(false, true)) for (liveFollowing in listOf(false, true)) {
+            assertEquals(SeekMode.Immediate, seekMode(waiting = false, fetching = false, loaded, liveFollowing))
+        }
     }
 
     @Test fun controllerSeeksToAnotherItemGoThroughTheQueue() {
@@ -168,58 +178,58 @@ class PlaybackTest {
     @Test fun nonDiscoverHandoffWaitsForUpcomingUnderRepeatOffAndRepeatAll() {
         assertEquals(
             Advance.Wait,
-            advanceAction(auto = true, repeat = Repeat.Off, hasNext = false, hasInfinite = false, awaitingMixes = false, awaitingUpNext = true),
+            advanceAction(auto = true, repeat = Repeat.Off, hasNext = false, canRefill = false, awaitingMixes = false, awaitingUpNext = true),
         )
         assertEquals(
             Advance.Wait,
-            advanceAction(auto = false, repeat = Repeat.Off, hasNext = false, hasInfinite = false, awaitingMixes = false, awaitingUpNext = true),
+            advanceAction(auto = false, repeat = Repeat.Off, hasNext = false, canRefill = false, awaitingMixes = false, awaitingUpNext = true),
         )
         assertEquals(
             Advance.Wait,
-            advanceAction(auto = true, repeat = Repeat.All, hasNext = false, hasInfinite = false, awaitingMixes = false, awaitingUpNext = true),
+            advanceAction(auto = true, repeat = Repeat.All, hasNext = false, canRefill = false, awaitingMixes = false, awaitingUpNext = true),
         )
         assertEquals(
             Advance.Wait,
-            advanceAction(auto = false, repeat = Repeat.All, hasNext = false, hasInfinite = false, awaitingMixes = false, awaitingUpNext = true),
+            advanceAction(auto = false, repeat = Repeat.All, hasNext = false, canRefill = false, awaitingMixes = false, awaitingUpNext = true),
         )
         assertEquals(
             Advance.Queue,
-            advanceAction(auto = true, repeat = Repeat.One, hasNext = false, hasInfinite = false, awaitingMixes = false, awaitingUpNext = true),
+            advanceAction(auto = true, repeat = Repeat.One, hasNext = false, canRefill = false, awaitingMixes = false, awaitingUpNext = true),
         )
         assertEquals(
             Advance.Wait,
-            advanceAction(auto = false, repeat = Repeat.One, hasNext = false, hasInfinite = false, awaitingMixes = false, awaitingUpNext = true),
+            advanceAction(auto = false, repeat = Repeat.One, hasNext = false, canRefill = false, awaitingMixes = false, awaitingUpNext = true),
         )
         assertEquals(
             Advance.Queue,
-            advanceAction(auto = true, repeat = Repeat.All, hasNext = true, hasInfinite = false, awaitingMixes = false, awaitingUpNext = true),
+            advanceAction(auto = true, repeat = Repeat.All, hasNext = true, canRefill = false, awaitingMixes = false, awaitingUpNext = true),
         )
     }
 
     @Test fun advanceStopsWrapsOrRefillsOnceUpcomingIsSettled() {
         assertEquals(
             Advance.Stop,
-            advanceAction(auto = true, repeat = Repeat.Off, hasNext = false, hasInfinite = false, awaitingMixes = false, awaitingUpNext = false),
+            advanceAction(auto = true, repeat = Repeat.Off, hasNext = false, canRefill = false, awaitingMixes = false, awaitingUpNext = false),
         )
         assertEquals(
             Advance.Stop,
-            advanceAction(auto = false, repeat = Repeat.Off, hasNext = false, hasInfinite = false, awaitingMixes = false, awaitingUpNext = false),
+            advanceAction(auto = false, repeat = Repeat.Off, hasNext = false, canRefill = false, awaitingMixes = false, awaitingUpNext = false),
         )
         assertEquals(
             Advance.Queue,
-            advanceAction(auto = true, repeat = Repeat.All, hasNext = false, hasInfinite = false, awaitingMixes = false, awaitingUpNext = false),
+            advanceAction(auto = true, repeat = Repeat.All, hasNext = false, canRefill = false, awaitingMixes = false, awaitingUpNext = false),
         )
         assertEquals(
             Advance.Queue,
-            advanceAction(auto = false, repeat = Repeat.All, hasNext = false, hasInfinite = false, awaitingMixes = false, awaitingUpNext = false),
+            advanceAction(auto = false, repeat = Repeat.All, hasNext = false, canRefill = false, awaitingMixes = false, awaitingUpNext = false),
         )
         assertEquals(
             Advance.Wait,
-            advanceAction(auto = true, repeat = Repeat.Off, hasNext = false, hasInfinite = true, awaitingMixes = false, awaitingUpNext = false),
+            advanceAction(auto = true, repeat = Repeat.Off, hasNext = false, canRefill = true, awaitingMixes = false, awaitingUpNext = false),
         )
         assertEquals(
             Advance.Wait,
-            advanceAction(auto = false, repeat = Repeat.Off, hasNext = false, hasInfinite = false, awaitingMixes = true, awaitingUpNext = false),
+            advanceAction(auto = false, repeat = Repeat.Off, hasNext = false, canRefill = false, awaitingMixes = true, awaitingUpNext = false),
         )
     }
 

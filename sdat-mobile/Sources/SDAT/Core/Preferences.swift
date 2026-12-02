@@ -77,6 +77,7 @@ final class Preferences {
     }
     var downloadOverCellular: Bool { didSet { d.set(downloadOverCellular, forKey: "downloadOverCellular") } }
     var preloadNext: Bool { didSet { d.set(preloadNext, forKey: "preloadNext") } }
+    var autoplay: Bool { didSet { d.set(autoplay, forKey: "autoplay") } }
     var volumeNormalization: VolumeNormalization {
         didSet { d.set(volumeNormalization.key, forKey: "volumeNormalization") }
     }
@@ -103,6 +104,7 @@ final class Preferences {
         downloadQuality = Quality(key: d.string(forKey: "downloadQuality") ?? "") ?? .hiFi
         downloadOverCellular = d.bool(forKey: "downloadOverCellular")
         preloadNext = d.object(forKey: "preloadNext") as? Bool ?? true
+        autoplay = d.object(forKey: "autoplay") as? Bool ?? true
         volumeNormalization = VolumeNormalization(key: d.string(forKey: "volumeNormalization") ?? "") ?? .auto
         audioCacheLimit = (d.object(forKey: "audioCacheLimit") as? NSNumber)?.uint64Value ?? audioCacheLimitDefault()
         scrobbleLastFm = d.bool(forKey: "scrobbleLastFm")
@@ -114,6 +116,7 @@ final class Preferences {
         downloadQuality = .hiFi
         downloadOverCellular = false
         preloadNext = true
+        autoplay = true
         volumeNormalization = .auto
         audioCacheLimit = audioCacheLimitDefault()
         scrobbleLastFm = false

@@ -81,6 +81,24 @@ class PlayQueueTest {
         assertFalse(q.append(listOf("t0", "t10")))
     }
 
+    @Test fun appendNewKeepsAFixedQueuesPlayedTracks() {
+        val q = queue()
+        val list = (0 until 400).map { "t$it" }
+        q.play(list, startAt = 399)
+        assertTrue(q.appendNew(listOf("t0", "r")))
+        assertEquals(list + "r", q.tracks)
+        assertEquals(399, q.index)
+    }
+
+    @Test fun appendNewSkipsEveryTrackOfAQueueLongerThanTheRecentIds() {
+        val q = queue()
+        q.play((0..PlayQueue.MAX_RECENT_IDS).map { "t$it" }, startAt = PlayQueue.MAX_RECENT_IDS)
+        q.addToQueue(listOf("x"))
+        assertFalse(q.appendNew(listOf("t0", "x")))
+        assertTrue(q.appendNew(listOf("t0", "r")))
+        assertEquals(listOf("r"), q.upNext)
+    }
+
     @Test fun refillsWithFiveOrFewerLeft() {
         val q = queue()
         q.discover("a", (0 until 10).map { "$it" })

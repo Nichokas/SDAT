@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingSimpleBasePlayer
@@ -33,6 +34,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -48,6 +50,7 @@ import uniffi.tonearm_ffi.Track
 import uniffi.tonearm_ffi.VolumeNormalization
 import uniffi.tonearm_ffi.homeMixes
 import uniffi.tonearm_ffi.stream
+import uniffi.tonearm_ffi.trackRadio
 
 /** The app's single player: the iOS Player's queues, the current track from the core's stream URL with the next one
  * preloaded behind it, scrobbling, and the queue saved across restarts. */
@@ -103,7 +106,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         override fun toggle() = this@Playback.toggle()
         override fun load(track: Track, atMs: Long, playing: Boolean) = loadLiveTrack(track, atMs, playing)
         override fun followingChanged() {
-            syncPreload()
+            syncNext()
             if (!liveEngine.liveFollowing) setLiveCacheQueue(emptyList()) else syncLiveCache()
         }
         override fun prepareLiveJoin() = stop()
@@ -113,6 +116,14 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
     private val queue = PlayQueue<Track> { it.id }
     private var infinite: Shuffle? = null
     private var refilling: Deferred<Boolean>? = null
+    private val autoplay = Autoplay(
+        queue,
+        scope,
+        end = { queueEnd(queue, entry, prefs.autoplay, endless, liveEngine.liveFollowing, awaitingUpNext) },
+        online = { Connectivity.online },
+        radio = ::radioPages,
+        extended = ::changed,
+    )
     private val scrobbler = Scrobbler(prefs, secrets)
     private var listen: Listen? = null
     /** The track whose stream is being fetched or already sits behind the current item; [preloaded] once it does. */
@@ -247,6 +258,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
             if (Live.refusesOffline()) return Futures.immediateVoidFuture()
             cancelFetch()
             pendingWait.cancel()
+            autoplay.drop()
             dropPreload()
             dropReplay()
             // A guest's start may still be aligning; left set, it reads as loading and the follower never reloads.
@@ -281,6 +293,8 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
     }
 
     init {
+        // The last track may have started offline: its radio is asked for once there is a network.
+        scope.launch { snapshotFlow { Connectivity.online }.collect { if (it) autoplay.sync() } }
         player.addListener(object : Player.Listener {
             // The requested state, so the icon matches what a tap does even while audio focus suppresses output.
             override fun onEvents(player: Player, events: Player.Events) {
@@ -495,6 +509,11 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         syncPreload()
     }
 
+    fun setAutoplay(on: Boolean) {
+        prefs.autoplay = on
+        autoplay.sync()
+    }
+
     fun setVolumeNormalization(n: VolumeNormalization) = loudness.setMode(n)
 
     /** The track before or after the current one in the queue is from its album. */
@@ -542,27 +561,38 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         if (prev == null) seek(0.0) else start(prev)
     }
 
-    /** Seeks immediately once loaded, or moves the start position of an in-flight stream fetch. */
+    /** Seeks immediately once loaded, or moves the start position of an in-flight stream fetch. A wait for more songs
+     * gives way to it. */
     fun seek(secs: Double) {
-        if (!secs.isFinite()) return
-        val mode = seekMode(hasTrack = track != null, pendingWait = pendingWait.active, fetching = fetching, liveFollowing = liveEngine.liveFollowing)
+        val t = track
+        if (t == null || !secs.isFinite()) return
+        val waiting = pendingWait.active
+        val loaded = player.playbackState != Player.STATE_IDLE && player.currentMediaItem?.mediaId == t.id
+        val mode = seekMode(waiting = waiting, fetching = fetching, loaded = loaded, liveFollowing = liveEngine.liveFollowing)
         if (mode == SeekMode.Ignore) return
         controls++
         val to = clampSeek(secs, duration)
+        if (mode == SeekMode.Restart) return restart(t, to)
         val toMs = (to * 1000).toLong()
-        if (mode == SeekMode.Immediate) player.seekTo(toMs)
+        if (mode == SeekMode.Immediate) {
+            pendingWait.cancel()
+            player.seekTo(toMs)
+        }
         liveEngine.updateLoadPosition(toMs)
         position = to
         persist()
+        if (waiting) syncNext()
     }
 
     private fun advance(auto: Boolean, play: Boolean = true) {
+        // A fetch that failed or was held back while offline is tried now.
+        autoplay.sync()
         when (
             advanceAction(
                 auto = auto,
                 repeat = queue.repeat,
                 hasNext = queue.upNext.isNotEmpty() || queue.userQueue.isNotEmpty(),
-                hasInfinite = infinite != null,
+                canRefill = infinite != null || autoplay.fetching,
                 awaitingMixes = awaitingMixes,
                 awaitingUpNext = awaitingUpNext,
             )
@@ -629,13 +659,14 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
             // Once the handoff wait ends and resumedBase is cleared, Repeat.All wraps the settled queue normally instead of stopping or pausing.
             if (!queued() && awaitingUpNext) resumedBase = null
             if (!queued()) infinite?.let { fetchMore(it) }
+            if (!queued()) autoplay.await()
             // A track picked during the fetch owns playback now; a source replaced meanwhile had nothing more.
             if (track !== from || entry != entryBefore) return@launchOrJoin
             val finalAuto = pendingWait.auto
             // A Replay tapped during the fetch wins; that track's next end advances again.
             if (finalAuto && player.playbackState != Player.STATE_ENDED) {
                 pendingWait.clear(coroutineContext.job)
-                syncPreload()
+                syncNext()
                 return@launchOrJoin
             }
             pendingWait.clear(coroutineContext.job)
@@ -652,6 +683,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
     private fun stopAtEnd() {
         cancelFetch()
         pendingWait.cancel()
+        autoplay.drop()
         player.pause()
         player.seekToDefaultPosition()
         position = 0.0
@@ -697,6 +729,16 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
     } catch (e: CancellationException) {
         currentCoroutineContext().ensureActive()
         false
+    }
+
+    private fun radioPages(t: Track) = flow {
+        trackRadio(t.id)?.use { pager ->
+            var page = pager.nextPage()
+            while (page != null) {
+                emit(page.filter { it.streamable })
+                page = pager.nextPage()
+            }
+        }
     }
 
     private fun replaceInfinite(source: Shuffle?) {
@@ -826,13 +868,18 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
     private fun started(t: Track) {
         scrobbler.nowPlaying(t)
         refillIfNeeded()
-        syncPreload()
+        syncNext()
         syncLiveCache()
     }
 
     /** After a queue edit. */
     private fun changed() {
         persist()
+        syncNext()
+    }
+
+    private fun syncNext() {
+        autoplay.sync()
         syncPreload()
     }
 
@@ -990,7 +1037,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
             queue.extend(tracks)
             changed()
         } else {
-            syncPreload()
+            syncNext()
         }
         refillIfNeeded()
     }
@@ -1012,7 +1059,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
                 listen = newListen(t)
                 player.seekToDefaultPosition()
                 player.play()
-                syncPreload()
+                syncNext()
             }
             Tap.Pause -> player.pause()
             Tap.Resume -> resumeCurrent()
@@ -1025,6 +1072,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
             if (!fetching) scrobbler.nowPlaying(it)
         }
         player.play()
+        syncNext()
     }
 
     /** Stops playback, cancels pending loads and waits, and clears the queue (sign-out and Listen Together join). */
@@ -1036,9 +1084,10 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         cancelFetch()
         pendingWait.cancel()
         resumedBase = null
-        // Mixes still on their way belong to the previous queue, not the next session.
+        // Mixes and radio songs still on their way belong to the previous queue, not the next session.
         mixesJob?.cancel()
         mixesJob = null
+        autoplay.drop()
         liveEngine.cancelLive()
         dropPreload()
         dropReplay()
@@ -1134,7 +1183,7 @@ internal fun advanceAction(
     auto: Boolean,
     repeat: Repeat,
     hasNext: Boolean,
-    hasInfinite: Boolean,
+    canRefill: Boolean,
     awaitingMixes: Boolean,
     awaitingUpNext: Boolean,
 ): Advance = when {
@@ -1142,7 +1191,7 @@ internal fun advanceAction(
     hasNext -> Advance.Queue
     awaitingUpNext -> Advance.Wait
     repeat == Repeat.All -> Advance.Queue
-    hasInfinite || awaitingMixes -> Advance.Wait
+    canRefill || awaitingMixes -> Advance.Wait
     else -> Advance.Stop
 }
 
@@ -1227,11 +1276,13 @@ private fun metadata(t: Track) = MediaMetadata.Builder()
 
 internal fun clampSeek(secs: Double, duration: Double) = if (duration > 0) secs.coerceIn(0.0, duration) else maxOf(secs, 0.0)
 
-internal enum class SeekMode { Ignore, Defer, Immediate }
+internal enum class SeekMode { Ignore, Defer, Immediate, Restart }
 
-internal fun seekMode(hasTrack: Boolean, pendingWait: Boolean, fetching: Boolean, liveFollowing: Boolean) = when {
-    !hasTrack || pendingWait -> SeekMode.Ignore
+/** [waiting] for more songs after the track: its ended item still is [loaded] and seeks in place, while a Next stopped
+ * it, so it starts again from there. A stream still [fetching] only moves its start. */
+internal fun seekMode(waiting: Boolean, fetching: Boolean, loaded: Boolean, liveFollowing: Boolean) = when {
     fetching -> if (liveFollowing) SeekMode.Ignore else SeekMode.Defer
+    waiting && !loaded -> SeekMode.Restart
     else -> SeekMode.Immediate
 }
 
