@@ -261,6 +261,10 @@ impl LiveHost {
     pub fn play_next_offset(&self, track_ids: Vec<String>) -> u32 {
         u32::try_from(self.0.play_next_offset(&track_ids)).unwrap_or(u32::MAX)
     }
+    /// Notifies iroh that network interfaces changed (cellular handover, tunnel exit).
+    pub fn network_change(&self) {
+        self.0.network_change();
+    }
     pub fn end(&self) {
         self.0.end();
     }
@@ -362,6 +366,10 @@ impl LiveGuest {
     /// Asks the host to play these tracks next; `false` if it was not sent.
     pub fn send_play_next(&self, track_ids: Vec<String>) -> bool {
         self.0.send_play_next(track_ids)
+    }
+    /// Notifies iroh of a network interface change and wakes reconnect backoff.
+    pub fn network_change(&self) {
+        self.0.network_change();
     }
     pub fn leave(&self) {
         self.0.leave();

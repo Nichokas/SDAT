@@ -804,6 +804,11 @@ int8_t uniffi_tonearm_ffi_fn_method_liveguest_host_supports_seek(uint64_t ptr, R
 void uniffi_tonearm_ffi_fn_method_liveguest_leave(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEGUEST_NETWORK_CHANGE
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEGUEST_NETWORK_CHANGE
+void uniffi_tonearm_ffi_fn_method_liveguest_network_change(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEGUEST_QUEUE
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEGUEST_QUEUE
 RustBuffer uniffi_tonearm_ffi_fn_method_liveguest_queue(uint64_t ptr, RustCallStatus *_Nonnull out_status
@@ -872,6 +877,11 @@ RustBuffer uniffi_tonearm_ffi_fn_method_livehost_guests(uint64_t ptr, RustCallSt
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_INVITE_URL
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_INVITE_URL
 RustBuffer uniffi_tonearm_ffi_fn_method_livehost_invite_url(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_NETWORK_CHANGE
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_NETWORK_CHANGE
+void uniffi_tonearm_ffi_fn_method_livehost_network_change(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_PLAY_NEXT_OFFSET
@@ -2473,6 +2483,12 @@ uint16_t uniffi_tonearm_ffi_checksum_method_liveguest_leave(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEGUEST_NETWORK_CHANGE
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEGUEST_NETWORK_CHANGE
+uint16_t uniffi_tonearm_ffi_checksum_method_liveguest_network_change(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEGUEST_QUEUE
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEGUEST_QUEUE
 uint16_t uniffi_tonearm_ffi_checksum_method_liveguest_queue(void
@@ -2536,6 +2552,12 @@ uint16_t uniffi_tonearm_ffi_checksum_method_livehost_guests(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEHOST_INVITE_URL
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEHOST_INVITE_URL
 uint16_t uniffi_tonearm_ffi_checksum_method_livehost_invite_url(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEHOST_NETWORK_CHANGE
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEHOST_NETWORK_CHANGE
+uint16_t uniffi_tonearm_ffi_checksum_method_livehost_network_change(void
     
 );
 #endif

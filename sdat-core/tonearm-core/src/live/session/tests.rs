@@ -2,7 +2,7 @@ use super::*;
 use super::super::drift::Correction;
 use super::super::proto::{EndReason, RejectReason};
 use super::super::queue::{OpKind, QueueError, QueueItem};
-use super::super::{HEARTBEAT_NS, HOST_TIMEOUT_NS, PROTO_VERSION};
+use super::super::{HEARTBEAT_NS, HOST_TIMEOUT_NS, JOIN_TIMEOUT_NS, PROTO_VERSION};
 
 const MS: i64 = 1_000_000;
 const S: i64 = 1_000 * MS;
@@ -1076,25 +1076,25 @@ fn pre_join_heartbeats_do_not_prevent_host_timeout() {
     let mut g = GuestSession::new("sec".into(), "Guest".into(), 0);
     let mut retries = 0;
     let mut t = 0;
-    while t < HOST_TIMEOUT_NS {
+    while t < JOIN_TIMEOUT_NS {
         t += 500 * MS;
         if t % HEARTBEAT_NS == 0 {
             let (out, ev) = g.on_message(Msg::Heartbeat { host_mono_ns: t }, t);
             assert!(out.is_empty() && ev.is_empty());
         }
         let (out, ev) = g.tick(t);
-        assert!(ev.is_empty(), "must not time out before HOST_TIMEOUT_NS at {t}");
+        assert!(ev.is_empty(), "must not time out before JOIN_TIMEOUT_NS at {t}");
         retries += out.iter().filter(|m| matches!(m, Msg::Hello { .. })).count();
     }
     assert!(retries > 0, "guest retried Hello while Joining");
     assert_eq!(*g.phase(), GuestPhase::Joining);
 
-    // One more tick past HOST_TIMEOUT_NS ends cleanly despite the heartbeats.
-    let (out, ev) = g.tick(HOST_TIMEOUT_NS + MS);
+    // One more tick past JOIN_TIMEOUT_NS ends cleanly despite the heartbeats.
+    let (out, ev) = g.tick(JOIN_TIMEOUT_NS + MS);
     assert!(out.is_empty());
     assert_eq!(ev, vec![GuestEvent::Ended(EndReason::HostLost)]);
     assert_eq!(*g.phase(), GuestPhase::Ended(EndReason::HostLost));
-    assert!(g.tick(HOST_TIMEOUT_NS + 2 * HELLO_RETRY_NS).0.is_empty());
+    assert!(g.tick(JOIN_TIMEOUT_NS + 2 * HELLO_RETRY_NS).0.is_empty());
 }
 
 #[test]
@@ -1200,4 +1200,82 @@ fn ops_batch_with_trailing_duplicate_preserves_remaining_gap() {
     // After GAP_TIMEOUT_NS the guest must still request Resync { have: 3 } for missing version 4.
     let (out, _) = w.guest.tick(3 * S + GAP_TIMEOUT_NS + MS);
     assert!(out.contains(&Msg::Resync { have: 3 }), "expected resync for remaining gap, got {out:?}");
+}
+
+#[test]
+fn repeated_reconnects_without_host_reply_still_time_out() {
+    let mut w = World::new(0, MS);
+    w.join(0);
+    assert_eq!(*w.guest.phase(), GuestPhase::Joined);
+
+    // Repeatedly opening broken streams without receiving Welcome must not
+    // push out the silence deadline forever.
+    let mut t = 0;
+    while t + 5 * S <= HOST_TIMEOUT_NS {
+        t += 5 * S;
+        let msgs = w.guest.on_reconnect(t);
+        assert!(!msgs.is_empty());
+        assert!(w.guest.check_timeout(t).is_empty());
+    }
+    let ev = w.guest.check_timeout(HOST_TIMEOUT_NS + 10 * MS);
+    assert_eq!(ev, vec![GuestEvent::Ended(EndReason::HostLost)]);
+    assert_eq!(*w.guest.phase(), GuestPhase::Ended(EndReason::HostLost));
+}
+
+#[test]
+fn joined_session_survives_tunnel_and_recovers() {
+    let mut w = World::new(0, MS);
+    w.host.queue_op(OpKind::Replace { items: items(2) }).expect("replace");
+    w.join(0);
+    assert_eq!(*w.guest.phase(), GuestPhase::Joined);
+
+    // 60 s dead zone (well beyond JOIN_TIMEOUT_NS, inside HOST_TIMEOUT_NS).
+    assert!(w.guest.check_timeout(60 * S).is_empty());
+    let msgs = w.guest.on_reconnect(60 * S);
+    w.send_guest(msgs, 60 * S);
+    assert_eq!(*w.guest.phase(), GuestPhase::Joined);
+    assert!(w.guest.check_timeout(60 * S + HOST_TIMEOUT_NS - S).is_empty());
+}
+
+#[test]
+fn check_timeout_does_not_consume_hello_retry_timer() {
+    let mut g = GuestSession::new("sec".into(), "Guest".into(), 0);
+    g.mark_hello_sent(S);
+    // Polling check_timeout past HELLO_RETRY_NS while dialing must not advance hello_sent_ns.
+    assert!(g.check_timeout(S + HELLO_RETRY_NS).is_empty());
+    let (out, ev) = g.tick(S + HELLO_RETRY_NS);
+    assert!(ev.is_empty());
+    assert!(out.iter().any(|m| matches!(m, Msg::Hello { .. })), "expected Hello retry, got {out:?}");
+    assert_eq!(g.check_timeout(JOIN_TIMEOUT_NS + MS), vec![GuestEvent::Ended(EndReason::HostLost)]);
+}
+
+#[test]
+fn clock_jump_mid_session_recalibrates_fast_and_notifies() {
+    let mut w = World::new(0, 10 * MS);
+    w.host.set_playback(Some("i0".into()), Some("t0".into()), 5_000, true, 100 * S);
+    w.join(100 * S);
+    let mut t = 100 * S;
+    for _ in 0..=BURST_PINGS {
+        t += BURST_INTERVAL_NS;
+        w.guest_tick(t);
+    }
+    assert!(w.guest.clock().offset().is_some(), "calibrated initially");
+
+    // Simulate a 1 s monotonic clock step (phone sleep/wake or route change)
+    // after the initial ping burst is spent.
+    w.skew += S;
+    w.events.clear();
+    t += PING_INTERVAL_NS + S;
+    w.guest_tick(t);
+    assert!(w.guest.clock().offset().is_none(), "jump reset the filter");
+
+    // Recalibration must complete via the fast burst (< 1 s), not 9 s, and
+    // emit PlaybackChanged once the target is usable again.
+    let jump_at = t;
+    while w.guest.clock().offset().is_none() && t - jump_at < S {
+        t += 50 * MS;
+        w.guest_tick(t);
+    }
+    assert!(w.guest.clock().offset().is_some(), "expected fast recalibration within 1 s");
+    assert!(w.events.contains(&GuestEvent::PlaybackChanged), "expected PlaybackChanged on calibration: {:?}", w.events);
 }

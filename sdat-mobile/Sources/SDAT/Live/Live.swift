@@ -45,7 +45,10 @@ final class Live {
     // guest bookkeeping
     private var cache: [String: Track] = [:]
     private var switching: String?
+    private var lookup = 0
     private var loaded: (id: String, at: Date)?
+    private var failedResolve: (id: String, at: Date)?
+    private var lastPausedSeek: (id: String, ms: Int64, ok: Bool, at: Date)?
     /// Guest: queue requests waiting for room in the command budget.
     private var outbox: [(ids: [String], next: Bool)] = []
     private var outboxFailures = 0
@@ -113,6 +116,16 @@ final class Live {
         }
     }
 
+    func networkChanged() {
+        host?.networkChange()
+        guest?.networkChange()
+        failedResolve = nil
+    }
+
+    func notifyHostChange() {
+        if mode == .hosting { hostTick() }
+    }
+
     func leave() {
         host?.end()
         guest?.leave()
@@ -139,7 +152,10 @@ final class Live {
         outbox = []; outboxFailures = 0; outboxTask?.cancel(); outboxTask = nil
         dropGuestEnqueues()
         switching = nil
+        lookup &+= 1
         loaded = nil
+        failedResolve = nil
+        lastPausedSeek = nil
         player.liveEngine.liveEnded()
         invite = nil; guests = []; upNext = []; reconnecting = false
         mode = m
@@ -161,11 +177,14 @@ final class Live {
         switch u {
         case .guests(let g): guests = g
         case .joined(let name):
-            hostName = name; reconnecting = false
+            hostName = name; reconnecting = false; failedResolve = nil
             if mode == .joining { mode = .joined }
             refreshUpNext()
+            guestTick()
         case .queueChanged: refreshUpNext()
-        case .playbackChanged: if reconnecting { reconnecting = false }
+        case .playbackChanged:
+            if reconnecting { reconnecting = false }
+            if mode == .joined { guestTick() }
         case .reconnecting: reconnecting = true
         case .ended(let r): finish(.ended(Self.message(r)))
         }
@@ -207,11 +226,18 @@ final class Live {
     fileprivate func guestCommand(_ cmd: LiveCommand, generation gen: Int) {
         guard gen == generation, let host, host.guestControl() else { return }
         switch cmd {
-        case .play: if !player.isPlaying { player.toggle() }
-        case .pause: if player.isPlaying { player.toggle() }
-        case .next: player.next()
-        // hostTick republishes on the next tick (0.5 s): the jump is sent at once.
-        case .seek(let ms): player.seek(to: Double(max(ms, 0)) / 1000)
+        case .play:
+            if !player.isPlaying { player.toggle() }
+            hostTick()
+        case .pause:
+            if player.isPlaying { player.toggle() }
+            hostTick()
+        case .next:
+            player.next()
+            hostTick()
+        case .seek(let ms):
+            player.seek(to: Double(max(ms, 0)) / 1000)
+            hostTick()
         case .enqueue(let ids):
             hostEnqueue += ids.map { (enqueueEpoch, $0, false) }
             pumpHostEnqueue()
@@ -453,16 +479,35 @@ final class Live {
         if player.current?.id != trackId || (!player.liveEngine.liveHasItem && !player.loading) {
             guard switching != trackId else { return }
             // Only a reload of the track already here is limited: the host may come back to a track within the interval.
-            if player.current?.id == trackId, let l = loaded, l.id == trackId, Date().timeIntervalSince(l.at) < Self.reloadInterval { return }
+            if player.current?.id == trackId {
+                // Our copy finished naturally slightly ahead of the host within drift tolerance: wait for the next track.
+                if player.liveEngine.liveEndedTrackId == trackId {
+                    let guardSecs = min(Self.endGuard, player.duration / 2)
+                    if player.duration > 0, t.positionMs > 0, Double(t.positionMs) / 1000 >= player.duration - guardSecs { return }
+                } else if let l = loaded, l.id == trackId, Date().timeIntervalSince(l.at) < Self.reloadInterval {
+                    return
+                }
+            }
+            if player.current?.id != trackId, player.isPlaying { player.pause() }
+            if let f = failedResolve, f.id == trackId, Date().timeIntervalSince(f.at) < Self.resolveRetry { return }
+            lastPausedSeek = nil
             switching = trackId
+            lookup &+= 1
+            let op = lookup
             let gen = generation
             Task {
                 let track = await resolve(trackId)
                 guard gen == generation else { return }
-                defer { if switching == trackId { switching = nil } }
+                defer { if lookup == op { switching = nil } }
+                guard lookup == op else { return }
                 // Re-read the target: the host may have moved on while resolving.
-                guard !player.awaitingLivePlay, let track, let now = self.guest?.target(latencyMs: latencyMs),
+                guard !player.awaitingLivePlay, let now = self.guest?.target(latencyMs: latencyMs),
                       now.trackId == trackId else { return }
+                guard let track else {
+                    failedResolve = (trackId, Date())
+                    return
+                }
+                failedResolve = nil
                 loaded = (trackId, Date())
                 // A system pause (call, headphones unplugged) also holds a new
                 // host track: it loads paused until the user or system resumes.
@@ -471,27 +516,42 @@ final class Live {
             }
             return
         }
+        // The host came back to the loaded track: any in-flight lookup for another one is stale.
+        if switching != nil {
+            switching = nil
+            lookup &+= 1
+        }
+        if failedResolve?.id == trackId { failedResolve = nil }
         // Don't measure drift mid-seek or while rebuffering: the position is
         // frozen there, so the error looks huge and would trigger seek after seek.
-        if player.loading || switching != nil || player.liveEngine.liveSeeking { return }
+        if player.loading || player.liveEngine.liveSeeking {
+            if !t.playing, player.isPlaying { player.pause() }
+            return
+        }
         // Paused by the system (call, headphones unplugged): wait for the
         // user or the system to resume instead of restarting on the speaker.
         if t.playing && !player.isPlaying && player.liveEngine.systemPaused { return }
         if t.playing != player.isPlaying {
             if t.playing {
+                lastPausedSeek = nil
                 player.liveEngine.liveResume()
             } else {
                 player.toggle()
-                player.seek(to: Double(t.positionMs) / 1000)
+                pausedSeek(trackId: trackId, positionMs: t.positionMs)
             }
             return
         }
         guard t.playing else {
-            if abs(player.liveEngine.livePosition * 1000 - Double(t.positionMs)) > 1000 {
-                player.seek(to: Double(t.positionMs) / 1000)
+            let suppressed = lastPausedSeek.map {
+                $0.id == trackId && abs($0.ms - t.positionMs) <= 500
+                    && ($0.ok || Date().timeIntervalSince($0.at) < Self.pausedSeekRetry)
+            } ?? false
+            if !suppressed, abs(player.liveEngine.livePosition * 1000 - Double(t.positionMs)) > 1000 {
+                pausedSeek(trackId: trackId, positionMs: t.positionMs)
             }
             return
         }
+        lastPausedSeek = nil
         // Measure only while audio really plays with a healthy buffer, and
         // not right after a start or a seek: a player that is still filling
         // reports a frozen position, i.e. a large fake error.
@@ -534,10 +594,21 @@ final class Live {
         return (Double(t.positionMs) / 1000, t.playing)
     }
 
+    private func pausedSeek(trackId: String, positionMs: Int64) {
+        let gen = generation
+        player.liveEngine.livePausedSeek(to: Double(positionMs) / 1000) { [weak self] ok in
+            guard let self, self.generation == gen else { return }
+            self.lastPausedSeek = (trackId, positionMs, ok, Date())
+        }
+    }
+
     private static let log = Logger(subsystem: "dev.sdat", category: "live")
     /// Quiet time after a start or a drift seek before measuring again.
     private static let seekSettle: TimeInterval = 3
     private static let reloadInterval: TimeInterval = 5
+    private static let resolveRetry: TimeInterval = 5
+    private static let pausedSeekRetry: TimeInterval = 1.5
+    private static let endGuard: Double = 5
     /// Latency change that triggers one realigning seek (smaller ones are jitter).
     private static let latencyRealignMs: Int64 = 300
 

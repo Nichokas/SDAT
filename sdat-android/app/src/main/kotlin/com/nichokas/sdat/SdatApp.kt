@@ -46,7 +46,7 @@ class SdatApp : Application() {
         val settings = Settings(filesDir.path, prefs)
         initialize(session, settings)
         playback = Playback(this, prefs, secrets)
-        Live.attach(playback, prefs, ::deviceName)
+        Live.attach(this, playback, prefs, ::deviceName)
         Handoff.attach(playback, prefs, session, ::deviceName)
     }
 

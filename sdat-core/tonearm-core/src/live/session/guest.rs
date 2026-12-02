@@ -4,7 +4,7 @@ use super::super::clock::{ClockSync, Sample};
 use super::super::drift::{Correction, DriftController, HOST_JUMP_MS};
 use super::super::proto::{Anchor, EndReason, FEATURE_PLAY_NEXT, FEATURE_SEEK, GuestCommand, Msg, RejectReason};
 use super::super::queue::{GuestApply, GuestQueue, QueueItem};
-use super::super::{HOST_TIMEOUT_NS, PROTO_VERSION};
+use super::super::{HOST_TIMEOUT_NS, JOIN_TIMEOUT_NS, PROTO_VERSION};
 use super::{BURST_INTERVAL_NS, BURST_PINGS, CMD_BURST, CMD_WINDOW_NS, GAP_TIMEOUT_NS, HELLO_RETRY_NS, PING_INTERVAL_NS, valid_command};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -109,6 +109,14 @@ impl GuestSession {
     pub fn clock(&self) -> &ClockSync {
         &self.clock
     }
+    pub fn last_heard_ns(&self) -> i64 {
+        self.last_heard_ns
+    }
+    pub fn mark_hello_sent(&mut self, now_ns: i64) {
+        if self.hello_sent_ns.is_some() {
+            self.hello_sent_ns = Some(now_ns);
+        }
+    }
     pub fn set_seek_only(&mut self, on: bool) {
         self.drift.seek_only = on;
     }
@@ -170,6 +178,8 @@ impl GuestSession {
 
     /// New connection to the same host (network change, app resumed): the
     /// clock is re-measured and the queue caught up through `Resync`.
+    /// `last_heard_ns` is deliberately kept so repeatedly opening broken
+    /// streams cannot extend the session timeout without a real host reply.
     pub fn on_reconnect(&mut self, now_ns: i64) -> Vec<Msg> {
         if matches!(self.phase, GuestPhase::Ended(_) | GuestPhase::Rejected(_)) {
             return Vec::new();
@@ -178,7 +188,6 @@ impl GuestSession {
         self.drift.reset();
         self.pings_sent = 0;
         self.outstanding.clear();
-        self.last_heard_ns = now_ns;
         self.hello_sent_ns = Some(now_ns);
         let mut v = vec![self.hello()];
         if self.queue.has_snapshot() {
@@ -317,7 +326,16 @@ impl GuestSession {
             }
             Msg::Pong { id, t0, t1, t2 } => {
                 if self.outstanding.remove(&id) == Some(t0) {
+                    let was_calibrated = self.clock.offset().is_some();
                     self.clock.add(Sample { t0, t1, t2, t3: now_ns });
+                    let now_calibrated = self.clock.offset().is_some();
+                    if was_calibrated && !now_calibrated {
+                        // Clock jumped: restart the fast burst immediately.
+                        self.pings_sent = u64::try_from(self.clock.sample_count()).unwrap_or(0);
+                        self.last_ping_ns = now_ns.saturating_sub(BURST_INTERVAL_NS);
+                    } else if !was_calibrated && now_calibrated && self.anchor.is_some() {
+                        ev.push(GuestEvent::PlaybackChanged);
+                    }
                 }
             }
             Msg::Anchor(a) => {
@@ -369,17 +387,32 @@ impl GuestSession {
         (out, ev)
     }
 
-    /// Call about every 100-250 ms. Retries `Hello`, sends pings and resyncs, detects a lost host.
+    fn timeout_ns(&self) -> i64 {
+        if self.phase == GuestPhase::Joining { JOIN_TIMEOUT_NS } else { HOST_TIMEOUT_NS }
+    }
+
+    /// Checks only the host silence deadline without sending or mutating retry
+    /// timers (safe to call while dialing with no active stream).
+    pub fn check_timeout(&mut self, now_ns: i64) -> Vec<GuestEvent> {
+        if matches!(self.phase, GuestPhase::Ended(_) | GuestPhase::Rejected(_)) {
+            return Vec::new();
+        }
+        if now_ns - self.last_heard_ns > self.timeout_ns() {
+            return self.ended(EndReason::HostLost);
+        }
+        Vec::new()
+    }
+
+    /// Call about every 50-250 ms. Retries `Hello`, sends pings and resyncs, detects a lost host.
     pub fn tick(&mut self, now_ns: i64) -> (Vec<Msg>, Vec<GuestEvent>) {
         let mut out = Vec::new();
-        let mut ev = Vec::new();
+        let ev = self.check_timeout(now_ns);
+        if !ev.is_empty() {
+            return (out, ev);
+        }
         match self.phase {
             GuestPhase::Ended(_) | GuestPhase::Rejected(_) => return (out, ev),
             GuestPhase::Joining | GuestPhase::Joined => {}
-        }
-        if now_ns - self.last_heard_ns > HOST_TIMEOUT_NS {
-            ev.extend(self.ended(EndReason::HostLost));
-            return (out, ev);
         }
         if let Some(sent_ns) = self.hello_sent_ns {
             if now_ns - sent_ns >= HELLO_RETRY_NS {
@@ -389,7 +422,11 @@ impl GuestSession {
             return (out, ev);
         }
         if self.phase == GuestPhase::Joined {
-            let interval = if self.pings_sent < BURST_PINGS { BURST_INTERVAL_NS } else { PING_INTERVAL_NS };
+            let interval = if self.pings_sent < BURST_PINGS || self.clock.offset().is_none() {
+                BURST_INTERVAL_NS
+            } else {
+                PING_INTERVAL_NS
+            };
             if now_ns - self.last_ping_ns >= interval {
                 let id = self.next_ping_id;
                 self.next_ping_id += 1;

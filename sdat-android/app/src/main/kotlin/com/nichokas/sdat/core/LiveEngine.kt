@@ -28,6 +28,7 @@ internal interface LivePlaybackPort {
     val logicalPositionMs: Long
     val durationMs: Long
     val bufferedMs: Long
+    val isLocal: Boolean
 
     fun playEngine()
     fun pauseEngine()
@@ -59,6 +60,7 @@ internal class LiveEngine(private val port: LivePlaybackPort, private val scope:
         private set
     private var liveJob: Job? = null
     private var liveResumePending = false
+    private var preparedAlignAtMs: Long? = null
     var loadResumeAtMs: Long? = null
         private set
 
@@ -67,6 +69,8 @@ internal class LiveEngine(private val port: LivePlaybackPort, private val scope:
     override val loading get() = port.loading
     override val livePositionMs get() = port.positionMs
     override val liveHasItem get() = !port.ended && (port.fetching || !port.idle)
+    override val liveEnded get() = port.ended
+    override val liveDurationMs get() = port.durationMs
     override val liveAdvancing get() = port.advancing
     val livePublishedPositionMs get() =
         loadResumeAtMs ?: if (port.engineId == currentId) port.positionMs else port.logicalPositionMs
@@ -104,7 +108,20 @@ internal class LiveEngine(private val port: LivePlaybackPort, private val scope:
 
     fun clearLoadPosition() { loadResumeAtMs = null }
 
-    fun prepareAlignment(on: Boolean) { aligning = on }
+    fun prepareAlignment(on: Boolean) {
+        aligning = on
+        if (!on) preparedAlignAtMs = null
+    }
+
+    /** Computes the initial aligned start position before [Playback] prepares ExoPlayer so it does not fetch from 0:00 and flush. */
+    fun prepareInitialAlignMs(durationMs: Long, isLocal: Boolean): Long? {
+        val t = liveTarget?.invoke() ?: return null
+        if (!t.playing) return null
+        val lead = if (isLocal) LOCAL_JOIN_LEAD_MS else FAST_JOIN_LEAD_MS
+        val startAt = clampStartAt(t.ms + lead, durationMs)
+        preparedAlignAtMs = startAt
+        return startAt
+    }
 
     fun startAlignment() {
         if (!aligning) return
@@ -132,6 +149,7 @@ internal class LiveEngine(private val port: LivePlaybackPort, private val scope:
         liveJob = null
         liveSeeking = false
         liveResumePending = false
+        preparedAlignAtMs = null
         aligning = false
     }
 
@@ -145,35 +163,27 @@ internal class LiveEngine(private val port: LivePlaybackPort, private val scope:
     }
 
     /**
-     * Large drift correction: a plain seek to where the host is, while playing. The destination is re-read when the
-     * seek starts, and a slow seek that still lands behind is followed by one more aiming ahead by the time the first
-     * took (capped), so it does not leave an error that triggers another seek. The speed is never changed.
+     * Large drift correction: one seek to where the host is, while playing. The destination is re-read when the seek
+     * starts and the core's drift policy decides any later follow-up, avoiding audible double seeks.
      */
     override fun liveSeek(ms: Long) {
         if (liveSeeking || currentId == null) return
         liveSeeking = true
         liveJob = scope.launch {
-            var lead = 0L
-            for (attempt in 0 until 2) {
-                val dest = maxOf((liveTarget?.invoke()?.ms ?: ms) + lead, 0)
-                val started = uptime()
-                port.seekEngine(dest)
-                port.setLogicalPosition(dest)
-                awaitPlaying()
-                val host = liveTarget?.invoke()
-                if (host == null || !host.playing || host.ms - port.positionMs <= LATE_TOLERANCE_MS) break
-                lead = minOf(uptime() - started, MAX_SEEK_LEAD_MS)
-            }
+            val dest = maxOf(liveTarget?.invoke()?.ms ?: ms, 0)
+            port.seekEngine(dest)
+            port.setLogicalPosition(dest)
+            awaitPlaying()
             liveSeeking = false
             liveSettledAt = uptime()
         }
     }
 
-    /** Waits until audio advances again after a seek, bounded so a stall cannot hold corrections forever. */
+    /** Waits until audio advances again after a seek, bounded so a stall or host pause cannot hold corrections. */
     private suspend fun awaitPlaying() {
         val deadline = uptime() + BUFFER_TIMEOUT_MS
         delay(20)
-        while (!port.advancing && port.requested && uptime() < deadline) delay(20)
+        while (!port.advancing && port.requested && liveTarget?.invoke()?.playing != false && uptime() < deadline) delay(20)
     }
 
     /**
@@ -208,23 +218,38 @@ internal class LiveEngine(private val port: LivePlaybackPort, private val scope:
      * right after. Leaves the player paused at the host position when the host pauses meanwhile.
      */
     private suspend fun liveAlign(): Boolean {
-        repeat(ALIGN_ATTEMPTS) attempt@{
+        val preSeeked = preparedAlignAtMs
+        preparedAlignAtMs = null
+        repeat(ALIGN_ATTEMPTS) attempt@{ idx ->
             port.pauseEngine()
             val t = liveTarget?.invoke() ?: return false
             if (!t.playing) {
                 port.seekEngine(t.ms)
                 return false
             }
+            val leadMs = when {
+                port.isLocal -> LOCAL_JOIN_LEAD_MS
+                idx == 0 -> FAST_JOIN_LEAD_MS
+                else -> SLOW_JOIN_LEAD_MS
+            }
+            val minBufferMs = when {
+                port.isLocal -> LOCAL_MIN_BUFFER_MS
+                idx == 0 -> FAST_MIN_BUFFER_MS
+                else -> SLOW_MIN_BUFFER_MS
+            }
             val duration = port.durationMs
-            val startAt = (t.ms + JOIN_LEAD_MS).let { if (duration > 0) minOf(it, maxOf(duration - 1_000, t.ms)) else it }
-            port.seekEngine(startAt)
-            awaitBuffer(startAt)
+            val startAt = if (idx == 0 && preSeeked != null && preSeeked >= t.ms - LATE_TOLERANCE_MS && preSeeked - t.ms <= leadMs + LATE_TOLERANCE_MS) {
+                preSeeked
+            } else {
+                clampStartAt(t.ms + leadMs, duration).also { port.seekEngine(it) }
+            }
+            val healthy = awaitBuffer(startAt, minBufferMs)
             // The host stopped advancing (buffering) or jumped back: park again near its new position.
-            val deadline = uptime() + JOIN_LEAD_MS + BUFFER_TIMEOUT_MS
+            val deadline = uptime() + leadMs + BUFFER_TIMEOUT_MS
             while (true) {
                 val now = liveTarget?.invoke() ?: return false
                 if (!now.playing || now.ms >= startAt) break
-                if (uptime() > deadline || startAt - now.ms > JOIN_LEAD_MS + LATE_TOLERANCE_MS) return@attempt
+                if (uptime() > deadline || startAt - now.ms > leadMs + LATE_TOLERANCE_MS) return@attempt
                 delay(minOf(50, startAt - now.ms))
             }
             val now = liveTarget?.invoke() ?: return false
@@ -232,14 +257,15 @@ internal class LiveEngine(private val port: LivePlaybackPort, private val scope:
                 port.seekEngine(now.ms)
                 return false
             }
-            if (now.ms - startAt > LATE_TOLERANCE_MS) return@attempt
+            val allowedLate = if (healthy) HEALTHY_LATE_TOLERANCE_MS else LATE_TOLERANCE_MS
+            if (now.ms - startAt > allowedLate) return@attempt
             if (systemPaused) return false
             port.playEngine()
             return true
         }
         // Very slow network: start where the host is and let the player buffer.
         val t = liveTarget?.invoke() ?: return false
-        port.seekEngine(t.ms)
+        port.seekEngine(clampStartAt(t.ms, port.durationMs))
         if (!t.playing || systemPaused) return false
         port.playEngine()
         return true
@@ -259,27 +285,34 @@ internal class LiveEngine(private val port: LivePlaybackPort, private val scope:
         port.playEngine()
     }
 
-    /** Waits until [MIN_BUFFER_MS] is loaded after [fromMs] (or up to the end of the track), bounded. */
-    private suspend fun awaitBuffer(fromMs: Long) {
+    /** Waits until [minBufferMs] is loaded after [fromMs] (or up to the end of the track), bounded. */
+    private suspend fun awaitBuffer(fromMs: Long, minBufferMs: Long): Boolean {
         val deadline = uptime() + BUFFER_TIMEOUT_MS
-        while (uptime() < deadline && !port.failed) {
+        while (uptime() < deadline && !port.failed && !port.ended) {
             val duration = port.durationMs
-            val need = if (duration > 0) minOf(MIN_BUFFER_MS, maxOf(duration - fromMs - 500, 0)) else MIN_BUFFER_MS
-            if (port.ready && port.bufferedMs - fromMs >= need) return
+            val need = if (duration > 0) minOf(minBufferMs, maxOf(duration - fromMs - 500, 0)) else minBufferMs
+            if (port.ready && port.bufferedMs - fromMs >= need) return true
             delay(100)
         }
+        return false
     }
+
+    private fun clampStartAt(posMs: Long, durationMs: Long) =
+        if (durationMs > 0) minOf(maxOf(posMs, 0), maxOf(durationMs - 1_000, 0)) else maxOf(posMs, 0)
 }
 
-/** How far ahead of the host a joining guest parks while it buffers. */
-private const val JOIN_LEAD_MS = 8_000L
-/** Buffer required ahead of the start point before playing. */
-private const val MIN_BUFFER_MS = 6_000L
+/** Lead and buffer for local (downloaded / AudioCache) tracks. */
+private const val LOCAL_JOIN_LEAD_MS = 1_000L
+private const val LOCAL_MIN_BUFFER_MS = 1_000L
+/** Initial network lead and buffer; escalates to [SLOW_JOIN_LEAD_MS] on retry if buffering ran late. */
+private const val FAST_JOIN_LEAD_MS = 3_000L
+private const val FAST_MIN_BUFFER_MS = 2_500L
+private const val SLOW_JOIN_LEAD_MS = 8_000L
+private const val SLOW_MIN_BUFFER_MS = 6_000L
 private const val BUFFER_TIMEOUT_MS = 15_000L
-/** Starting this much later than planned is fine (the core tolerates a few seconds); later than that, park again. */
+/** Starting this much later than planned is fine; a healthy ready buffer tolerates up to the core's 3 s window. */
 private const val LATE_TOLERANCE_MS = 1_000L
+private const val HEALTHY_LATE_TOLERANCE_MS = 3_000L
 private const val ALIGN_ATTEMPTS = 3
-/** Upper bound for aiming ahead of a slow drift seek. */
-private const val MAX_SEEK_LEAD_MS = 3_000L
 /** Largest guest-host gap a resume is synchronized over. */
 private const val RESUME_WINDOW_MS = 3_000L

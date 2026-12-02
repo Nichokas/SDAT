@@ -432,6 +432,7 @@ async fn on_eos_stopped() {
         statemachine::on_stopped_stop();
     };
     if crate::live::is_guest() {
+        crate::live::on_guest_eos();
         stop();
         return;
     }

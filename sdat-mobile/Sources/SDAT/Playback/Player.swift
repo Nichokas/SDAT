@@ -94,6 +94,9 @@ final class Player: LivePlaybackPort {
     private init() {
         configureSession()
         configureRemote()
+        network.pathUpdateHandler = { _ in
+            Task { @MainActor in Live.shared.networkChanged() }
+        }
         network.start(queue: .main)
         Task { await restore() }
         observePlayer()
@@ -385,7 +388,10 @@ final class Player: LivePlaybackPort {
             seeking = true
             avPlayer.seek(to: CMTime(seconds: secs, preferredTimescale: 600)) { [weak self] _ in
                 Task { @MainActor in
-                    if self?.seekGeneration == generation { self?.seeking = false }
+                    if self?.seekGeneration == generation {
+                        self?.seeking = false
+                        Live.shared.notifyHostChange()
+                    }
                 }
             }
         }
@@ -408,6 +414,8 @@ final class Player: LivePlaybackPort {
     // A guest can reload after a media reset only when Play lifts the local system pause.
     var awaitingLivePlay: Bool { liveEngine.systemPaused && (needsStart || current == nil) }
     var enginePosition: Double { playbackItem == nil ? .nan : avPlayer.currentTime().seconds }
+    var liveFallbackDuration: Double { duration }
+    var liveIsLocal: Bool { origin != .network }
 
     func prepareLiveJoin() {
         resetPlaybackState()
@@ -685,6 +693,7 @@ final class Player: LivePlaybackPort {
         loadTask?.cancel(); loadTask = nil
         advanceTask?.cancel(); advanceTask = nil
         liveEngine.cancelLiveSeek()
+        liveEngine.clearTrackEnded()
         liveEngine.loadResumeAt = nil
         playingItem = nil
         avPlayer.pause()
@@ -999,6 +1008,7 @@ final class Player: LivePlaybackPort {
             guard self.playingItem === item, self.starts == s, self.seekGeneration == g,
                   self.advanceTask == nil else { return }
             if self.liveEngine.liveFollowing {
+                self.liveEngine.noteTrackEnded(self.current?.id)
                 self.avPlayer.pause()
                 self.reportPlaying(false)
             } else {
@@ -1389,6 +1399,7 @@ final class Player: LivePlaybackPort {
     private func updateNowPlaying() {
         syncRemote()
         persist()
+        Live.shared.notifyHostChange()
         if let id = current?.id, Favs.shared.known(id) == nil {
             Task { await Favs.shared.check(id); syncRemote() }
         }

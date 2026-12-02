@@ -54,6 +54,10 @@ interface LiveFollower {
     val loading: Boolean
     /** False once the local copy of the track ended, so the host's next anchor reloads it even for the same song. */
     val liveHasItem: Boolean
+    /** True when the local copy ended naturally (as opposed to never loaded or errored). */
+    val liveEnded: Boolean get() = false
+    /** Known duration (ms) of the current track, or <= 0 when unknown. */
+    val liveDurationMs: Long get() = 0L
     /** A drift seek or a synchronized resume is running: the position is not trustworthy. */
     val liveSeeking: Boolean
     /** Audio really advances on a ready buffer: only then is the position worth measuring. */
@@ -131,12 +135,18 @@ internal class GuestFollower(
     private var lookup = 0
     /** The last track handed to the player, and when: a load that keeps failing is retried only every [RELOAD_MS]. */
     private var loaded: Pair<String, Long>? = null
+    /** A metadata lookup that failed (e.g. offline tunnel): backed off for [RESOLVE_RETRY_MS]. */
+    private var failedResolve: Pair<String, Long>? = null
     /** Latency the playing position was last aligned with. */
     private var alignedLatencyMs: Long? = null
     // Uptime is never negative, so the first drift log is due at once; MIN_VALUE would overflow the subtraction.
     private var lastDriftLogAt = -10_000L
     private var lastDiagAt = Long.MIN_VALUE
     private var lastPath: LivePath? = null
+
+    fun onNetworkRestored() {
+        failedResolve = null
+    }
 
     fun tick() {
         logDiagnostics()
@@ -149,12 +159,18 @@ internal class GuestFollower(
         // Reload also when our copy ended (host repeating the same song).
         if (player.currentId != trackId || !player.liveHasItem && !player.loading) {
             if (switching == trackId) return
-            // Only a reload of the track already here is throttled: switching away from another track must happen at once.
             if (player.currentId == trackId) {
-                loaded?.let { (id, time) -> if (id == trackId && now() - time < RELOAD_MS) return }
+                // Our copy finished slightly ahead of the host within the drift tolerance: wait for the next track.
+                val dur = player.liveDurationMs
+                if (player.liveEnded) {
+                    if (dur > 0 && t.positionMs > 0 && t.positionMs >= dur - minOf(END_GUARD_MS, dur / 2)) return
+                } else {
+                    loaded?.let { (id, time) -> if (id == trackId && now() - time < RELOAD_MS) return }
+                }
             }
             // The guest must not keep playing a song the host left, also while (or if) the lookup fails.
             if (player.currentId != trackId && player.isPlaying) player.pause()
+            failedResolve?.let { (id, time) -> if (id == trackId && now() - time < RESOLVE_RETRY_MS) return }
             switching = trackId
             val op = ++lookup
             scope.launch {
@@ -166,8 +182,11 @@ internal class GuestFollower(
                     val at = guest.target(latencyMs())?.takeIf { it.trackId == trackId } ?: return@launch
                     // A system pause also holds a new host track: it loads paused until the user or system resumes.
                     if (track != null) {
+                        failedResolve = null
                         loaded = trackId to now()
                         player.livePlay(track, at.positionMs, at.playing && !player.systemPaused)
+                    } else {
+                        failedResolve = trackId to now()
                     }
                 } finally {
                     // A stale lookup must not clear the marker of the newer one for the same track.
@@ -181,8 +200,13 @@ internal class GuestFollower(
             switching = null
             lookup++
         }
+        if (failedResolve?.first == trackId) failedResolve = null
         // Mid-seek or rebuffering the position is frozen: the error would look huge and cause seek after seek.
-        if (player.loading || player.liveSeeking) return
+        // A host pause still applies right away so audio does not blurt when buffering finishes.
+        if (player.loading || player.liveSeeking) {
+            if (!t.playing && player.isPlaying) player.pause()
+            return
+        }
         // Paused by the system: wait for the user or the system to resume instead of restarting on the speaker.
         if (t.playing && !player.isPlaying && player.systemPaused) return
         if (t.playing != player.isPlaying) {
@@ -252,5 +276,9 @@ internal class GuestFollower(
         const val LATENCY_REALIGN_MS = 300L
         /** Shorter than any song, so a host repeating one still reloads it as soon as our copy ends. */
         const val RELOAD_MS = 5_000L
+        /** Backoff after a failed metadata lookup so offline stretches do not hammer TIDAL at 4 Hz. */
+        const val RESOLVE_RETRY_MS = 5_000L
+        /** Do not reload an ended copy while the host is still finishing the last seconds of the same song. */
+        const val END_GUARD_MS = 5_000L
     }
 }

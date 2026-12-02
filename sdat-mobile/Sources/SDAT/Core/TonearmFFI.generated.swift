@@ -2807,6 +2807,11 @@ public protocol LiveGuestProtocol: AnyObject, Sendable {
     func leave() 
     
     /**
+     * Notifies iroh of a network interface change and wakes reconnect backoff.
+     */
+    func networkChange() 
+    
+    /**
      * Shared queue in order; `item_id` matches [`LiveTarget::item_id`], so
      * repeated tracks can be told apart.
      */
@@ -2999,6 +3004,17 @@ open func leave()  {try! rustCall() {
 }
     
     /**
+     * Notifies iroh of a network interface change and wakes reconnect backoff.
+     */
+open func networkChange()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_method_liveguest_network_change(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * Shared queue in order; `item_id` matches [`LiveTarget::item_id`], so
      * repeated tracks can be told apart.
      */
@@ -3155,6 +3171,11 @@ public protocol LiveHostProtocol: AnyObject, Sendable {
     func inviteUrl()  -> String
     
     /**
+     * Notifies iroh that network interfaces changed (cellular handover, tunnel exit).
+     */
+    func networkChange() 
+    
+    /**
      * Offset after the playing entry at which to insert these guest Play
      * Next tracks; keeps several requests in order. Call `set_queue` after
      * each insertion so the next offset sees it.
@@ -3306,6 +3327,17 @@ open func inviteUrl() -> String  {
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * Notifies iroh that network interfaces changed (cellular handover, tunnel exit).
+     */
+open func networkChange()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_method_livehost_network_change(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -14295,6 +14327,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_method_liveguest_leave() != 12374) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_tonearm_ffi_checksum_method_liveguest_network_change() != 49064) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_tonearm_ffi_checksum_method_liveguest_queue() != 19799) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -14326,6 +14361,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_livehost_invite_url() != 60222) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_method_livehost_network_change() != 61116) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_livehost_play_next_offset() != 29675) {

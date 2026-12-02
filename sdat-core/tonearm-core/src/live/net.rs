@@ -22,7 +22,7 @@ use super::proto::{self, EndReason, GuestCommand, Msg, RejectReason};
 use super::queue::QueueItem;
 use super::session::{GuestEvent, GuestInfo, GuestPhase, GuestSession, HostCommand, HostSession, Target, To};
 use super::ticket::Ticket;
-use super::{ALPN, PROTO_VERSION, mono_now_ns};
+use super::{ALPN, PROTO_VERSION, SILENT_RECONNECT_NS, mono_now_ns};
 
 /// Relay of the SDAT project on iroh services (public URL, not a secret).
 pub const DEFAULT_RELAYS: &[&str] = &["https://efc2pr1s527pykb0a.euc1.relay.iroh-svc.com/"];
@@ -383,6 +383,16 @@ impl LiveHost {
         Ok(())
     }
 
+    /// Notifies iroh that the host's network interfaces may have changed
+    /// (needed on mobile platforms where native code does not observe OS
+    /// interface transitions directly).
+    pub fn network_change(&self) {
+        let ep = self.endpoint.clone();
+        runtime().spawn(async move {
+            ep.network_change().await;
+        });
+    }
+
     /// Ends the session for everyone.
     pub fn end(&self) {
         if !self.stop.trigger() {
@@ -533,6 +543,8 @@ async fn watch_path(conn: &Connection, slot: &PathSlot) {
 
 pub struct LiveGuest {
     path: PathSlot,
+    endpoint: Arc<Mutex<Option<Endpoint>>>,
+    net_changed: Arc<tokio::sync::Notify>,
     state: Arc<Mutex<GuestSession>>,
     tx: Arc<Mutex<Option<mpsc::UnboundedSender<Msg>>>>,
     stop: Arc<Stop>,
@@ -559,21 +571,31 @@ impl LiveGuest {
         let tx: Arc<Mutex<Option<mpsc::UnboundedSender<Msg>>>> = Arc::default();
         let stop = Arc::new(Stop::default());
         let path = PathSlot::default();
+        let endpoint: Arc<Mutex<Option<Endpoint>>> = Arc::default();
+        let net_changed = Arc::new(tokio::sync::Notify::new());
         let cfg = cfg.clone();
         {
-            let (state, tx, stop, listener, path) = (state.clone(), tx.clone(), stop.clone(), listener.clone(), path.clone());
+            let (state, tx, stop, listener, path, endpoint, net_changed) =
+                (state.clone(), tx.clone(), stop.clone(), listener.clone(), path.clone(), endpoint.clone(), net_changed.clone());
             runtime().spawn(async move {
                 let Ok(ep) = bind(&cfg, Vec::new()).await else {
                     listener.on_event(LiveEvent::Guest(GuestEvent::Ended(EndReason::HostLost)));
                     return;
                 };
+                *endpoint.lock().unwrap_or_else(PoisonError::into_inner) = Some(ep.clone());
                 let mut first = true;
+                let mut immediate_retry = false;
                 loop {
                     if finished(&state.lock().unwrap_or_else(PoisonError::into_inner)) {
                         break;
                     }
                     if !first {
                         listener.on_event(LiveEvent::Reconnecting);
+                        tokio::select! {
+                            () = ep.network_change() => {}
+                            () = watch_timeout(&state, &listener) => break,
+                            () = stop.wait() => break,
+                        }
                     }
                     // The host timeout keeps running while we dial. Opening the
                     // stream is part of the bounded attempt: a peer that accepts
@@ -589,11 +611,18 @@ impl LiveGuest {
                         () = stop.wait() => break,
                     };
                     if let Ok(Some((conn, send, recv))) = attempt {
+                        let now = mono_now_ns();
                         let hello = {
                             let mut s = state.lock().unwrap_or_else(PoisonError::into_inner);
-                            if first { vec![s.hello()] } else { s.on_reconnect(mono_now_ns()) }
+                            if first {
+                                s.mark_hello_sent(now);
+                                vec![s.hello()]
+                            } else {
+                                s.on_reconnect(now)
+                            }
                         };
                         first = false;
+                        immediate_retry = true;
                         tokio::select! {
                             () = run_guest_conn(send, recv, hello, &state, &tx, &listener, &stop) => {}
                             () = watch_path(&conn, &path) => {}
@@ -601,17 +630,29 @@ impl LiveGuest {
                         *path.lock().unwrap_or_else(PoisonError::into_inner) = None;
                         conn.close(0u32.into(), b"bye");
                     }
-                    // The session's own timeout (no host for 10 s) ends it.
-                    let (_, ev) = state.lock().unwrap_or_else(PoisonError::into_inner).tick(mono_now_ns());
+                    let ev = state.lock().unwrap_or_else(PoisonError::into_inner).check_timeout(mono_now_ns());
                     for e in ev {
                         listener.on_event(LiveEvent::Guest(e));
                     }
-                    tokio::select! { () = tokio::time::sleep(Duration::from_secs(1)) => {}, () = stop.wait() => break }
+                    if finished(&state.lock().unwrap_or_else(PoisonError::into_inner)) {
+                        break;
+                    }
+                    if immediate_retry {
+                        immediate_retry = false;
+                        continue;
+                    }
+                    tokio::select! {
+                        () = tokio::time::sleep(Duration::from_secs(1)) => {},
+                        () = net_changed.notified() => {},
+                        () = watch_timeout(&state, &listener) => break,
+                        () = stop.wait() => break,
+                    }
                 }
+                *endpoint.lock().unwrap_or_else(PoisonError::into_inner) = None;
                 ep.close().await;
             });
         }
-        Ok(Self { path, state, tx, stop, left: AtomicBool::new(false) })
+        Ok(Self { path, endpoint, net_changed, state, tx, stop, left: AtomicBool::new(false) })
     }
 
     /// Where the local player should be (`latency_ms`: output delay the
@@ -686,6 +727,18 @@ impl LiveGuest {
         }
     }
 
+    /// Notifies iroh of a network interface transition and wakes any reconnect
+    /// backoff immediately.
+    pub fn network_change(&self) {
+        self.net_changed.notify_one();
+        let ep = self.endpoint.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some(ep) = ep {
+            runtime().spawn(async move {
+                ep.network_change().await;
+            });
+        }
+    }
+
     pub fn leave(&self) {
         if self.left.swap(true, Ordering::SeqCst) {
             return;
@@ -711,15 +764,15 @@ impl Drop for LiveGuest {
     }
 }
 
-/// Ticks the guest session every 250 ms; returns once it has finished
-/// (host timeout, end or reject), emitting its events.
+/// Watches only the host silence deadline every 250 ms while dialing; returns
+/// once the session has finished (host timeout, end or reject).
 async fn watch_timeout(state: &Arc<Mutex<GuestSession>>, listener: &Arc<dyn LiveListener>) {
     let mut iv = tokio::time::interval(Duration::from_millis(250));
     loop {
         iv.tick().await;
         let ev = {
             let mut s = state.lock().unwrap_or_else(PoisonError::into_inner);
-            let (_, ev) = s.tick(mono_now_ns());
+            let ev = s.check_timeout(mono_now_ns());
             if !finished(&s) && ev.is_empty() {
                 continue;
             }
@@ -730,6 +783,10 @@ async fn watch_timeout(state: &Arc<Mutex<GuestSession>>, listener: &Arc<dyn Live
             return;
         }
     }
+}
+
+fn connection_went_silent(now_ns: i64, last_activity_ns: i64) -> bool {
+    now_ns.saturating_sub(last_activity_ns) >= SILENT_RECONNECT_NS
 }
 
 async fn run_guest_conn(
@@ -764,7 +821,8 @@ async fn run_guest_conn(
         }
     };
     let (mut inbox, reader) = spawn_reader(recv);
-    let mut iv = tokio::time::interval(Duration::from_millis(100));
+    let mut iv = tokio::time::interval(Duration::from_millis(50));
+    let mut conn_activity_ns = mono_now_ns();
     let mut writer_done = false;
     loop {
         tokio::select! {
@@ -776,18 +834,36 @@ async fn run_guest_conn(
             }
             m = inbox.recv() => {
                 let Some(m) = m else { break };
-                let (out, ev) = state.lock().unwrap_or_else(PoisonError::into_inner).on_message(m, mono_now_ns());
+                let now = mono_now_ns();
+                let (out, ev) = {
+                    let mut s = state.lock().unwrap_or_else(PoisonError::into_inner);
+                    let (mut out, mut ev) = s.on_message(m, now);
+                    let heard = s.last_heard_ns();
+                    if heard > conn_activity_ns {
+                        conn_activity_ns = heard;
+                    }
+                    if ev.iter().any(|e| matches!(e, GuestEvent::Joined { .. })) {
+                        let (ping_out, ping_ev) = s.tick(now);
+                        out.extend(ping_out);
+                        ev.extend(ping_ev);
+                    }
+                    (out, ev)
+                };
                 for m in out {
                     drop(tx.send(m));
                 }
                 emit(ev);
             }
             _ = iv.tick() => {
-                let (out, ev) = state.lock().unwrap_or_else(PoisonError::into_inner).tick(mono_now_ns());
+                let now = mono_now_ns();
+                let (out, ev) = state.lock().unwrap_or_else(PoisonError::into_inner).tick(now);
                 for m in out {
                     drop(tx.send(m));
                 }
                 emit(ev);
+                if connection_went_silent(now, conn_activity_ns) {
+                    break;
+                }
             }
             () = stop.wait() => break,
         }
@@ -1018,6 +1094,16 @@ mod tests {
         assert!(conn2.registered);
         assert!(matches!(rx2.try_recv(), Ok(Msg::Welcome { .. })));
         assert_eq!(state.lock().expect("state").guests().len(), 1);
+    }
+
+    #[test]
+    fn silent_reconnect_threshold_triggers_before_timeouts() {
+        use super::super::{HEARTBEAT_NS, HOST_TIMEOUT_NS, JOIN_TIMEOUT_NS};
+        assert!(SILENT_RECONNECT_NS > 2 * HEARTBEAT_NS);
+        assert!(SILENT_RECONNECT_NS < JOIN_TIMEOUT_NS);
+        assert!(JOIN_TIMEOUT_NS < HOST_TIMEOUT_NS);
+        assert!(!connection_went_silent(10 * SILENT_RECONNECT_NS, 10 * SILENT_RECONNECT_NS - SILENT_RECONNECT_NS + 1));
+        assert!(connection_went_silent(10 * SILENT_RECONNECT_NS, 9 * SILENT_RECONNECT_NS));
     }
 
     /// Real iroh connection between two endpoints on this machine. Needs

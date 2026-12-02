@@ -3,7 +3,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 
-use tonearm_core::auth::{self, TokenStore};
+use tonearm_core::auth::{self, TokenStore, UserCredentials};
 use tonearm_core::config::{self, Config};
 use tonearm_core::service;
 
@@ -27,8 +27,8 @@ impl TokenStore for SignedIn {
     fn has_refresh_token(&self) -> bool {
         true
     }
-    fn get_refresh_token(&self) -> String {
-        "refresh".into()
+    fn credentials(&self) -> Option<UserCredentials> {
+        Some(UserCredentials { user_id: self.user_id(), refresh_token: "refresh".into() })
     }
     fn user_id(&self) -> String {
         "7".into()

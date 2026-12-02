@@ -89,8 +89,9 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         override val failed get() = player.playerError != null
         override val positionMs get() = player.currentPosition
         override val logicalPositionMs get() = (position * 1000).toLong()
-        override val durationMs get() = player.duration
+        override val durationMs get() = player.duration.takeIf { it > 0 } ?: (this@Playback.duration * 1000).toLong()
         override val bufferedMs get() = player.bufferedPosition
+        override val isLocal get() = origin != Origin.NETWORK
 
         override fun playEngine() = player.play()
         override fun pauseEngine() = player.pause()
@@ -278,6 +279,18 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
             override fun onEvents(player: Player, events: Player.Events) {
                 liveEngine.syncPlaying()
                 tick()
+                if (
+                    events.containsAny(
+                        Player.EVENT_PLAY_WHEN_READY_CHANGED,
+                        Player.EVENT_IS_PLAYING_CHANGED,
+                        Player.EVENT_PLAYBACK_STATE_CHANGED,
+                        Player.EVENT_POSITION_DISCONTINUITY,
+                        Player.EVENT_MEDIA_ITEM_TRANSITION,
+                        Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED,
+                    )
+                ) {
+                    onLiveHostChange?.invoke()
+                }
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -730,7 +743,12 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
                 shownQuality = src.quality
                 origin = src.origin
                 loudness.load(src, inAlbum())
-                val startMs = liveEngine.loadResumeAtMs ?: initialMs
+                val preparedMs = if (liveEngine.aligning) {
+                    liveEngine.prepareInitialAlignMs(t.durationSecs.toLong() * 1000L, src.origin != Origin.NETWORK)
+                } else {
+                    null
+                }
+                val startMs = preparedMs ?: liveEngine.loadResumeAtMs ?: initialMs
                 player.setMediaItem(mediaItem(t, src), startMs)
                 player.prepare()
                 if (!isActive || mine != entry) return@launch
@@ -887,11 +905,15 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         if (restoring) return
         saver.save(queue, endless, position)
         onChange?.invoke()
+        onLiveHostChange?.invoke()
     }
 
     /** Called with every save: track, queue, repeat, play, pause and seek changes, and every few seconds while
      * playing. */
     var onChange: (() -> Unit)? = null
+
+    /** Listen Together host hook for immediate local play, pause, seek and track-change publishing. */
+    var onLiveHostChange: (() -> Unit)? = null
 
     /** Another device's playback (Handoff), loaded like the queue saved at launch and played from [atMs].
      * [discover]: Discover's endless queue, which goes on with this device's own shuffle. */
