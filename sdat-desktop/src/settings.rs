@@ -5,7 +5,7 @@
 use gtk::gio;
 use gtk::gio::prelude::*;
 
-use crate::model::TrackQuality;
+use crate::model::{ReplayGainMode, TrackQuality};
 
 pub const APP_ID: &str = "com.nichokas.SDAT.Desktop";
 /// Settings schema / config dir used before the SDAT rename (read only by `migrate`).
@@ -215,13 +215,6 @@ pub fn set_audio_cache_limit(bytes: u64) {
 }
 
 // ---- playback ----
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReplayGainMode {
-    Auto = 0,
-    Album = 1,
-    Track = 2,
-}
-
 pub fn replay_gain_mode_strings() -> Vec<String> {
     vec![crate::i18n::tr("Auto"), crate::i18n::tr("Album"), crate::i18n::tr("Track")]
 }

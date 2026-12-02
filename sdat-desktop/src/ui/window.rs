@@ -1052,9 +1052,9 @@ fn present_preferences(window: &adw::ApplicationWindow) {
     rg.set_selected(settings::replay_gain_mode() as u32);
     rg.connect_selected_notify(|r| {
         let m = match r.selected() {
-            1 => settings::ReplayGainMode::Album,
-            2 => settings::ReplayGainMode::Track,
-            _ => settings::ReplayGainMode::Auto,
+            1 => model::ReplayGainMode::Album,
+            2 => model::ReplayGainMode::Track,
+            _ => model::ReplayGainMode::Auto,
         };
         settings::set_replay_gain_mode(m);
     });

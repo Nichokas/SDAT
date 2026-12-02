@@ -6,8 +6,8 @@ use gtk::prelude::SettingsExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use crate::model::{Normalization, SourceType, TrackManifest};
-use crate::settings::{self, ReplayGainMode};
+use crate::model::{Normalization, ReplayGainMode, SourceType, TrackManifest};
+use crate::settings;
 
 type NormalizationPair = (Option<Normalization>, Option<Normalization>);
 
@@ -76,10 +76,7 @@ pub fn clear_pending_gapless() {
 }
 
 pub fn calculate_album_mode(mode: ReplayGainMode, source: Option<SourceType>) -> bool {
-    match source {
-        Some(SourceType::Album) => mode != ReplayGainMode::Track,
-        None | Some(_) => mode == ReplayGainMode::Album,
-    }
+    mode.prefers_album(source == Some(SourceType::Album))
 }
 
 pub fn update_album_mode() {

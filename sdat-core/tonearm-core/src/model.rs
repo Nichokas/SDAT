@@ -366,6 +366,31 @@ pub struct Normalization {
     pub gain: f64,
 }
 
+// The desktop saves these numbers in its settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayGainMode {
+    Auto = 0,
+    Album = 1,
+    Track = 2,
+}
+
+impl ReplayGainMode {
+    /// Whether the album gain goes before the track gain.
+    pub fn prefers_album(self, in_album: bool) -> bool {
+        match self {
+            ReplayGainMode::Album => true,
+            ReplayGainMode::Track => false,
+            ReplayGainMode::Auto => in_album,
+        }
+    }
+}
+
+/// Volume (0 to 1) for a player that can only turn a stream down, low enough that its peak does not clip.
+pub fn normalized_volume(track: Option<Normalization>, album: Option<Normalization>, mode: ReplayGainMode, in_album: bool) -> f64 {
+    let gain = if mode.prefers_album(in_album) { album.or(track) } else { track.or(album) };
+    gain.map_or(1.0, |n| 10f64.powf(n.gain / 20.0).min(1.0 / n.peak).min(1.0))
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct TrackManifest {
     pub album_normalization: Option<Normalization>,
@@ -719,5 +744,42 @@ mod cover_tests {
         assert_eq!(src.cover(i32::MAX).static_, "1280.jpg");
         assert_eq!(src.cover(80).static_, "80.jpg");
         assert_eq!(src.cover(100).static_, "320.jpg");
+    }
+}
+
+#[cfg(test)]
+mod normalization_tests {
+    use super::{Normalization, ReplayGainMode, normalized_volume};
+
+    const TRACK: Normalization = Normalization { gain: -6.0, peak: 0.9 };
+    const ALBUM: Normalization = Normalization { gain: -9.0, peak: 0.98 };
+
+    fn db(volume: f64) -> f64 {
+        (20.0 * volume.log10() * 100.0).round() / 100.0
+    }
+
+    #[test]
+    fn mode_picks_the_gain() {
+        use ReplayGainMode::{Album, Auto, Track};
+        for (mode, in_album, expected) in
+            [(Track, true, -6.0), (Track, false, -6.0), (Album, true, -9.0), (Album, false, -9.0), (Auto, true, -9.0), (Auto, false, -6.0)]
+        {
+            assert_eq!(db(normalized_volume(Some(TRACK), Some(ALBUM), mode, in_album)), expected, "{mode:?} in_album={in_album}");
+        }
+    }
+
+    #[test]
+    fn a_missing_gain_falls_back_to_the_other_or_unity() {
+        assert_eq!(db(normalized_volume(Some(TRACK), None, ReplayGainMode::Album, true)), -6.0);
+        assert_eq!(db(normalized_volume(None, Some(ALBUM), ReplayGainMode::Track, false)), -9.0);
+        assert_eq!(normalized_volume(None, None, ReplayGainMode::Auto, true), 1.0);
+    }
+
+    #[test]
+    fn never_boosts_and_keeps_peaks_below_full_scale() {
+        let quiet = Normalization { gain: 4.0, peak: 0.5 };
+        assert_eq!(normalized_volume(Some(quiet), None, ReplayGainMode::Track, false), 1.0);
+        let hot = Normalization { gain: -1.0, peak: 1.25 };
+        assert_eq!(normalized_volume(Some(hot), None, ReplayGainMode::Track, false), 0.8);
     }
 }
