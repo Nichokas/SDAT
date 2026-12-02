@@ -16,6 +16,11 @@ pub fn subtitle(text: &str) -> gtk::Label {
 }
 
 pub fn card(title: &str, sub: &impl IsA<gtk::Widget>, cover: Cover) -> gtk::Button {
+    titled_card(title, sub, cover).0
+}
+
+/// A card and the label of its title.
+fn titled_card(title: &str, sub: &impl IsA<gtk::Widget>, cover: Cover) -> (gtk::Button, gtk::Label) {
     let image = gtk::Image::from_paintable(Some(&imgutil::missing_album()));
     image.set_pixel_size(172);
     let image = image.background("var(--sidebar-bg-color)").corner_radius(10).overflow_hidden();
@@ -34,7 +39,7 @@ pub fn card(title: &str, sub: &impl IsA<gtk::Widget>, cover: Cover) -> gtk::Butt
     sub.as_ref().set_margin_top(2);
     let b = gtk::Button::new().padding(10).hexp(false).vexp(false).class("flat");
     b.set_child(Some(&vstack(&[image.upcast_ref(), t.upcast_ref(), sub.upcast_ref()])));
-    b
+    (b, t)
 }
 
 fn with_action(b: gtk::Button, action: &str, target: &str) -> gtk::Button {
@@ -60,7 +65,9 @@ pub fn playlist(p: &Playlist) -> gtk::Button {
         subtitle(&creator).upcast_ref(),
         subtitle(&trn("%d Track", "%d Tracks", p.count, &[&p.count])).upcast_ref(),
     ]);
-    with_action(card(&p.info.title, &sub, p.info.cover(192)), "win.route.playlist", &p.info.id)
+    let (card, title) = titled_card(&p.info.title, &sub, p.info.cover(192));
+    super::playlist_edit::follow(&card, &title, &p.info.id);
+    with_action(card, "win.route.playlist", &p.info.id)
 }
 
 pub fn track(t: &Track) -> gtk::Button {

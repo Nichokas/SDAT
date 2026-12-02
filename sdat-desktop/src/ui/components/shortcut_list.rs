@@ -24,15 +24,21 @@ impl ShortcutList {
     }
 }
 
-fn texts(title: &str, subtitle: &str, align: gtk::Align) -> gtk::Box {
+/// The texts of a shortcut and the label of its title.
+fn texts(title: &str, subtitle: &str, align: gtk::Align) -> (gtk::Box, gtk::Label) {
     let t = label(title).halign(align).class("heading");
     t.set_ellipsize(pango::EllipsizeMode::End);
     let s = label(subtitle).halign(align).visible(!subtitle.is_empty()).font_weight(500).class("dimmed");
     s.set_ellipsize(pango::EllipsizeMode::End);
-    vstack(&[t.upcast_ref(), s.upcast_ref()]).halign(align).valign(gtk::Align::Center).hexp(true)
+    (vstack(&[t.upcast_ref(), s.upcast_ref()]).halign(align).valign(gtk::Align::Center).hexp(true), t)
 }
 
 pub fn shortcut(title: &str, subtitle: &str, cover_url: &str) -> gtk::Button {
+    titled_shortcut(title, subtitle, cover_url).0
+}
+
+/// A shortcut and the label of its title.
+fn titled_shortcut(title: &str, subtitle: &str, cover_url: &str) -> (gtk::Button, gtk::Label) {
     let image = gtk::Image::from_paintable(Some(&imgutil::missing_album()));
     image.set_pixel_size(54);
     let url = cover_url.to_string();
@@ -45,13 +51,14 @@ pub fn shortcut(title: &str, subtitle: &str, cover_url: &str) -> gtk::Button {
     frame.set_child(Some(&image));
     let frame = frame.corner_radius(10).overflow_hidden().halign(gtk::Align::End).mstart(10);
     let b = gtk::Button::new().hexp(true).min_width(300).pstart(15).pend(5).vpadding(5);
-    b.set_child(Some(&hstack(&[texts(title, subtitle, gtk::Align::Start).upcast_ref(), frame.upcast_ref()])));
-    b
+    let (texts, title) = texts(title, subtitle, gtk::Align::Start);
+    b.set_child(Some(&hstack(&[texts.upcast_ref(), frame.upcast_ref()])));
+    (b, title)
 }
 
 pub fn text_shortcut(title: &str, subtitle: &str) -> gtk::Button {
     let b = gtk::Button::new().hexp(true).pstart(15).pend(15).vpadding(5);
-    b.set_child(Some(&hstack(&[texts(title, subtitle, gtk::Align::Center).upcast_ref()])));
+    b.set_child(Some(&hstack(&[texts(title, subtitle, gtk::Align::Center).0.upcast_ref()])));
     b
 }
 
@@ -77,7 +84,9 @@ pub fn legacy_mix(m: &legacy::MixItemData) -> gtk::Button {
 
 pub fn legacy_playlist(p: &legacy::PlaylistItemData) -> gtk::Button {
     let sub = trn("%d Track", "%d Tracks", p.number_of_tracks, &[&p.number_of_tracks]);
-    with_action(shortcut(&p.title, &sub, &image_url(&p.square_image)), "win.route.playlist", &p.uuid)
+    let (shortcut, title) = titled_shortcut(&p.title, &sub, &image_url(&p.square_image));
+    super::playlist_edit::follow(&shortcut, &title, &p.uuid);
+    with_action(shortcut, "win.route.playlist", &p.uuid)
 }
 
 pub fn legacy_deeplink(d: &legacy::DeepLinkItemData) -> gtk::Button {

@@ -10,6 +10,8 @@ pub mod linking;
 pub mod media_card;
 pub mod media_viewer;
 pub mod offline;
+pub mod playlist_edit;
+pub mod reorder;
 pub mod shortcut_list;
 pub mod sidebar;
 pub mod spotify_import;

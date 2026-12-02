@@ -11,7 +11,7 @@ use crate::ui::dsl::{W, label, hstack, spacer, spacing, vstack};
 
 pub struct HorizontalList {
     pub widget: gtk::Box,
-    container: gtk::Box,
+    pub container: gtk::Box,
     header: gtk::Box,
     route: gtk::CenterBox,
 }

@@ -68,6 +68,8 @@ thread_local! {
     static GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Bumped on sign in/out; a load started before it belongs to the previous account.
     static ACCOUNT_EPOCH: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The path of the page being loaded, if any.
+    static LOADING: RefCell<Option<String>> = const { RefCell::new(None) };
     /// Loaded top-level pages, reused on revisit so switching tabs shows no spinner.
     static KEPT: RefCell<std::collections::HashMap<String, HistoryEntry>> = RefCell::default();
 }
@@ -140,6 +142,7 @@ fn notify_history() {
 }
 
 fn complete(entry: HistoryEntry) {
+    LOADING.set(None);
     navigation().notify(&NavigationEvent { completed: true, path: entry.path.clone(), result: Some(entry) });
 }
 
@@ -163,6 +166,7 @@ fn navigate_inner(path: String, off_record: bool) {
         complete(entry);
         return;
     }
+    LOADING.set(Some(path.clone()));
     navigation().notify(&NavigationEvent { completed: false, path: path.clone(), result: None });
     let generation = GENERATION.with(|g| {
         g.set(g.get() + 1);
@@ -288,6 +292,50 @@ pub fn refresh() {
     navigate_inner(path, true);
 }
 
+/// Gives a page its new title, also in the window if the page is shown.
+pub fn set_title(path: &str, title: &str) {
+    let shown = HISTORY.with(|h| {
+        let mut h = h.borrow_mut();
+        let History { current, entries } = &mut *h;
+        for e in entries.iter_mut().chain(current.as_mut()).filter(|e| e.path == path) {
+            title.clone_into(&mut e.page_title);
+        }
+        current.clone().filter(|c| c.path == path && c.view.is_some())
+    });
+    if let Some(shown) = shown
+        && LOADING.with_borrow(Option::is_none)
+    {
+        complete(shown);
+    }
+}
+
+/// Forgets a page whose content is gone. If it is the one shown, the previous page takes its
+/// place, unless the user already went to another that is loading.
+pub fn remove(path: &str) {
+    let shown = HISTORY.with(|h| {
+        let mut h = h.borrow_mut();
+        let History { current, entries } = &mut *h;
+        entries.retain(|e| e.path != path);
+        // The pages around it may be the same one.
+        entries.dedup_by(|a, b| a.path == b.path);
+        let shown = current.take_if(|c| c.path == path).is_some();
+        if entries.last().is_some_and(|last| current.as_ref().is_some_and(|c| c.path == last.path)) {
+            entries.pop();
+        }
+        shown
+    });
+    notify_history();
+    let leaving = LOADING.with_borrow(|loading| loading.as_ref().is_some_and(|l| l != path));
+    if !shown || leaving {
+        return;
+    }
+    if HISTORY.with(|h| h.borrow().entries.is_empty()) {
+        navigate("my-collection");
+    } else {
+        back();
+    }
+}
+
 pub fn current() -> Option<HistoryEntry> {
     HISTORY.with(|h| h.borrow().current.clone())
 }
@@ -327,6 +375,86 @@ mod tests {
         let (_, args) = find_handler(&path).expect("search handler");
         assert_eq!(args, ["result%2F%252F"]);
         assert_eq!(urlencoding::decode(&args[0]).unwrap(), id);
+    }
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::*;
+
+    fn entry(path: &str) -> HistoryEntry {
+        HistoryEntry { expires_at: None, page_title: path.to_uppercase(), path: path.into(), view: None, toolbar: None }
+    }
+
+    /// Runs `f` with these Back entries, oldest first, and the last path as the page shown. The
+    /// handlers load nothing.
+    fn with_history(paths: &[&str], f: impl FnOnce(&dyn Fn())) {
+        let ctx = glib::MainContext::new();
+        ctx.with_thread_default(|| {
+            register("playlist/:id", |a| async move { Response { page_title: a[0].clone(), ..Response::default() } });
+            register("my-collection", |_| async { Response::default() });
+            let mut entries: Vec<_> = paths.iter().map(|p| entry(p)).collect();
+            let current = entries.pop();
+            HISTORY.with(|h| *h.borrow_mut() = History { current, entries });
+            f(&|| while ctx.iteration(false) {});
+        })
+        .expect("thread-default context");
+    }
+
+    fn history() -> Vec<String> {
+        HISTORY.with(|h| {
+            let h = h.borrow();
+            h.entries.iter().chain(h.current.as_ref()).map(|e| e.path.clone()).collect()
+        })
+    }
+
+    #[test]
+    fn removing_the_page_shown_goes_back_past_its_other_visits() {
+        with_history(&["playlist/a", "playlist/gone", "playlist/b", "playlist/gone"], |pump| {
+            remove("playlist/gone");
+            pump();
+            assert_eq!(history(), ["playlist/a", "playlist/b"]);
+        });
+    }
+
+    #[test]
+    fn removing_the_only_page_goes_to_the_collection() {
+        with_history(&["playlist/gone"], |pump| {
+            remove("playlist/gone");
+            pump();
+            assert_eq!(history(), ["my-collection"]);
+        });
+    }
+
+    #[test]
+    fn removing_another_page_keeps_the_one_shown() {
+        with_history(&["playlist/a", "playlist/gone", "playlist/a"], |pump| {
+            remove("playlist/gone");
+            pump();
+            assert_eq!(history(), ["playlist/a"], "Back does not lead to the page shown");
+        });
+    }
+
+    #[test]
+    fn removing_the_page_the_user_is_leaving_does_not_stop_them() {
+        with_history(&["playlist/a", "playlist/gone"], |pump| {
+            navigate("playlist/b");
+            remove("playlist/gone");
+            pump();
+            assert_eq!(history(), ["playlist/a", "playlist/b"]);
+        });
+    }
+
+    #[test]
+    fn a_new_title_reaches_every_visit_of_the_page() {
+        with_history(&["playlist/a", "playlist/b", "playlist/a"], |_| {
+            set_title("playlist/a", "New name");
+            let titles: Vec<_> = HISTORY.with(|h| {
+                let h = h.borrow();
+                h.entries.iter().chain(h.current.as_ref()).map(|e| e.page_title.clone()).collect()
+            });
+            assert_eq!(titles, ["New name", "PLAYLIST/B", "New name"]);
+        });
     }
 }
 
