@@ -507,7 +507,7 @@ mod tests {
     fn a_resume_reads_past_the_old_limit_without_losing_occurrences() {
         let path = "/playQueues/q/relationships/future";
         let mut page = 0;
-        let (entries, tracks) = future("q", crate::handoff::MAX_HANDOFF_FUTURE, true, |request| {
+        let (entries, tracks) = future("q", crate::handoff::mirror::MAX_HANDOFF_FUTURE, true, |request| {
             if page == 0 {
                 assert!(request.starts_with(&format!("/v2{path}?include=")));
             } else {
