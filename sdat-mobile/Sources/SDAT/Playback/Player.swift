@@ -919,6 +919,16 @@ final class Player: LivePlaybackPort {
     private static var caching: Bool { Preferences.shared.audioCacheLimit > 0 }
     private static let fillDeadline: Double = 20
     private static let liveCacheAhead = 3
+    private static let liveFillHeadroom: Double = 30
+
+    private var hasLiveFillHeadroom: Bool {
+        guard isAdvancing, let item = playingItem else { return false }
+        if origin != .network { return true }
+        let pos = liveEngine.livePosition
+        let dur = item.liveDuration.isFinite && item.liveDuration > 0 ? item.liveDuration : duration
+        let rest = dur.isFinite && dur > 0 ? max(dur - pos - 1, 0) : Self.liveFillHeadroom
+        return item.liveBufferHealthy && item.liveBufferedAhead(from: pos) >= min(Self.liveFillHeadroom, rest)
+    }
 
     /// Pre-caches upcoming Listen Together tracks on disk without inserting them into AVQueuePlayer.
     func setLiveCacheQueue(_ tracks: [Track]) {
@@ -949,7 +959,7 @@ final class Player: LivePlaybackPort {
             while i < targets.count {
                 guard let self, !Task.isCancelled, self.liveCacheGen == myGen, self.liveEngine.liveFollowing else { return }
                 while !Task.isCancelled, self.liveCacheGen == myGen, self.liveEngine.liveFollowing,
-                      (self.loading || !self.isAdvancing || self.filling != nil) {
+                      (self.loading || !self.hasLiveFillHeadroom || self.filling != nil) {
                     try? await Task.sleep(for: .milliseconds(500))
                 }
                 guard !Task.isCancelled, self.liveCacheGen == myGen, self.liveEngine.liveFollowing, self.mayFill else { return }
