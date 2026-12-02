@@ -187,6 +187,19 @@ pub(crate) fn send(rb: RequestBuilder) -> reqwest::Result<Response> {
 struct AccessToken {
     access_token: String,
     expires_in: u64,
+    #[serde(default)]
+    user_id: Option<i64>,
+    #[serde(default)]
+    user: Option<TokenUser>,
+}
+
+impl AccessToken {
+    fn user_id(&self) -> Option<String> {
+        self.user_id
+            .filter(|&id| id > 0)
+            .or_else(|| self.user.as_ref().map(|u| u.id).filter(|&id| id > 0))
+            .map(|id| id.to_string())
+    }
 }
 
 fn token_request(form: &[(&str, &str)]) -> reqwest::Result<Response> {
@@ -257,6 +270,11 @@ fn fetch_user_access_token(
     };
 
     let t = exchange(&creds.refresh_token)?;
+    if let Some(token_user_id) = t.user_id()
+        && token_user_id != creds.user_id
+    {
+        return Err(CoreError::NotSignedIn);
+    }
 
     // Re-check credentials before locking the cache (never hold the mutex across store I/O).
     if !read_credentials(store).is_same(&creds) {
@@ -1268,6 +1286,7 @@ const fn default_device_poll_interval() -> i64 {
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct TokenUser {
+    #[serde(alias = "userId")]
     pub id: i64,
     pub email: String,
 }
@@ -1472,7 +1491,7 @@ mod tests {
     }
 
     fn access(token: &str) -> super::Result<super::AccessToken> {
-        Ok(super::AccessToken { access_token: token.into(), expires_in: 3600 })
+        Ok(super::AccessToken { access_token: token.into(), expires_in: 3600, user_id: None, user: None })
     }
 
     #[test]
@@ -1623,6 +1642,38 @@ mod tests {
         let next = super::fetch_user_access_token(&cache, &store, Some("user-a"), |_| access("cached-token-a")).expect("next refresh");
         assert_eq!(next.as_deref(), Some("cached-token-a"));
         assert_eq!(cache.lock().expect("cache").valid_for(&creds_a).as_deref(), Some("cached-token-a"));
+    }
+
+    #[test]
+    fn token_response_for_other_account_is_rejected_and_not_cached() {
+        let cache = std::sync::Mutex::new(super::CachedUserToken::default());
+        // Simulate a torn/mixed credential pair where user_id is 100 but the refresh token belongs to 200.
+        let store = MemStore::new("100", "refresh-200");
+        let creds = super::UserCredentials { user_id: "100".into(), refresh_token: "refresh-200".into() };
+
+        let err_top = super::fetch_user_access_token(&cache, &store, Some("100"), |_| {
+            Ok(super::AccessToken { access_token: "token-200".into(), expires_in: 3600, user_id: Some(200), user: None })
+        });
+        assert!(matches!(err_top, Err(crate::error::CoreError::NotSignedIn)));
+        assert_eq!(cache.lock().expect("cache").valid_for(&creds), None);
+
+        let err_nested = super::fetch_user_access_token(&cache, &store, Some("100"), |_| {
+            Ok(super::AccessToken {
+                access_token: "token-200".into(),
+                expires_in: 3600,
+                user_id: None,
+                user: Some(super::TokenUser { id: 200, email: String::new() }),
+            })
+        });
+        assert!(matches!(err_nested, Err(crate::error::CoreError::NotSignedIn)));
+        assert_eq!(cache.lock().expect("cache").valid_for(&creds), None);
+
+        let ok = super::fetch_user_access_token(&cache, &store, Some("100"), |_| {
+            Ok(super::AccessToken { access_token: "token-100".into(), expires_in: 3600, user_id: Some(100), user: None })
+        })
+        .expect("matching account token");
+        assert_eq!(ok.as_deref(), Some("token-100"));
+        assert_eq!(cache.lock().expect("cache").valid_for(&creds).as_deref(), Some("token-100"));
     }
 }
 

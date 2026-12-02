@@ -30,27 +30,69 @@ enum Keychain {
             kSecAttrService as String: service,
             kSecAttrAccount as String: key,
         ]
-        SecItemDelete(base as CFDictionary)
-        guard let value else { return }
-        var add = base
-        add[kSecValueData as String] = Data(value.utf8)
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        SecItemAdd(add as CFDictionary, nil)
+        guard let value else {
+            SecItemDelete(base as CFDictionary)
+            return
+        }
+        let attrs: [String: Any] = [
+            kSecValueData as String: Data(value.utf8),
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+        ]
+        if SecItemUpdate(base as CFDictionary, attrs as CFDictionary) == errSecItemNotFound {
+            var add = base
+            add[kSecValueData as String] = attrs[kSecValueData as String]
+            add[kSecAttrAccessible as String] = attrs[kSecAttrAccessible as String]
+            SecItemAdd(add as CFDictionary, nil)
+        }
     }
 }
 
 /// TIDAL session kept in the Keychain; read by tonearm-core through the TokenStore callback.
 final class KeychainTokenStore: TokenStore, @unchecked Sendable {
-    func refreshToken() -> String? { Keychain.get("tidal.refresh_token") }
-    func userId() -> String? { Keychain.get("tidal.user_id") }
+    private struct StoredSession: Codable {
+        let refreshToken: String
+        let userId: String
+    }
+
+    private static let sessionKey = "tidal.session"
+    private static let legacyRefreshKey = "tidal.refresh_token"
+    private static let legacyUserKey = "tidal.user_id"
+    private let lock = NSLock()
+
+    private func readSession() -> StoredSession? {
+        lock.lock()
+        defer { lock.unlock() }
+        if let raw = Keychain.get(Self.sessionKey),
+           let data = raw.data(using: .utf8),
+           let session = try? JSONDecoder().decode(StoredSession.self, from: data)
+        {
+            return session
+        }
+        guard let refresh = Keychain.get(Self.legacyRefreshKey) else { return nil }
+        return StoredSession(refreshToken: refresh, userId: Keychain.get(Self.legacyUserKey) ?? "")
+    }
+
+    func refreshToken() -> String? { readSession()?.refreshToken }
+    func userId() -> String? { readSession()?.userId }
 
     func save(_ tokens: LoginTokens) {
-        Keychain.set("tidal.refresh_token", tokens.refreshToken)
-        Keychain.set("tidal.user_id", tokens.userId)
+        lock.lock()
+        defer { lock.unlock() }
+        let session = StoredSession(refreshToken: tokens.refreshToken, userId: tokens.userId)
+        if let data = try? JSONEncoder().encode(session),
+           let raw = String(data: data, encoding: .utf8)
+        {
+            Keychain.set(Self.sessionKey, raw)
+            Keychain.set(Self.legacyRefreshKey, nil)
+            Keychain.set(Self.legacyUserKey, nil)
+        }
     }
 
     func clear() {
-        Keychain.set("tidal.refresh_token", nil)
-        Keychain.set("tidal.user_id", nil)
+        lock.lock()
+        defer { lock.unlock() }
+        Keychain.set(Self.sessionKey, nil)
+        Keychain.set(Self.legacyRefreshKey, nil)
+        Keychain.set(Self.legacyUserKey, nil)
     }
 }
