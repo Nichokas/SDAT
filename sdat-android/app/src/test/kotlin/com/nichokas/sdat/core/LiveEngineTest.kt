@@ -1,9 +1,14 @@
 package com.nichokas.sdat.core
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.tonearm_ffi.Track
@@ -39,18 +44,110 @@ class LiveEngineTest {
         assertTrue(engine.livePublishedPlaying)
     }
 
+    @Test fun seekWhileLoadingMovesTheTargetWithoutRevivingASettledLoad() = runBlocking {
+        val port = TestPort()
+        val engine = LiveEngine(port, this) { 0L }
+        engine.loadingFrom(10_000)
+
+        engine.updateLoadPosition(42_000)
+        assertEquals(42_000L, engine.loadResumeAtMs)
+        assertEquals(42_000L, engine.livePublishedPositionMs)
+        assertFalse(engine.livePublishedPlaying)
+
+        engine.updateLoadPosition(0)
+        assertEquals(0L, engine.loadResumeAtMs)
+        assertEquals(0L, engine.livePublishedPositionMs)
+        assertFalse(engine.livePublishedPlaying)
+
+        engine.clearLoadPosition()
+        assertNull(engine.loadResumeAtMs)
+        assertTrue(engine.livePublishedPlaying)
+
+        engine.updateLoadPosition(15_000)
+        assertNull(engine.loadResumeAtMs)
+        assertEquals(port.logicalPositionMs, engine.livePublishedPositionMs)
+        assertTrue(engine.livePublishedPlaying)
+    }
+
+    @Test fun newLoadReplacesPreviousPendingLoadPosition() = runBlocking {
+        val port = TestPort()
+        val engine = LiveEngine(port, this) { 0L }
+        engine.loadingFrom(0)
+        engine.updateLoadPosition(42_000)
+        assertEquals(42_000L, engine.loadResumeAtMs)
+
+        engine.loadingFrom(5_000)
+        assertEquals(5_000L, engine.loadResumeAtMs)
+        assertEquals(5_000L, engine.livePublishedPositionMs)
+    }
+
+    @Test fun prepareLiveJoinStopsPlaybackCancelsInFlightWorkAndPreservesFollowing() = runBlocking {
+        val port = TestPort()
+        port.queue.play(listOf("local-1", "local-2"))
+        port.currentId = port.queue.current
+        port.fetching = true
+        port.loading = true
+        val gate = CompletableDeferred<Unit>()
+        var loadCompleted = false
+        val loadJob = launch {
+            gate.await()
+            loadCompleted = true
+        }
+        port.inFlightLoad = loadJob
+
+        val engine = LiveEngine(port, this) { 10L }
+        val target: () -> HostAt? = { HostAt(4_000, false) }
+        engine.liveFollowing = true
+        engine.liveTarget = target
+        engine.loadingFrom(3_000)
+        engine.prepareAlignment(true)
+        engine.startAlignment()
+        yield()
+        assertEquals(10L, engine.liveSettledAt)
+
+        port.setLogicalPlaying(false)
+        val playingTarget: () -> HostAt? = { HostAt(3_000, true) }
+        engine.liveTarget = playingTarget
+        engine.liveResume()
+        yield()
+        assertTrue(engine.liveSeeking)
+        assertTrue(engine.isPlaying)
+
+        engine.prepareLiveJoin()
+        gate.complete(Unit)
+        yield()
+
+        assertEquals(1, port.prepareLiveJoinCalls)
+        assertTrue(loadJob.isCancelled)
+        assertFalse(loadCompleted)
+        assertTrue(engine.liveFollowing)
+        assertSame(playingTarget, engine.liveTarget)
+        assertFalse(engine.systemPaused)
+        assertFalse(engine.aligning)
+        assertFalse(engine.liveSeeking)
+        assertNull(engine.liveSettledAt)
+        assertFalse(engine.isPlaying)
+        assertFalse(engine.loading)
+        assertFalse(engine.liveHasItem)
+        assertNull(engine.currentId)
+        assertTrue(port.queue.tracks.isEmpty())
+        assertFalse(port.requested)
+        assertEquals(0L, engine.livePublishedPositionMs)
+        assertFalse(engine.livePublishedPlaying)
+    }
+
     private class TestPort : LivePlaybackPort {
-        override val currentId = "new"
-        override val engineId = "old"
+        override var currentId: String? = "new"
+        override var engineId: String? = "old"
         override var requested = true
         override val advancing = false
         private var playing = true
         override val logicalPlaying get() = playing
-        override val loading = false
-        override val fetching = false
+        override var loading = false
+        override var fetching = false
         override val hasError = false
         override val suppressed = false
-        override val idle = false
+        override var idle = false
         override val ended = false
         override val ready = true
         override val failed = false
@@ -58,6 +155,9 @@ class LiveEngineTest {
         override var logicalPositionMs = 2_000L
         override val durationMs = 180_000L
         override val bufferedMs = 20_000L
+        var prepareLiveJoinCalls = 0
+        var inFlightLoad: Job? = null
+        val queue = PlayQueue<String> { it }
 
         override fun playEngine() { requested = true }
         override fun pauseEngine() { requested = false }
@@ -69,5 +169,19 @@ class LiveEngineTest {
         override fun toggle() { requested = !requested }
         override fun load(track: Track, atMs: Long, playing: Boolean) = Unit
         override fun followingChanged() = Unit
+        override fun prepareLiveJoin() {
+            prepareLiveJoinCalls++
+            inFlightLoad?.cancel()
+            inFlightLoad = null
+            requested = false
+            fetching = false
+            loading = false
+            idle = true
+            queue.clear()
+            currentId = queue.current
+            engineId = null
+            positionMs = 0L
+            logicalPositionMs = 0L
+        }
     }
 }

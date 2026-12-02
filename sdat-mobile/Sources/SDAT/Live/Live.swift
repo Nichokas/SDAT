@@ -40,7 +40,7 @@ final class Live {
     // host bookkeeping
     private var sentTrackIds: [String] = []
     private var itemIds: [String] = []
-    private var sent: (item: String?, playing: Bool, pos: Double, at: Date)?
+    private var sent: (item: String?, playing: Bool, pos: Double, at: TimeInterval)?
 
     // guest bookkeeping
     private var cache: [String: Track] = [:]
@@ -387,6 +387,8 @@ final class Live {
 
     // MARK: host
 
+    private static let hostRefresh: TimeInterval = 5
+
     private func hostTick() {
         guard let host else { return }
         var ids: [String] = []
@@ -403,10 +405,11 @@ final class Live {
         let item = player.current == nil ? nil : itemIds.first
         let playing = player.liveEngine.liveHostPlaying
         let pos = player.liveEngine.liveHostPosition
-        let now = Date()
+        let now = ProcessInfo.processInfo.systemUptime
         if !force, let s = sent, s.item == item, s.playing == playing {
-            let expected = s.pos + (playing ? now.timeIntervalSince(s.at) : 0)
-            if abs(expected - pos) < 0.25 { return }
+            let elapsed = now - s.at
+            let expected = s.pos + (playing ? elapsed : 0)
+            if elapsed < Self.hostRefresh, abs(expected - pos) < 0.25 { return }
         }
         host.setPlayback(itemId: item, trackId: player.current?.id, positionMs: Int64(pos * 1000), playing: playing)
         sent = (item, playing, pos, now)

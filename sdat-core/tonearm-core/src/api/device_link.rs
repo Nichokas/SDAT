@@ -28,6 +28,7 @@ const fn default_device_poll_interval() -> i64 {
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct TokenUser {
+    #[serde(alias = "userId")]
     pub id: i64,
     pub email: String,
 }

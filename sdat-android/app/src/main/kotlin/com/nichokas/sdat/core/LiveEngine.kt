@@ -39,6 +39,7 @@ internal interface LivePlaybackPort {
     fun toggle()
     fun load(track: Track, atMs: Long, playing: Boolean)
     fun followingChanged()
+    fun prepareLiveJoin()
 }
 
 internal class LiveEngine(private val port: LivePlaybackPort, private val scope: CoroutineScope, private val uptime: () -> Long) : LiveFollower {
@@ -58,7 +59,8 @@ internal class LiveEngine(private val port: LivePlaybackPort, private val scope:
         private set
     private var liveJob: Job? = null
     private var liveResumePending = false
-    private var loadResumeAtMs: Long? = null
+    var loadResumeAtMs: Long? = null
+        private set
 
     override val currentId get() = port.currentId
     override val isPlaying get() = port.logicalPlaying
@@ -76,6 +78,14 @@ internal class LiveEngine(private val port: LivePlaybackPort, private val scope:
 
     fun clearSystemPause() { systemPaused = false }
 
+    fun prepareLiveJoin() {
+        cancelLive()
+        liveSettledAt = null
+        loadResumeAtMs = null
+        port.prepareLiveJoin()
+        syncPlaying()
+    }
+
     fun playRequestChanged(playWhenReady: Boolean, system: Boolean) {
         if (playWhenReady) systemPaused = false else if (system) systemPaused = true
     }
@@ -85,6 +95,11 @@ internal class LiveEngine(private val port: LivePlaybackPort, private val scope:
     fun loadingFrom(atMs: Long) {
         liveSettledAt = null
         loadResumeAtMs = atMs
+    }
+
+    /** Moves an in-flight load's target position without reviving a settled one. */
+    fun updateLoadPosition(atMs: Long) {
+        if (loadResumeAtMs != null) loadResumeAtMs = atMs
     }
 
     fun clearLoadPosition() { loadResumeAtMs = null }

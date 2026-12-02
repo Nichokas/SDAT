@@ -45,8 +45,8 @@ final class Session {
             if signedIn { HandoffHub.shared.stop() }
             clearAccountState()
             tokens.save(result)
-            HandoffHub.shared.signedIn()
             sessionChanged()
+            HandoffHub.shared.signedIn()
             Boot.shared.start()   // first-time warm-up, only after a fresh sign-in
             signedIn = true
         } catch {

@@ -556,19 +556,18 @@ const ERR_LOGIN_REQUIRED: i64 = 17;
 /// A friend's period, `None` when Last.fm refuses it (a private or deleted profile); other errors fail the board.
 fn person_stats(p: &Person, range: Range, previous: Range) -> Result<Option<(FriendStats, u32)>> {
     let stats = || -> Result<(FriendStats, u32)> {
-        let chart = if p.is_you { fetch::chart } else { fetch::friend_chart };
-        let artists = chart(&p.name, ChartKind::Artist, range)?;
+        let artists = if p.is_you { fetch::chart(&p.name, ChartKind::Artist, range)?.summary() } else { fetch::friend_chart(&p.name, ChartKind::Artist, range)? };
         // The chart's plays add up to the recent-tracks total unless Last.fm cut the chart off.
-        let scrobbles = if artists.is_capped() { fetch::total(&p.name, range)? } else { artists.entries.iter().map(|a| a.plays).sum() };
+        let scrobbles = artists.plays.map_or_else(|| fetch::total(&p.name, range), Ok)?;
         let stats = FriendStats {
             name: p.name.clone(),
             image_url: p.image_url.clone(),
             is_you: p.is_you,
             scrobbles,
-            artists: len(&artists),
+            artists: artists.entries,
             rank: 0,
             previous_rank: 0,
-            top_artist: artists.entries.first().map(|a| a.name.clone()),
+            top_artist: artists.top.first().map(|a| a.name.clone()),
             now_playing: fetch::now_playing(&p.name)?,
         };
         Ok((stats, fetch::total(&p.name, previous)?))
@@ -604,10 +603,7 @@ fn matches(user: &str, you: &FriendStats, entries: &[FriendStats], range: Range)
         let shared: Vec<&&FriendStats> = top_friends
             .iter()
             .zip(&charts)
-            .filter(|(_, c)| {
-                let most = c.entries.first().map_or(0, |t| t.plays);
-                c.entries.iter().take_while(|t| t.plays == most).any(|t| t.key() == track.key())
-            })
+            .filter(|(_, c)| c.top.iter().any(|t| t.key() == track.key()))
             .map(|(f, _)| f)
             .collect();
         if !shared.is_empty() {
