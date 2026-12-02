@@ -10,6 +10,7 @@ use std::io::Read;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::auth::UserCredentials;
 use crate::error::{bail, bail_http, Context, CoreError, CoreResult as Result};
 use base64::Engine;
 use reqwest::blocking::{Client, RequestBuilder, Response};
@@ -68,40 +69,6 @@ impl CachedToken {
             _ => None,
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct UserCredentials {
-    user_id: String,
-    refresh_token: String,
-}
-
-enum CredentialsRead {
-    SignedOut,
-    SignedIn(UserCredentials),
-    Changed,
-}
-
-impl CredentialsRead {
-    fn is_same(&self, creds: &UserCredentials) -> bool {
-        matches!(self, Self::SignedIn(now) if now == creds)
-    }
-}
-
-fn read_credentials(store: &dyn crate::auth::TokenStore) -> CredentialsRead {
-    if !store.has_refresh_token() {
-        return CredentialsRead::SignedOut;
-    }
-    let user_id = store.user_id();
-    let refresh_token = store.get_refresh_token();
-    if refresh_token.is_empty() {
-        return CredentialsRead::SignedOut;
-    }
-    // Re-check user_id so a switch between the two reads can't pair one account's id with another's refresh token.
-    if store.user_id() != user_id {
-        return CredentialsRead::Changed;
-    }
-    CredentialsRead::SignedIn(UserCredentials { user_id, refresh_token })
 }
 
 #[derive(Default)]
@@ -246,11 +213,7 @@ fn fetch_user_access_token(
     // (and its `reset_user_token`) before the cache lock cannot pass as the new session.
     let session_gen = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).session_generation;
 
-    let creds = match read_credentials(store) {
-        CredentialsRead::SignedOut => return Ok(None),
-        CredentialsRead::Changed => return Err(CoreError::NotSignedIn),
-        CredentialsRead::SignedIn(creds) => creds,
-    };
+    let Some(creds) = store.credentials() else { return Ok(None) };
     if let Some(expected) = expected_user
         && creds.user_id != expected
     {
@@ -277,7 +240,7 @@ fn fetch_user_access_token(
     }
 
     // Re-check credentials before locking the cache (never hold the mutex across store I/O).
-    if !read_credentials(store).is_same(&creds) {
+    if store.credentials().as_ref() != Some(&creds) {
         return Err(CoreError::NotSignedIn);
     }
     {
@@ -297,7 +260,7 @@ fn fetch_user_access_token(
     }
     // Catch a store-updated-before-reset switch that landed between the pre-lock check and
     // acquiring `cache`; `c.owner` is bound to `creds` so a replacement account still can't read it.
-    if !read_credentials(store).is_same(&creds) {
+    if store.credentials().as_ref() != Some(&creds) {
         return Err(CoreError::NotSignedIn);
     }
     Ok(Some(t.access_token))
@@ -566,9 +529,7 @@ pub(crate) fn user_bearer_for(expected_user: &str) -> Result<String> {
 }
 
 fn cached_user_token_in(cache: &Mutex<CachedUserToken>, store: &dyn crate::auth::TokenStore, expected_user: &str) -> Option<String> {
-    let CredentialsRead::SignedIn(creds) = read_credentials(store) else {
-        return None;
-    };
+    let creds = store.credentials()?;
     if creds.user_id != expected_user {
         return None;
     }
@@ -1053,11 +1014,7 @@ fn refresh_grant(refresh_token: &str) -> [(&'static str, &str); 4] {
 
 /// The account signed in now.
 pub fn account() -> Result<Account> {
-    let creds = match read_credentials(crate::auth::tokens()) {
-        CredentialsRead::SignedOut => return Err(CoreError::NotSignedIn),
-        CredentialsRead::Changed => return Err(CoreError::Other("The signed-in account changed. Try again.".into())),
-        CredentialsRead::SignedIn(creds) => creds,
-    };
+    let creds = crate::auth::tokens().credentials().ok_or(CoreError::NotSignedIn)?;
     match user_bearer_for(&creds.user_id) {
         Ok(_) => {}
         Err(CoreError::NotSignedIn) if crate::auth::tokens().has_refresh_token() => {
@@ -1072,7 +1029,7 @@ pub fn account() -> Result<Account> {
     let country = country_code();
     // The token request can outlast a sign-out or an account switch, and its token would
     // then belong to another user than `user_id`.
-    if !read_credentials(crate::auth::tokens()).is_same(&creds) {
+    if crate::auth::tokens().credentials().as_ref() != Some(&creds) {
         return Err(CoreError::Other("The signed-in account changed. Try again.".into()));
     }
     Ok(Account { refresh_token: creds.refresh_token, token: Mutex::new(token), user_id: creds.user_id, country })
@@ -1351,26 +1308,34 @@ mod tests {
         assert_eq!(after.session_generation, 0, "a 401 must not bump session_generation");
     }
 
-    struct MemStore(std::sync::Mutex<Option<(String, String)>>);
+    struct MemStore {
+        session: std::sync::Mutex<super::UserCredentials>,
+        snapshot_reads: std::sync::atomic::AtomicUsize,
+    }
 
     impl MemStore {
         fn new(user: &str, refresh: &str) -> Self {
-            Self(std::sync::Mutex::new(Some((user.into(), refresh.into()))))
+            Self {
+                session: std::sync::Mutex::new(super::UserCredentials { user_id: user.into(), refresh_token: refresh.into() }),
+                snapshot_reads: std::sync::atomic::AtomicUsize::new(0),
+            }
         }
         fn switch(&self, user: &str, refresh: &str) {
-            *self.0.lock().expect("store") = Some((user.into(), refresh.into()));
+            *self.session.lock().expect("store") = super::UserCredentials { user_id: user.into(), refresh_token: refresh.into() };
         }
     }
 
     impl crate::auth::TokenStore for MemStore {
         fn has_refresh_token(&self) -> bool {
-            self.0.lock().expect("store").as_ref().is_some_and(|(_, r)| !r.is_empty())
+            panic!("the token cache should read a paired snapshot")
         }
-        fn get_refresh_token(&self) -> String {
-            self.0.lock().expect("store").as_ref().map_or_else(String::new, |(_, r)| r.clone())
+        fn credentials(&self) -> Option<super::UserCredentials> {
+            self.snapshot_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let session = self.session.lock().expect("store");
+            (!session.refresh_token.is_empty()).then(|| session.clone())
         }
         fn user_id(&self) -> String {
-            self.0.lock().expect("store").as_ref().map_or_else(String::new, |(u, _)| u.clone())
+            panic!("the token cache should read a paired snapshot")
         }
     }
 
@@ -1397,35 +1362,28 @@ mod tests {
 
     #[test]
     fn account_switch_between_credential_read_and_cache_lock_cannot_poison_new_account() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
         struct RacingStore<'a> {
             inner: MemStore,
             cache: &'a std::sync::Mutex<super::CachedUserToken>,
-            user_id_reads: AtomicUsize,
         }
 
         impl crate::auth::TokenStore for RacingStore<'_> {
             fn has_refresh_token(&self) -> bool {
                 self.inner.has_refresh_token()
             }
-            fn get_refresh_token(&self) -> String {
-                self.inner.get_refresh_token()
-            }
             fn user_id(&self) -> String {
-                let id = self.inner.user_id();
-                // On the second read (the end of read_credentials), simulate an A -> B switch +
-                // session_changed() landing right before fetch_user_access_token locks `cache`.
-                if self.user_id_reads.fetch_add(1, Ordering::SeqCst) == 1 {
-                    self.inner.switch("user-b", "refresh-b");
-                    self.cache.lock().expect("cache").reset_session();
-                }
-                id
+                self.inner.user_id()
+            }
+            fn credentials(&self) -> Option<super::UserCredentials> {
+                let snapshot = self.inner.credentials();
+                self.inner.switch("user-b", "refresh-b");
+                self.cache.lock().expect("cache").reset_session();
+                snapshot
             }
         }
 
         let cache = std::sync::Mutex::new(super::CachedUserToken::default());
-        let store = RacingStore { inner: MemStore::new("user-a", "refresh-a"), cache: &cache, user_id_reads: AtomicUsize::new(0) };
+        let store = RacingStore { inner: MemStore::new("user-a", "refresh-a"), cache: &cache };
 
         let result = super::fetch_user_access_token(&cache, &store, None, |_| {
             panic!("must not exchange stale refresh token after session generation moved");
@@ -1473,7 +1431,9 @@ mod tests {
         })
         .expect("user a refresh");
         assert_eq!(tok_a.as_deref(), Some("token-a"));
+        let reads = store.snapshot_reads.load(std::sync::atomic::Ordering::Relaxed);
         assert_eq!(super::cached_user_token_in(&cache, &store, "user-a").as_deref(), Some("token-a"));
+        assert_eq!(store.snapshot_reads.load(std::sync::atomic::Ordering::Relaxed), reads + 1);
 
         // Store is updated to User B BEFORE reset_user_token() / session_changed() runs.
         store.switch("user-b", "refresh-b");

@@ -271,6 +271,13 @@ typedef void (*UniffiCallbackInterfaceTokenStoreMethod1)(uint64_t, RustBuffer* _
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_TOKEN_STORE_METHOD2
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_TOKEN_STORE_METHOD2
+typedef void (*UniffiCallbackInterfaceTokenStoreMethod2)(uint64_t, RustBuffer* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_DIAG_SINK_METHOD0
 #define UNIFFI_FFIDEF_CALLBACK_INTERFACE_DIAG_SINK_METHOD0
 typedef void (*UniffiCallbackInterfaceDiagSinkMethod0)(uint64_t, RustBuffer, void* _Nonnull, 
@@ -344,6 +351,7 @@ typedef struct UniffiVTableCallbackInterfaceTokenStore {
     UniffiCallbackInterfaceClone _Nonnull uniffiClone;
     UniffiCallbackInterfaceTokenStoreMethod0 _Nonnull refreshToken;
     UniffiCallbackInterfaceTokenStoreMethod1 _Nonnull userId;
+    UniffiCallbackInterfaceTokenStoreMethod2 _Nonnull credentials;
 } UniffiVTableCallbackInterfaceTokenStore;
 
 #endif
@@ -494,6 +502,11 @@ RustBuffer uniffi_tonearm_ffi_fn_method_tokenstore_refresh_token(uint64_t ptr, R
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_TOKENSTORE_USER_ID
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_TOKENSTORE_USER_ID
 RustBuffer uniffi_tonearm_ffi_fn_method_tokenstore_user_id(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_TOKENSTORE_CREDENTIALS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_TOKENSTORE_CREDENTIALS
+RustBuffer uniffi_tonearm_ffi_fn_method_tokenstore_credentials(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_CLONE_DIAGSINK
@@ -2289,6 +2302,12 @@ uint16_t uniffi_tonearm_ffi_checksum_method_tokenstore_refresh_token(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_TOKENSTORE_USER_ID
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_TOKENSTORE_USER_ID
 uint16_t uniffi_tonearm_ffi_checksum_method_tokenstore_user_id(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_TOKENSTORE_CREDENTIALS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_TOKENSTORE_CREDENTIALS
+uint16_t uniffi_tonearm_ffi_checksum_method_tokenstore_credentials(void
     
 );
 #endif
