@@ -409,30 +409,60 @@ struct PlaylistPicker: View {
     let track: Track
     @Environment(\.dismiss) private var dismiss
     @State private var store = OwnPlaylists.shared
+    @State private var search = ""
+    @State private var creating = false
+    @State private var error: String?
 
     var body: some View {
+        let found = store.list.filter { playlistMatches($0.name, search) }
         NavigationStack {
-            List(store.list, id: \.id) { p in
-                Button {
-                    dismiss()
-                    Task {
-                        do {
-                            try await addToPlaylist(playlistId: p.id, trackId: track.id)
-                            Chrome.shared.flash("Added to \(p.name)")
-                        } catch { Chrome.shared.flash(friendlyMessage(error)) }
+            List {
+                if let error { ErrorBanner(text: error) }
+                Button { creating = true } label: { Label("New Playlist", systemImage: "plus") }
+                ForEach(found, id: \.id) { p in
+                    Button {
+                        dismiss()
+                        Task {
+                            do {
+                                try await addToPlaylist(playlistId: p.id, trackId: track.id)
+                                Chrome.shared.flash("Added to \(p.name)")
+                            } catch { Chrome.shared.flash(friendlyMessage(error)) }
+                        }
+                    } label: {
+                        LabeledContent(p.name, value: "\(p.trackCount)")
                     }
-                } label: {
-                    LabeledContent(p.name, value: "\(p.trackCount)")
+                    .foregroundStyle(.primary)
                 }
-                .foregroundStyle(.primary)
+                if store.list.isEmpty {
+                    ContentUnavailableView("No playlists", systemImage: "music.note.list").listRowSeparator(.hidden)
+                } else if found.isEmpty {
+                    ContentUnavailableView.search(text: search).listRowSeparator(.hidden)
+                }
             }
-            .overlay { if store.list.isEmpty { ContentUnavailableView("No playlists", systemImage: "music.note.list") } }
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find a playlist")
             .navigationTitle("Add to Playlist")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Cancel") { dismiss() } }
+            .navigationDestination(isPresented: $creating) {
+                PlaylistForm(title: "New Playlist", action: "Create", draft: PlaylistDraft(name: coreTrimmed(search)), save: createAndAdd)
+            }
         }
         .presentationDetents([.medium, .large])
         .task { await store.load(force: true) }
+    }
+
+    private func createAndAdd(_ draft: PlaylistDraft) async throws {
+        let account = store.account
+        let new = try await store.create(draft)
+        do {
+            try await store.change(as: account) { try await addToPlaylist(playlistId: new.id, trackId: track.id) }
+            dismiss()
+            Chrome.shared.flash("Added to \(new.name)")
+        } catch where !(error is CancellationError) {
+            // Back to the list, which has the new playlist: the form would create another one.
+            self.error = "Created “\(new.name)”, but the song wasn’t added. \(playlistMessage(error))"
+            creating = false
+        }
     }
 }
 
