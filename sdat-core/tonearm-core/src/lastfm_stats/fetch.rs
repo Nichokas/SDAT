@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, PoisonError};
 
@@ -493,11 +493,19 @@ fn file() -> MutexGuard<'static, File> {
     FILE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn delete(path: &PathBuf) {
-    if let Err(e) = fs::remove_file(path)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        log::info!("Last.fm stats: could not delete the cache: {e}");
+/// Where [`save`] writes before it renames.
+fn temporary(path: &Path) -> PathBuf {
+    path.with_extension("tmp")
+}
+
+/// Deletes the cache file and what a save that never got to its rename left.
+fn delete(path: &Path) {
+    for path in [path, &temporary(path)] {
+        if let Err(e) = fs::remove_file(path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log::info!("Last.fm stats: could not delete the cache: {e}");
+        }
     }
 }
 
@@ -559,7 +567,7 @@ pub fn save() {
     if !UNSAVED.swap(false, Relaxed) {
         return;
     }
-    let tmp = path.with_extension("tmp");
+    let tmp = temporary(path);
     let written = serde_json::to_vec(&Saved::take()).map_err(std::io::Error::from).and_then(|bytes| {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
@@ -655,9 +663,11 @@ pub fn artist_plays(user: &str, name: &str) -> Result<Option<(ArtistInfo, u32)>>
 
 /// [`compute::played_before`] for `user` and `artist` in a period from `from`, with the all-time plays fetched. Cached by
 /// the other inputs: with `since` known a later all-time count gives the same answer, and without it the count has only
-/// gained plays after the period.
+/// gained plays after the period. Only a late scrobble from before `from` can change it, so it is cached as an answer
+/// about that time.
 pub fn played_before(user: &str, artist: &str, from: i64, since: Option<u32>, plays: u32) -> Result<bool> {
-    PLAYED_BEFORE.get_or_try((user.to_lowercase(), artist.to_lowercase(), from, since, plays), || {
+    let before = Range { from: HISTORY_START, to: from };
+    PLAYED_BEFORE.get_or_try_closed((user.to_lowercase(), artist.to_lowercase(), from, since, plays), before, || {
         Ok(artist_plays(user, artist)?.is_some_and(|(_, all_time)| compute::played_before(all_time, since, plays)))
     })
 }
