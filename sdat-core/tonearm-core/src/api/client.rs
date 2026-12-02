@@ -1142,12 +1142,17 @@ pub fn tracks_by_isrc(isrcs: &[&str]) -> Result<Vec<openapi::TrackData>> {
     Ok(out)
 }
 
-/// Removes a track occurrence identified by the playlist relationship's `meta.itemId`.
-pub fn playlist_remove_item(playlist_id: &str, track_id: &str, item_id: &str) -> Result<()> {
+/// JSON:API identifier of one occurrence of a track in a playlist, which can hold the track twice.
+pub(crate) fn playlist_item(track_id: &str, item_id: &str) -> Result<serde_json::Value> {
     if item_id.is_empty() {
         bail!("missing playlist item ID");
     }
-    let body = serde_json::json!({ "data": [{ "type": "tracks", "id": track_id, "meta": { "itemId": item_id } }] });
+    Ok(serde_json::json!({ "type": "tracks", "id": track_id, "meta": { "itemId": item_id } }))
+}
+
+/// Removes a track occurrence identified by the playlist relationship's `meta.itemId`.
+pub fn playlist_remove_item(playlist_id: &str, track_id: &str, item_id: &str) -> Result<()> {
+    let body = serde_json::json!({ "data": [playlist_item(track_id, item_id)?] });
     let resp = send(
         request(Method::DELETE, &openapi(&format!("/v2/playlists/{playlist_id}/relationships/items")), &[])?
             .header("Content-Type", "application/vnd.api+json")

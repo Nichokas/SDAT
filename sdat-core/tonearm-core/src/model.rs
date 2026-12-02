@@ -184,6 +184,7 @@ pub struct Album {
 pub struct PlaylistInfo {
     pub id: String,
     pub title: String,
+    pub description: String,
     pub created_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Last modification (`OpenAPI` only).
     pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -452,6 +453,7 @@ pub fn playlist_info_from_openapi(p: &openapi::Playlist) -> PlaylistInfo {
     PlaylistInfo {
         id: p.data.id.clone(),
         title: p.data.attributes.name.clone(),
+        description: p.data.attributes.description.clone(),
         created_at: p.data.attributes.created_at,
         updated_at: p.data.attributes.last_modified_at,
         duration: p.data.attributes.duration.unwrap_or_default(),
@@ -539,6 +541,7 @@ pub fn playlist_from_v2(p: &legacy::PlaylistItemData) -> Playlist {
         info: PlaylistInfo {
             id: p.uuid.clone(),
             title: p.title.clone(),
+            description: p.description.clone(),
             created_at,
             updated_at: None,
             duration: Duration::from_secs(p.duration.max(0) as u64),

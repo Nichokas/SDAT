@@ -26,6 +26,7 @@ pub mod library_transfer;
 pub mod link;
 pub mod live;
 pub mod model;
+pub mod playlists;
 pub mod playqueue;
 pub mod scrobbling;
 pub mod service;
