@@ -8,6 +8,7 @@
 //!
 //! All functions are blocking.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
@@ -23,6 +24,8 @@ const SPCLIENT: &str = "https://spclient.wg.spotify.com";
 const WORKERS: usize = 6;
 const ATTEMPTS: usize = 4;
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
+const MAX_TOKEN_PROBES: usize = 20;
+const LEADING_TOKEN_PROBES: usize = 3;
 
 /// A track of a Spotify playlist.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -81,22 +84,68 @@ pub(crate) fn fetch_playlist(id: &str, progress: &(dyn Fn(usize, usize) + Sync),
 pub(crate) fn fetch_liked_songs(library: &[u8], progress: &(dyn Fn(usize, usize) + Sync), cancelled: &(dyn Fn() -> bool + Sync)) -> Result<SpotifyPlaylist> {
     let entries = parse_library(library)?;
     let ids: Vec<&str> = entries.iter().filter_map(|uri| uri.strip_prefix("spotify:track:")).collect();
-    // Spotify has no embed page for a song it no longer has, so the token comes from the first it still has.
+    // Spotify has no embed page for a song it no longer has, so probe a bounded sample for a token.
+    let probed = probe_liked_songs_token(&ids, cancelled, fetch_token)?;
+    let session = Session { embed: probed.embed, token: Mutex::new(probed.token), cancelled };
+    let tracks = session.tracks(&probed.remaining, progress)?;
+    Ok(SpotifyPlaylist { name: "Liked Songs".into(), skipped: entries.len() - tracks.len(), tracks })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct LikedSongsProbe<'a> {
+    embed: String,
+    token: String,
+    remaining: Vec<&'a str>,
+}
+
+/// Picks at most [`MAX_TOKEN_PROBES`] unique valid track IDs to probe for an anonymous embed token.
+///
+/// Starts with the first few valid IDs and spreads the rest across the list so a long run of
+/// removed tracks at the start does not exhaust the budget before reaching live ones.
+fn token_probe_candidates<'a>(ids: &[&'a str]) -> Vec<&'a str> {
+    let mut seen = HashSet::new();
+    let valid: Vec<&'a str> = ids.iter().copied().filter(|&id| decode_base62_id(id).is_some() && seen.insert(id)).collect();
+    if valid.len() <= MAX_TOKEN_PROBES {
+        return valid;
+    }
+    let spread = MAX_TOKEN_PROBES - LEADING_TOKEN_PROBES;
+    let span = valid.len() - LEADING_TOKEN_PROBES;
+    let step = span / spread;
+    let rem = span % spread;
+    let mut picks = Vec::with_capacity(MAX_TOKEN_PROBES);
+    picks.extend_from_slice(&valid[..LEADING_TOKEN_PROBES]);
+    for j in 1..=spread {
+        let offset = j * step + j * rem / spread;
+        picks.push(valid[LEADING_TOKEN_PROBES + offset - 1]);
+    }
+    picks
+}
+
+/// Probes a bounded sample of `ids` for an embed token and filters out IDs already known missing.
+fn probe_liked_songs_token<'a>(
+    ids: &[&'a str],
+    cancelled: impl Fn() -> bool,
+    mut probe: impl FnMut(&str) -> Result<Option<String>>,
+) -> Result<LikedSongsProbe<'a>> {
+    let mut dead = HashSet::new();
     let mut token = None;
-    for id in &ids {
+    for id in token_probe_candidates(ids) {
         if cancelled() {
             return Err(CoreError::Cancelled("Spotify import cancelled".into()));
         }
         let embed = format!("track/{id}");
-        if let Some(t) = fetch_token(&embed)? {
+        if let Some(t) = probe(&embed)? {
             token = Some((embed, t));
             break;
         }
+        dead.insert(id);
+    }
+    if cancelled() {
+        return Err(CoreError::Cancelled("Spotify import cancelled".into()));
     }
     let Some((embed, token)) = token else { bail!("Spotify no longer has these songs.") };
-    let session = Session { embed, token: Mutex::new(token), cancelled };
-    let tracks = session.tracks(&ids, progress)?;
-    Ok(SpotifyPlaylist { name: "Liked Songs".into(), skipped: entries.len() - tracks.len(), tracks })
+    let remaining = ids.iter().copied().filter(|&id| decode_base62_id(id).is_some() && !dead.contains(id)).collect();
+    Ok(LikedSongsProbe { embed, token, remaining })
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -122,6 +171,7 @@ fn fetch_token(embed: &str) -> Result<Option<String>> {
     match resp.status() {
         StatusCode::OK => parse_embed_token(&resp.text().map_err(unreachable)?),
         StatusCode::NOT_FOUND => Ok(None),
+        StatusCode::TOO_MANY_REQUESTS => Err(CoreError::Other("Spotify is limiting requests from this network. Try again later.".into())),
         s => Err(unexpected(s)),
     }
 }
@@ -237,8 +287,11 @@ fn parse_track(bytes: &[u8]) -> Result<SpotifyTrack> {
     })
 }
 
-/// `spclient` names a track by the hex form of its base-62 ID.
-fn hex_id(base62: &str) -> Option<String> {
+/// Decodes a 22-character Spotify base-62 track ID into its 128-bit numeric value.
+fn decode_base62_id(base62: &str) -> Option<u128> {
+    if base62.len() != 22 {
+        return None;
+    }
     let mut n: u128 = 0;
     for b in base62.bytes() {
         let digit = match b {
@@ -249,7 +302,12 @@ fn hex_id(base62: &str) -> Option<String> {
         };
         n = n.checked_mul(62)?.checked_add(u128::from(digit))?;
     }
-    Some(format!("{n:032x}"))
+    Some(n)
+}
+
+/// `spclient` names a track by the hex form of its base-62 ID.
+fn hex_id(base62: &str) -> Option<String> {
+    decode_base62_id(base62).map(|n| format!("{n:032x}"))
 }
 
 struct Session<'a> {
@@ -429,6 +487,147 @@ mod tests {
     #[test]
     fn converts_base62_ids_to_hex() {
         assert_eq!(hex_id("3h5T5JypYU7huFiVYhv1dr").as_deref(), Some("6ba14a2a16c246be974cb5e5a2ad5e1d"));
+        assert_eq!(hex_id("0000000000000000000000").as_deref(), Some("00000000000000000000000000000000"));
+        assert_eq!(hex_id(""), None);
+        assert_eq!(hex_id("short"), None);
+        assert_eq!(hex_id("00000000000000000000001"), None);
+        assert_eq!(hex_id("ZZZZZZZZZZZZZZZZZZZZZZ"), None);
         assert_eq!(hex_id("not/base62"), None);
+    }
+
+    fn track_id(n: usize) -> String {
+        format!("{n:022}")
+    }
+
+    #[test]
+    fn bounds_and_spreads_token_probes_across_large_libraries() {
+        let owned: Vec<String> = (0..500).map(track_id).collect();
+        let ids: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let picks = token_probe_candidates(&ids);
+        assert_eq!(picks.len(), MAX_TOKEN_PROBES);
+        assert_eq!(&picks[..LEADING_TOKEN_PROBES], &ids[..LEADING_TOKEN_PROBES]);
+        assert_eq!(picks.last(), ids.last());
+        let indices: Vec<usize> = picks.iter().map(|id| ids.iter().position(|candidate| candidate == id).expect("picked id")).collect();
+        assert!(indices.windows(2).all(|w| w[0] < w[1]), "probes should be strictly increasing and unique: {indices:?}");
+        assert!(indices.iter().any(|&i| i >= 100), "probes should reach past a 100-track dead prefix: {indices:?}");
+
+        let boundary = &ids[..=MAX_TOKEN_PROBES];
+        let boundary_picks = token_probe_candidates(boundary);
+        assert_eq!(boundary_picks.len(), MAX_TOKEN_PROBES);
+        assert_eq!(boundary_picks.last(), boundary.last());
+        assert_eq!(token_probe_candidates(&ids[..MAX_TOKEN_PROBES]).as_slice(), &ids[..MAX_TOKEN_PROBES]);
+    }
+
+    #[test]
+    fn skips_malformed_and_duplicate_ids_when_picking_probes() {
+        let dead = track_id(1);
+        let live = track_id(2);
+        let mut ids = vec!["", "short", "not/base62", "../playlist/37i9dQZF1DXcBWIGoYBM5M", "ZZZZZZZZZZZZZZZZZZZZZZ"];
+        ids.extend(std::iter::repeat_n(dead.as_str(), 100));
+        ids.push(live.as_str());
+        assert_eq!(token_probe_candidates(&ids), [dead.as_str(), live.as_str()]);
+    }
+
+    #[test]
+    fn finds_a_live_track_past_a_dead_prefix_and_drops_probed_dead_ids() {
+        let owned: Vec<String> = (0..500).map(track_id).collect();
+        let mut ids: Vec<&str> = owned.iter().map(String::as_str).collect();
+        // Mix malformed IDs and a duplicate of the dead first track into the list.
+        ids.insert(0, "not/base62");
+        ids.insert(50, "");
+        ids.push(owned[0].as_str());
+
+        let mut probed_embeds = Vec::new();
+        let probed = probe_liked_songs_token(&ids, || false, |embed| {
+            probed_embeds.push(embed.to_owned());
+            let id = embed.strip_prefix("track/").expect("track embed");
+            assert!(hex_id(id).is_some(), "must only probe valid track IDs: {embed}");
+            let index: usize = id.parse().expect("numeric test id");
+            Ok((index >= 100).then(|| "tok".to_owned()))
+        })
+        .expect("finds a live track past the dead prefix");
+
+        assert!(probed_embeds.len() <= MAX_TOKEN_PROBES);
+        assert_eq!(&probed.embed, probed_embeds.last().expect("winning probe"));
+        assert_eq!(probed.token, "tok");
+        assert!(probed_embeds.len() > 1, "should have probed dead tracks before finding a live one");
+        let dead_probed: HashSet<&str> = probed_embeds[..probed_embeds.len() - 1].iter().map(|e| e.strip_prefix("track/").expect("track embed")).collect();
+        assert!(!dead_probed.is_empty());
+        assert!(probed.remaining.iter().all(|&id| !dead_probed.contains(id)), "probed dead IDs must not be re-fetched");
+        assert!(probed.remaining.iter().all(|id| hex_id(id).is_some()), "malformed IDs must be filtered out");
+        // All live tracks stay in original order.
+        let expected_live: Vec<&str> = owned[100..].iter().map(String::as_str).collect();
+        let tail = &probed.remaining[probed.remaining.len() - expected_live.len()..];
+        assert_eq!(tail, expected_live.as_slice());
+    }
+
+    #[test]
+    fn keeps_unprobed_live_tracks_between_spread_probes() {
+        let owned: Vec<String> = (0..50).map(track_id).collect();
+        let ids: Vec<&str> = owned.iter().map(String::as_str).collect();
+
+        let mut probed_embeds = Vec::new();
+        let probed = probe_liked_songs_token(&ids, || false, |embed| {
+            probed_embeds.push(embed.to_owned());
+            let index: usize = embed.strip_prefix("track/").expect("track embed").parse().expect("numeric test id");
+            // Only the first 3 (leading) tracks are dead; tracks 3..50 are all live.
+            Ok((index >= LEADING_TOKEN_PROBES).then(|| "tok".to_owned()))
+        })
+        .expect("finds a live track");
+
+        assert_eq!(probed_embeds.len(), LEADING_TOKEN_PROBES + 1);
+        assert_ne!(probed.embed, format!("track/{}", ids[LEADING_TOKEN_PROBES]));
+        assert_eq!(probed.remaining.as_slice(), &ids[LEADING_TOKEN_PROBES..]);
+    }
+
+    #[test]
+    fn caps_probes_when_all_tracks_are_missing_or_invalid() {
+        let owned: Vec<String> = (0..500).map(track_id).collect();
+        let ids: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let mut attempts = 0;
+        let err = probe_liked_songs_token(&ids, || false, |_| {
+            attempts += 1;
+            Ok(None)
+        })
+        .expect_err("all tracks missing");
+        assert_eq!(attempts, MAX_TOKEN_PROBES);
+        assert_eq!(err, CoreError::Other("Spotify no longer has these songs.".into()));
+
+        let mut invalid_attempts = 0;
+        let err = probe_liked_songs_token(&["", "not/base62", "short"], || false, |_| {
+            invalid_attempts += 1;
+            Ok(Some("tok".into()))
+        })
+        .expect_err("no valid ids");
+        assert_eq!(invalid_attempts, 0);
+        assert_eq!(err, CoreError::Other("Spotify no longer has these songs.".into()));
+    }
+
+    #[test]
+    fn stops_probing_on_cancel_or_error() {
+        let owned: Vec<String> = (0..50).map(track_id).collect();
+        let ids: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let cancelled = AtomicBool::new(false);
+        let mut attempts = 0;
+        let err = probe_liked_songs_token(&ids, || cancelled.load(Ordering::SeqCst), |_| {
+            attempts += 1;
+            cancelled.store(true, Ordering::SeqCst);
+            Ok(None)
+        })
+        .expect_err("cancelled");
+        assert_eq!(attempts, 1);
+        assert!(matches!(err, CoreError::Cancelled(_)));
+
+        let err = probe_liked_songs_token(&["not/base62"], || true, |_| Ok(Some("tok".into()))).expect_err("cancelled before empty probe");
+        assert!(matches!(err, CoreError::Cancelled(_)));
+
+        let mut error_attempts = 0;
+        let err = probe_liked_songs_token(&ids, || false, |_| {
+            error_attempts += 1;
+            Err(CoreError::Other("Spotify is limiting requests from this network. Try again later.".into()))
+        })
+        .expect_err("rate limited");
+        assert_eq!(error_attempts, 1);
+        assert_eq!(err, CoreError::Other("Spotify is limiting requests from this network. Try again later.".into()));
     }
 }
