@@ -237,11 +237,10 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
 
         // A stream or refill still in flight would prepare() and play after the stop.
         override fun handleStop(): ListenableFuture<*> {
-            request?.cancel()
+            cancelFetch()
             pendingWait.cancel()
             dropPreload()
             dropReplay()
-            fetching = false
             // A guest's start may still be aligning; left set, it reads as loading and the follower never reloads.
             liveEngine.cancelLive()
             player.playWhenReady = false
@@ -300,7 +299,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
 
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING
-                if (state == Player.STATE_READY) liveEngine.clearLoadPosition()
+                if (state == Player.STATE_READY && !fetching) liveEngine.clearLoadPosition()
                 // A Listen Together guest waits for the host's next track instead of advancing.
                 if (state == Player.STATE_ENDED) if (liveEngine.liveFollowing) player.pause() else advance(auto = true)
             }
@@ -322,7 +321,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
                     refetched = t.id to now
                 }
                 // A guest still aligning has the player parked paused, so the new item aligns again like a fresh start.
-                restart(t, position, online = true, play = player.playWhenReady || liveEngine.aligning)
+                restart(t, liveEngine.loadResumeAtMs?.let { it / 1000.0 } ?: position, online = true, play = player.playWhenReady || liveEngine.aligning)
             }
         })
     }
@@ -514,12 +513,16 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         if (prev == null) seek(0.0) else start(prev)
     }
 
-    /** Ignored while the stream URL loads: the new item starts from its beginning. */
+    /** Seeks immediately once loaded, or moves the start position of an in-flight stream fetch. */
     fun seek(secs: Double) {
-        if (track == null || busy) return
+        if (!secs.isFinite()) return
+        val mode = seekMode(hasTrack = track != null, pendingWait = pendingWait.active, fetching = fetching, liveFollowing = liveEngine.liveFollowing)
+        if (mode == SeekMode.Ignore) return
         controls++
         val to = clampSeek(secs, duration)
-        player.seekTo((to * 1000).toLong())
+        val toMs = (to * 1000).toLong()
+        if (mode == SeekMode.Immediate) player.seekTo(toMs)
+        liveEngine.updateLoadPosition(toMs)
         position = to
         persist()
     }
@@ -575,10 +578,9 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         // Like a skip to a queued track: the old one goes quiet, and a play or pause tapped while the refill loads
         // decides how the next one starts.
         if (!auto) {
-            request?.cancel()
+            cancelFetch()
             player.stop()
             player.playWhenReady = true
-            fetching = false
         }
         pendingWait.launchOrJoin(scope, auto) {
             // A handoff's own tracks come first, when they are still on their way, and a Discover queue waits for
@@ -619,6 +621,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
 
     /** End of a finite queue: rewound and paused, and saved that way. Playing it again counts as a new listen. */
     private fun stopAtEnd() {
+        cancelFetch()
         pendingWait.cancel()
         player.pause()
         player.seekToDefaultPosition()
@@ -688,18 +691,26 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         if (player.isPlaying && saver.due) persist()
     }
 
+    private fun cancelFetch() {
+        request?.cancel()
+        request = null
+        fetching = false
+        liveEngine.clearLoadPosition()
+    }
+
     /** Plays the downloaded copy when there is one, unless [online]. */
     private fun start(t: Track, play: Boolean = true, resumeAt: Double = 0.0, online: Boolean = false) {
-        entry++
-        request?.cancel()
+        val mine = ++entry
+        cancelFetch()
         pendingWait.cancel()
         liveEngine.cancelLive()
         dropPreload()
         dropReplay()
         // Following a playing host: start only with a healthy buffer and on time, so nothing needs correcting after.
         val align = liveEngine.shouldAlign(play)
+        val initialMs = (resumeAt * 1000).toLong()
         position = resumeAt
-        liveEngine.loadingFrom((resumeAt * 1000).toLong())
+        liveEngine.loadingFrom(initialMs)
         duration = t.durationSecs.toDouble()
         fetching = true
         listen = newListen(t)
@@ -715,12 +726,17 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         request = scope.launch {
             try {
                 val src = source(t, online)
+                if (!isActive || mine != entry) return@launch
                 shownQuality = src.quality
                 origin = src.origin
                 loudness.load(src, inAlbum())
-                player.setMediaItem(mediaItem(t, src), (resumeAt * 1000).toLong())
+                val startMs = liveEngine.loadResumeAtMs ?: initialMs
+                player.setMediaItem(mediaItem(t, src), startMs)
                 player.prepare()
+                if (!isActive || mine != entry) return@launch
+                if (request === coroutineContext.job) request = null
                 fetching = false
+                if (player.playbackState == Player.STATE_READY) liveEngine.clearLoadPosition()
                 sessionPlayer.refresh()
                 started(t)
                 // Cleared by a pause tapped while the stream loaded.
@@ -728,6 +744,8 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (!isActive || mine != entry) return@launch
+                if (request === coroutineContext.job) request = null
                 fetching = false
                 fail(friendlyMessage(e))
             }
@@ -943,15 +961,13 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         restoring = false
         pendingMixes = null
         entry++
-        request?.cancel()
-        request = null
+        cancelFetch()
         pendingWait.cancel()
         resumedBase = null
         // Mixes still on their way belong to the previous queue, not the next session.
         mixesJob?.cancel()
         mixesJob = null
         liveEngine.cancelLive()
-        liveEngine.clearLoadPosition()
         dropPreload()
         dropReplay()
         ticker?.cancel()
@@ -968,7 +984,6 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         shownQuality = null
         error = null
         origin = Origin.NETWORK
-        fetching = false
         buffering = false
         refetched = null
         liveEngine.syncPlaying()
@@ -1138,6 +1153,14 @@ private fun metadata(t: Track) = MediaMetadata.Builder()
     .build()
 
 internal fun clampSeek(secs: Double, duration: Double) = if (duration > 0) secs.coerceIn(0.0, duration) else maxOf(secs, 0.0)
+
+internal enum class SeekMode { Ignore, Defer, Immediate }
+
+internal fun seekMode(hasTrack: Boolean, pendingWait: Boolean, fetching: Boolean, liveFollowing: Boolean) = when {
+    !hasTrack || pendingWait -> SeekMode.Ignore
+    fetching -> if (liveFollowing) SeekMode.Ignore else SeekMode.Defer
+    else -> SeekMode.Immediate
+}
 
 /** The tier the stream's formats deliver; [Stream.quality] only when it lists none. */
 val Stream.actualQuality get() = when {

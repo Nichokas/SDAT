@@ -44,6 +44,43 @@ class LiveEngineTest {
         assertTrue(engine.livePublishedPlaying)
     }
 
+    @Test fun seekWhileLoadingMovesTheTargetWithoutRevivingASettledLoad() = runBlocking {
+        val port = TestPort()
+        val engine = LiveEngine(port, this) { 0L }
+        engine.loadingFrom(10_000)
+
+        engine.updateLoadPosition(42_000)
+        assertEquals(42_000L, engine.loadResumeAtMs)
+        assertEquals(42_000L, engine.livePublishedPositionMs)
+        assertFalse(engine.livePublishedPlaying)
+
+        engine.updateLoadPosition(0)
+        assertEquals(0L, engine.loadResumeAtMs)
+        assertEquals(0L, engine.livePublishedPositionMs)
+        assertFalse(engine.livePublishedPlaying)
+
+        engine.clearLoadPosition()
+        assertNull(engine.loadResumeAtMs)
+        assertTrue(engine.livePublishedPlaying)
+
+        engine.updateLoadPosition(15_000)
+        assertNull(engine.loadResumeAtMs)
+        assertEquals(port.logicalPositionMs, engine.livePublishedPositionMs)
+        assertTrue(engine.livePublishedPlaying)
+    }
+
+    @Test fun newLoadReplacesPreviousPendingLoadPosition() = runBlocking {
+        val port = TestPort()
+        val engine = LiveEngine(port, this) { 0L }
+        engine.loadingFrom(0)
+        engine.updateLoadPosition(42_000)
+        assertEquals(42_000L, engine.loadResumeAtMs)
+
+        engine.loadingFrom(5_000)
+        assertEquals(5_000L, engine.loadResumeAtMs)
+        assertEquals(5_000L, engine.livePublishedPositionMs)
+    }
+
     @Test fun prepareLiveJoinStopsPlaybackCancelsInFlightWorkAndPreservesFollowing() = runBlocking {
         val port = TestPort()
         port.queue.play(listOf("local-1", "local-2"))
