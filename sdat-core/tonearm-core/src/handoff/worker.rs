@@ -71,6 +71,9 @@ struct Takeover {
     /// When the resume was read: a playing report has moved on from its position since.
     read_at: Instant,
     until: Instant,
+    held: Option<(LocalPlayback, Instant)>,
+    /// The track that played here when the takeover began.
+    previous_track: Option<String>,
 }
 
 impl Takeover {
@@ -180,10 +183,6 @@ pub(super) struct Worker {
     awaiting: Option<Takeover>,
     /// What follows the last resumed track, read before the next command.
     pub(super) future_due: Option<Resumed>,
-    /// The last report held back by `awaiting`, written once it ends.
-    held: Option<(LocalPlayback, Instant)>,
-    /// The track that played here when a takeover began.
-    before_takeover: Option<String>,
     /// A failed pull or send to undo once the account can be read.
     rollback: Option<Rollback>,
     /// The report from before a send whose outcome is unknown, until a state read tells.
@@ -221,8 +220,6 @@ impl Worker {
             dirty,
             awaiting: None,
             future_due: None,
-            held: None,
-            before_takeover: None,
             rollback: None,
             quarantined: None,
             quarantine_track: None,
@@ -280,11 +277,9 @@ impl Worker {
                 Err(RecvTimeoutError::Timeout) => {}
             }
             let now = Instant::now();
-            if self.awaiting.as_ref().is_some_and(|t| t.until <= now) {
-                self.awaiting = None;
-                let before = self.before_takeover.take();
+            if let Some(t) = self.awaiting.take_if(|t| t.until <= now) {
                 // Only a track started here since then counts: the old playback is dropped.
-                if let Some((l, at)) = self.held.take().filter(|(l, _)| l.current.is_some() && l.current != before) {
+                if let Some((l, at)) = t.held.filter(|(l, _)| l.current.is_some() && l.current != t.previous_track) {
                     self.reported(l, at);
                 }
             }
@@ -336,17 +331,15 @@ impl Worker {
                 self.mirror.reset_start();
             }
         }
-        if let Some(t) = &self.awaiting {
+        if let Some(t) = &mut self.awaiting {
             // Keep current-only reports held while the resumed queue's tail is still pending or retrying,
             // so a transient tail read failure cannot flush a current-only write and invalidate the adoption.
             let waiting_for_tail = self.future_due.as_ref().is_some_and(|r| t.resumed.current.as_ref() == Some(&r.track));
             if waiting_for_tail || !t.reported_by(&l, Instant::now()) {
-                self.held = Some((l, at));
+                t.held = Some((l, at));
                 return;
             }
             self.awaiting = None;
-            self.held = None;
-            self.before_takeover = None;
         }
         // A pause and a play within one throttle window must both be seen:
         // starting to play is what claims the active player.
@@ -527,7 +520,7 @@ impl Worker {
             self.arrival = None;
             if matches!(&result, Ok(None)) {
                 let newer = self.last_local.take().map(|local| (local, self.last_local_at))
-                    .into_iter().chain(self.held.take())
+                    .into_iter().chain(self.awaiting.take().and_then(|t| t.held))
                     .filter(|(_, at)| *at > arrival.seen_at)
                     .max_by_key(|(_, at)| *at);
                 self.pending = newer.as_ref().map(|_| Instant::now());
@@ -535,8 +528,6 @@ impl Worker {
                     self.last_local = Some(local);
                     self.last_local_at = at;
                 }
-                self.awaiting = None;
-                self.before_takeover = None;
                 self.future_due = None;
             }
         }
@@ -631,10 +622,9 @@ impl Worker {
         // A report from before this would overwrite the queue just taken over.
         self.pending = None;
         // What played here before: if it still is when the wait ends, it is old playback, not a choice.
-        self.before_takeover = self.last_local.take().and_then(|l| l.current);
-        self.held = None;
+        let previous_track = self.last_local.take().and_then(|l| l.current);
         let read_at = Instant::now();
-        self.awaiting = Some(Takeover { resumed, read_at, until: read_at + TAKEOVER });
+        self.awaiting = Some(Takeover { resumed, read_at, until: read_at + TAKEOVER, held: None, previous_track });
         let tail = (duration.saturating_sub(position_ms) < NEAR_END_MS)
             .then(|| Self::read_tail(&queue).inspect_err(|e| log::info!("handoff: reading what follows a track near its end failed error={e}")).ok())
             .flatten();
@@ -647,9 +637,9 @@ impl Worker {
 
     /// Releases a held takeover report once tail reading has ended and no tracks will be appended.
     fn release_held_takeover(&mut self) {
-        if let Some(t) = &self.awaiting
-            && self.held.as_ref().is_some_and(|(l, _)| t.reported_by(l, Instant::now()))
-            && let Some((l, at)) = self.held.take()
+        if let Some(t) = &mut self.awaiting
+            && t.held.as_ref().is_some_and(|(l, _)| t.reported_by(l, Instant::now()))
+            && let Some((l, at)) = t.held.take()
         {
             self.reported(l, at);
         }
@@ -1071,7 +1061,7 @@ mod tests {
         let read_at = Instant::now();
         let now = read_at + Duration::from_secs(12);
         // The wait restarted when what follows arrived, 10 s after the read.
-        let t = Takeover { resumed: playback("1", &["2", "3"], 10_000), read_at, until: read_at + Duration::from_secs(10) + TAKEOVER };
+        let t = Takeover { resumed: playback("1", &["2", "3"], 10_000), read_at, until: read_at + Duration::from_secs(10) + TAKEOVER, held: None, previous_track: None };
         assert!(t.reported_by(&playback("1", &["2", "3"], 22_000), now));
         assert!(!t.reported_by(&playback("1", &["2", "3"], 40_000), now));
         assert!(!t.reported_by(&playback("1", &["2", "3"], 2_000), now));
@@ -1080,7 +1070,7 @@ mod tests {
     #[test]
     fn a_takeover_waits_for_what_follows() {
         let read_at = Instant::now();
-        let mut t = Takeover { resumed: playback("1", &[], 10_000), read_at, until: read_at + TAKEOVER };
+        let mut t = Takeover { resumed: playback("1", &[], 10_000), read_at, until: read_at + TAKEOVER, held: None, previous_track: None };
         // Before the future is read, the current track alone is the resumed playback.
         assert!(t.reported_by(&playback("1", &[], 10_000), read_at));
         t.resumed.future = vec!["2".into()];
