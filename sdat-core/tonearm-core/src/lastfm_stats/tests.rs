@@ -246,8 +246,8 @@ fn lastfm_requests() -> u64 {
 #[test]
 #[ignore = "calls the real Last.fm API"]
 fn live() {
-    if let Some(reading) = std::env::var_os("LASTFM_STATS_CACHE").and_then(|path| open(path.into())) {
-        reading.join().expect("read the cache");
+    if let Some(path) = std::env::var_os("LASTFM_STATS_CACHE") {
+        open(path.into());
     }
     let user = std::env::var("LASTFM_STATS_USER").unwrap_or_else(|_| "rj".into());
     let kinds = std::env::var("LASTFM_STATS_KINDS").unwrap_or_else(|_| "week,month,year".into());

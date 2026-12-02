@@ -1,11 +1,12 @@
 //! A Last.fm user's listening for a calendar week, month or year, and how their Last.fm friends compare.
 //!
 //! Blocking. Read-only calls with the app's API key and the user's name; no session key. `fetch` talks to Last.fm
-//! and TIDAL, `compute` and `period` are pure.
+//! and TIDAL, `store` keeps their answers, `compute` and `period` are pure.
 
 mod compute;
 mod fetch;
 mod period;
+mod store;
 #[cfg(test)]
 mod tests;
 
@@ -18,8 +19,8 @@ use chrono::Datelike;
 use crate::error::{CoreError, CoreResult as Result};
 use crate::scrobbling::now_unix;
 use compute::Habits;
-use fetch::{Chart, ChartEntry, ChartKind, Memo, join, par_map};
-pub use fetch::open;
+use fetch::{Chart, ChartEntry, ChartKind, join, par_map};
+pub use store::{forget, open};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeriodKind {
@@ -197,25 +198,6 @@ const DECADE_ALBUMS: usize = 30;
 const MAINSTREAM_ARTISTS: usize = 20;
 const MATCHED_FRIENDS: usize = 5;
 
-/// Whole results of periods that are over, by user and range.
-static OVERVIEWS: Memo<(String, Range), Overview> = Memo::new();
-static LISTENING: Memo<(String, Range), Listening> = Memo::new();
-static GENRES: Memo<(String, Range), Genres> = Memo::new();
-static DISCOVERY: Memo<(String, Range), Discovery> = Memo::new();
-static DECADES: Memo<(String, Range), Vec<Decade>> = Memo::new();
-static MAINSTREAMS: Memo<(String, Range), Mainstream> = Memo::new();
-
-/// Forgets every answer, the cards' included, and deletes the cache file, as a sign-out forgets the account.
-pub fn forget() {
-    fetch::forget();
-    OVERVIEWS.clear();
-    LISTENING.clear();
-    GENRES.clear();
-    DISCOVERY.clear();
-    DECADES.clear();
-    MAINSTREAMS.clear();
-}
-
 fn out_of_range() -> CoreError {
     CoreError::Other("period out of range".into())
 }
@@ -224,8 +206,8 @@ fn range_of(period: Period, now: i64) -> Result<Range> {
     period::range(period, now).ok_or_else(out_of_range)
 }
 
-fn cached<V: Clone>(memo: &Memo<(String, Range), V>, user: &str, range: Range, f: impl FnOnce() -> Result<V>) -> Result<V> {
-    memo.get_or_try_closed((user.to_lowercase(), range), range, f)
+fn cached<V: Clone>(card: store::Field<(String, Range), V>, user: &str, range: Range, f: impl FnOnce() -> Result<V>) -> Result<V> {
+    store::get_or_try_closed(card, (user.to_lowercase(), range), range, f)
 }
 
 fn top(chart: &Chart, n: usize) -> &[ChartEntry] {
@@ -306,11 +288,11 @@ fn with_images(chart: &Chart, known: &BTreeMap<fetch::Key, String>, lookup: impl
 
 /// The overview of `period`: totals, the period chart and the top lists, in about two rounds of requests.
 pub fn overview(user: &str, period: Period) -> Result<Overview> {
-    fetch::call(|| {
+    store::call(|| {
         let now = now_unix();
         let range = range_of(period, now)?;
         let previous_range = range_of(period.previous(), now)?;
-        let mut overview = cached(&OVERVIEWS, user, range, || {
+        let mut overview = cached(|c| &mut c.overviews, user, range, || {
             let (recent, previous_total, charts, previous_charts) = thread::scope(|s| {
                 let previous_total = s.spawn(|| fetch::total(user, previous_range));
                 let charts = ChartKind::ALL.map(|k| s.spawn(move || fetch::chart(user, k, range)));
@@ -440,11 +422,11 @@ fn top5_plays(artists: &Chart) -> u32 {
 
 /// The busiest hours and the listening time, the first cards below the overview.
 pub fn listening(user: &str, period: Period) -> Result<Listening> {
-    fetch::call(|| {
+    store::call(|| {
         let now = now_unix();
         let range = range_of(period, now)?;
         let previous_range = range_of(period.previous(), now)?;
-        cached(&LISTENING, user, range, || {
+        cached(|c| &mut c.listening, user, range, || {
             let (clock, tracks, previous_scrobbles) = thread::scope(|s| {
                 let tracks = s.spawn(|| fetch::chart(user, ChartKind::Track, range));
                 let previous_scrobbles = s.spawn(|| fetch::total(user, previous_range));
@@ -468,9 +450,9 @@ pub fn listening(user: &str, period: Period) -> Result<Listening> {
 }
 
 pub fn genres(user: &str, period: Period) -> Result<Genres> {
-    fetch::call(|| {
+    store::call(|| {
         let now = now_unix();
-        cached(&GENRES, user, range_of(period, now)?, || {
+        cached(|c| &mut c.genres, user, range_of(period, now)?, || {
             let ranges = period::genre_periods(period).into_iter().map(|p| range_of(p, now)).collect::<Result<Vec<_>>>()?;
             let charts = par_map(&ranges, |r| fetch::chart(user, ChartKind::Artist, *r)).into_iter().collect::<Result<Vec<_>>>()?;
             let artists = charts
@@ -484,12 +466,12 @@ pub fn genres(user: &str, period: Period) -> Result<Genres> {
 
 /// What was new to the user and the fingerprint, which counts the plays of those new artists.
 pub fn discovery(user: &str, period: Period) -> Result<Discovery> {
-    fetch::call(|| {
+    store::call(|| {
         let now = now_unix();
         let range = range_of(period, now)?;
         let previous = period.previous();
         let previous_range = range_of(previous, now)?;
-        cached(&DISCOVERY, user, range, || {
+        cached(|c| &mut c.discovery, user, range, || {
             let (scrobbles, previous_scrobbles, charts, previous_artists, previous_tracks) = thread::scope(|s| {
                 // The whole range, which is not cached while it runs; cut off at now it would look closed.
                 let scrobbles = s.spawn(|| fetch::total(user, range));
@@ -527,11 +509,11 @@ pub fn discovery(user: &str, period: Period) -> Result<Discovery> {
 
 /// Oldest first, only decades with scrobbles.
 pub fn decades(user: &str, period: Period) -> Result<Vec<Decade>> {
-    fetch::call(|| {
+    store::call(|| {
         let now = now_unix();
         let range = range_of(period, now)?;
         let this_year = chrono::DateTime::from_timestamp(now + i64::from(period.utc_offset_secs), 0).map_or(2000, |d| d.year());
-        cached(&DECADES, user, range, || {
+        cached(|c| &mut c.decades, user, range, || {
             let albums = fetch::chart(user, ChartKind::Album, range)?;
             let albums = top(&albums, DECADE_ALBUMS);
             let years = par_map(albums, |a| match fetch::album_year(&a.artist, &a.name) {
@@ -545,11 +527,11 @@ pub fn decades(user: &str, period: Period) -> Result<Vec<Decade>> {
 }
 
 pub fn mainstream(user: &str, period: Period) -> Result<Mainstream> {
-    fetch::call(|| {
+    store::call(|| {
         let now = now_unix();
         let range = range_of(period, now)?;
         let previous_range = range_of(period.previous(), now)?;
-        cached(&MAINSTREAMS, user, range, || {
+        cached(|c| &mut c.mainstreams, user, range, || {
             let (artists, previous_artists) = thread::scope(|s| {
                 let previous = s.spawn(|| fetch::chart(user, ChartKind::Artist, previous_range));
                 (fetch::chart(user, ChartKind::Artist, range), join(previous))
@@ -574,7 +556,8 @@ const ERR_LOGIN_REQUIRED: i64 = 17;
 /// A friend's period, `None` when Last.fm refuses it (a private or deleted profile); other errors fail the board.
 fn person_stats(p: &Person, range: Range, previous: Range) -> Result<Option<(FriendStats, u32)>> {
     let stats = || -> Result<(FriendStats, u32)> {
-        let artists = fetch::chart(&p.name, ChartKind::Artist, range)?;
+        let chart = if p.is_you { fetch::chart } else { fetch::friend_chart };
+        let artists = chart(&p.name, ChartKind::Artist, range)?;
         // The chart's plays add up to the recent-tracks total unless Last.fm cut the chart off.
         let scrobbles = if artists.is_capped() { fetch::total(&p.name, range)? } else { artists.entries.iter().map(|a| a.plays).sum() };
         let stats = FriendStats {
@@ -617,7 +600,7 @@ fn matches(user: &str, you: &FriendStats, entries: &[FriendStats], range: Range)
     let your_track = fetch::chart(user, ChartKind::Track, range)?.entries.first().cloned();
     if let Some(track) = your_track {
         let top_friends = &friends[..friends.len().min(MATCHED_FRIENDS)];
-        let charts = par_map(top_friends, |f| fetch::chart(&f.name, ChartKind::Track, range)).into_iter().collect::<Result<Vec<_>>>()?;
+        let charts = par_map(top_friends, |f| fetch::friend_chart(&f.name, ChartKind::Track, range)).into_iter().collect::<Result<Vec<_>>>()?;
         let shared: Vec<&&FriendStats> = top_friends
             .iter()
             .zip(&charts)
@@ -637,7 +620,7 @@ fn matches(user: &str, you: &FriendStats, entries: &[FriendStats], range: Range)
 
 /// The user and up to 50 friends, ranked by scrobbles in `period`. Not cached: who is listening now changes.
 pub fn leaderboard(user: &str, period: Period) -> Result<Leaderboard> {
-    fetch::call(|| {
+    store::call(|| {
         let now = now_unix();
         let range = range_of(period, now)?;
         let previous = range_of(period.previous(), now)?;
