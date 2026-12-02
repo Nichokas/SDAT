@@ -21,6 +21,12 @@ internal class Loudness(private val player: Player, private val prefs: Preferenc
         normalize()
     }
 
+    fun clearSource() {
+        source = null
+        inAlbum = false
+        normalize()
+    }
+
     fun setControllerVolume(volume: Float) {
         controllerVolume = volume
         if (volume > 0f) unmuteVolume = volume
