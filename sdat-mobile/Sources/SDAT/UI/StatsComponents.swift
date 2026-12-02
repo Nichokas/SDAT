@@ -231,6 +231,26 @@ struct ShareBar: View {
     static func clamp(_ x: Double) -> Double { min(max(x, 0), 1) }
 }
 
+/// A label, its bar and its number, read out as one.
+struct BarRow: View {
+    let label: Text
+    let labelWidth: CGFloat
+    var labelLines: Int? = nil
+    let value: Double
+    let number: Text
+    let numberWidth: CGFloat
+    var color = Color.blue
+
+    var body: some View {
+        HStack(spacing: 10) {
+            label.font(.footnote).lineLimit(labelLines).frame(width: labelWidth, alignment: .leading)
+            ShareBar(value: value, height: 14, radius: 4, minWidth: 4, track: false, color: color)
+            number.font(.footnote).monospacedDigit().frame(width: numberWidth, alignment: .trailing)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// Upward or downward arrow with a percent change, empty without a previous value.
 struct Trend: View {
     let count: StatsCount

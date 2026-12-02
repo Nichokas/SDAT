@@ -292,7 +292,9 @@ private struct ClockCard: View {
 private struct GenresCard: View {
     let genres: StatsGenres
     let selection: StatsSelection
-    @State private var periodOnly = false
+    @State private var shown = Shown.trend
+
+    enum Shown { case trend, period }
 
     var body: some View {
         StatsCard(spacing: 10) {
@@ -300,17 +302,18 @@ private struct GenresCard: View {
             if genres.series.isEmpty {
                 Text("Last.fm has no tags for these artists yet.").font(.subheadline).foregroundStyle(.secondary)
             } else {
-                Picker("Genres", selection: $periodOnly) {
-                    Text("Last \(genres.points.count) \(kind.noun)s").tag(false)
-                    Text(selection.title).tag(true)
+                Picker("Genres", selection: $shown) {
+                    Text("Last \(genres.points.count) \(selection.kind.noun)s").tag(Shown.trend)
+                    Text(selection.title).tag(Shown.period)
                 }
                 .pickerStyle(.segmented)
-                if periodOnly { shares } else { trend }
+                switch shown {
+                case .trend: trend
+                case .period: shares
+                }
             }
         }
     }
-
-    private var kind: StatsPeriodKind { selection.kind }
 
     @ViewBuilder private var trend: some View {
         GenreChart(points: genres.points, genres: genres.series)
@@ -318,7 +321,7 @@ private struct GenresCard: View {
             if let first = genres.points.first { Text(start(first)) }
             Spacer()
             if selection.offset == 0 {
-                Text("This \(kind.noun)")
+                Text("This \(selection.kind.noun)")
             } else if let last = genres.points.last {
                 Text(start(last))
             }
@@ -340,13 +343,8 @@ private struct GenresCard: View {
         let last = genres.series.map { Double($0.shares.last ?? 0) }
         let most = max(last.max() ?? 1, 0.01)
         ForEach(genres.series.indices, id: \.self) { i in
-            HStack(spacing: 10) {
-                Text(genres.series[i].name).font(.footnote).lineLimit(1).frame(width: 96, alignment: .leading)
-                ShareBar(value: last[i] / most, height: 14, radius: 4, minWidth: 4, track: false, color: color(i))
-                Text(StatsFmt.share(Float(last[i]))).font(.footnote).monospacedDigit().foregroundStyle(.secondary)
-                    .frame(width: 40, alignment: .trailing)
-            }
-            .accessibilityElement(children: .combine)
+            BarRow(label: Text(genres.series[i].name), labelWidth: 96, labelLines: 1, value: last[i] / most,
+                   number: Text(StatsFmt.share(Float(last[i]))).foregroundStyle(.secondary), numberWidth: 40, color: color(i))
         }
         Text("Of the genres of \(selection.thisName)'s top artists, weighed by plays.").font(.caption).foregroundStyle(.secondary)
     }
@@ -355,7 +353,7 @@ private struct GenresCard: View {
 
     private func start(_ secs: Int64) -> String {
         let d = StatsFmt.date(secs)
-        switch kind {
+        switch selection.kind {
         case .week: return d.formatted(.dateTime.day().month(.abbreviated))
         case .month: return d.formatted(.dateTime.month(.abbreviated).year())
         case .year: return d.formatted(.dateTime.year())
@@ -535,12 +533,8 @@ private struct DecadesCard: View {
                 Text("No release years found for these albums.").font(.subheadline).foregroundStyle(.secondary)
             }
             ForEach(decades, id: \.startYear) { d in
-                HStack(spacing: 10) {
-                    Text(String(d.startYear) + "s").font(.footnote).foregroundStyle(.secondary).frame(width: 48, alignment: .leading)
-                    ShareBar(value: Double(d.scrobbles) / most, height: 14, radius: 4, minWidth: 4, track: false)
-                    Text(d.scrobbles.formatted()).font(.footnote).monospacedDigit().frame(width: 44, alignment: .trailing)
-                }
-                .accessibilityElement(children: .combine)
+                BarRow(label: Text(String(d.startYear) + "s").foregroundStyle(.secondary), labelWidth: 48,
+                       value: Double(d.scrobbles) / most, number: Text(d.scrobbles.formatted()), numberWidth: 44)
             }
             if let top, !top.topAlbum.isEmpty {
                 Text("Top album of the \(String(top.startYear))s: \(top.topAlbum)").font(.caption).foregroundStyle(.secondary)
