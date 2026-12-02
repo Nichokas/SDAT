@@ -224,12 +224,12 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         }
 
         override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
-            if (!Live.isGuest) {
+            if (Live.isGuest) {
+                if (playWhenReady) Live.userPlay() else Live.userPause()
+            } else if (!Live.refusesOffline()) {
                 // Notification and headset play/pause count as user commands too.
                 controls++
                 if (playWhenReady) resumeCurrent() else player.pause()
-            } else {
-                if (playWhenReady) Live.userPlay() else Live.userPause()
             }
             return Futures.immediateVoidFuture()
         }
@@ -238,12 +238,13 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         // stopped it or nothing was loaded yet (a restored queue); the item left in the player may still be the
         // previous track's stream, so the current track starts again where it was.
         override fun handlePrepare(): ListenableFuture<*> {
-            if (!busy) track?.let { start(it, play = player.playWhenReady, resumeAt = position) }
+            if (!Live.refusesOffline() && !busy) track?.let { start(it, play = player.playWhenReady, resumeAt = position) }
             return Futures.immediateVoidFuture()
         }
 
         // A stream or refill still in flight would prepare() and play after the stop.
         override fun handleStop(): ListenableFuture<*> {
+            if (Live.refusesOffline()) return Futures.immediateVoidFuture()
             cancelFetch()
             pendingWait.cancel()
             dropPreload()
@@ -346,12 +347,14 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
     }
 
     override fun play(tracks: List<Track>, startAt: Int, from: String?) {
+        if (Live.refusesOffline()) return
         val t = queue.play(tracks, startAt, from) ?: return
         replaceInfinite(null)
         start(t)
     }
 
     override fun playInOrder(tracks: List<Track>, from: String?) {
+        if (Live.refusesOffline()) return
         val t = queue.playInOrder(tracks, from) ?: return
         replaceInfinite(null)
         start(t)
@@ -359,6 +362,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
 
     /** Shuffle stays on for later lists, like iOS. */
     override fun playShuffled(tracks: List<Track>, from: String?) {
+        if (Live.refusesOffline()) return
         val t = queue.playShuffled(tracks, from) ?: return
         replaceInfinite(null)
         start(t)
@@ -366,6 +370,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
 
     /** Tapping a Discover cover: that song, the rest of the visible pool, then the endless Discover shuffle. */
     fun playDiscover(t: Track, pool: List<Track>, mixes: List<Mix>) {
+        if (Live.refusesOffline()) return
         queue.discover(t, pool.filter { it.streamable })
         replaceInfinite(mixes.takeIf { it.isNotEmpty() }?.let(::Shuffle))
         awaitingMixes = mixes.isEmpty()
@@ -374,6 +379,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
 
     /** Discover's shuffle: the endless queue alone. The current track plays on until its first batch arrives. */
     fun playInfinite(mixes: List<Mix>) {
+        if (Live.refusesOffline()) return
         val source = Shuffle(mixes)
         replaceInfinite(source)
         // Held as the pending refill, so a refill for the old queue waits for it and a later replace frees the
@@ -412,7 +418,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
     }
 
     override fun playNext(tracks: List<Track>) {
-        if (tracks.isEmpty()) return
+        if (tracks.isEmpty() || Live.refusesOffline()) return
         // With nothing playing the list starts from its first track, not from its end.
         if (track == null) return play(tracks)
         queue.playNext(tracks)
@@ -420,39 +426,43 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
     }
 
     override fun addToQueue(tracks: List<Track>) {
-        if (tracks.isEmpty()) return
+        if (tracks.isEmpty() || Live.refusesOffline()) return
         if (track == null) return play(tracks)
         queue.addToQueue(tracks)
         changed()
     }
 
     fun jumpToUpNext(offset: Int) {
+        if (Live.refusesOffline()) return
         queue.jumpToUpNext(offset)?.let { start(it) }
     }
 
     fun jumpToUser(offset: Int) {
+        if (Live.refusesOffline()) return
         queue.jumpToUser(offset)?.let { start(it) }
     }
 
     internal fun moveQueueTrack(slice: QueueSlice<Track>, from: Int, to: Int): Boolean {
-        if (Live.isGuest || !queue.move(slice, from, to)) return false
+        if (Live.isGuest || Live.refusesOffline() || !queue.move(slice, from, to)) return false
         changed()
         return true
     }
 
     internal fun removeQueueTrack(slice: QueueSlice<Track>, offset: Int): Boolean {
-        if (Live.isGuest || !queue.remove(slice, offset)) return false
+        if (Live.isGuest || Live.refusesOffline() || !queue.remove(slice, offset)) return false
         changed()
         return true
     }
 
     /** An endless queue keeps the source's order. */
     fun setShuffle(on: Boolean) {
+        if (Live.refusesOffline()) return
         queue.setShuffle(on, reorder = !endless)
         changed()
     }
 
     fun cycleRepeat() {
+        if (Live.refusesOffline()) return
         queue.cycleRepeat()
         changed()
     }

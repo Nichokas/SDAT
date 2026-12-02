@@ -181,8 +181,9 @@ fn on_event(ev: HandoffEvent) {
                 banner().set(e);
             }
         }
-        // A Listen Together guest follows its host.
-        HandoffEvent::Arrived(_) | HandoffEvent::MovedTo(_) | HandoffEvent::Upcoming(_) if crate::live::is_guest() => {}
+        // A Listen Together guest follows its host; a locked host also waits for reconnect.
+        HandoffEvent::Arrived(_) | HandoffEvent::MovedTo(_) | HandoffEvent::Upcoming(_)
+            if crate::live::is_guest() || crate::live::peer_offline().get() => {}
         HandoffEvent::Arrived(r) => {
             let from = name(&r.from);
             forget_resume();
@@ -248,6 +249,9 @@ fn upcoming_step(continuing: bool, owned: bool, loaded: bool, alone: bool) -> St
 
 fn apply_upcoming() {
     let Some(u) = UPCOMING.with(RefCell::take) else { return };
+    if crate::live::is_guest() || crate::live::peer_offline().get() {
+        return;
+    }
     let (owned, loaded) = RESUMED.with(|r| match r.borrow().as_ref() {
         Some(r) if r.id == u.current && r.generation == player::list_generation() => (true, r.loaded),
         _ => (false, false),
@@ -317,9 +321,12 @@ pub fn continue_here() {
             return;
         }
         CONTINUING.with(|c| c.set(false));
-        // Joined Listen Together meanwhile (the host drives playback now), or
-        // the user played, started or paused something: that wins.
-        if crate::live::is_guest() || (starts(), player::play_requests(), player::pauses(), player::plays()) != started {
+        // Joined Listen Together meanwhile (the host drives playback now), peer
+        // went offline, or the user played, started or paused something: that wins.
+        if crate::live::is_guest()
+            || crate::live::peer_offline().get()
+            || (starts(), player::play_requests(), player::pauses(), player::plays()) != started
+        {
             // The banner hid for this request; the other device's playback is still
             // there. Not for a guest, who can't continue it.
             if !crate::live::is_guest() {

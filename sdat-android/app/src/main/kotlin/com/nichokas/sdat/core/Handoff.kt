@@ -120,7 +120,7 @@ object Handoff {
 
     fun continueHere() {
         val h = link ?: return
-        if (continuing || Live.isGuest) return
+        if (continuing || Live.isGuest || Live.refusesOffline()) return
         continuing = true
         pendingUpcoming = null
         val gen = generation
@@ -131,7 +131,7 @@ object Handoff {
                 val r = h.continueHere()
                 // Joined Listen Together meanwhile (the host drives playback now), or
                 // the user started, paused or resumed something: that wins.
-                if (gen == generation && !Live.isGuest && player.entry == entry && player.controls == controls) play(r)
+                if (gen == generation && !Live.isGuest && !Live.peerOffline && player.entry == entry && player.controls == controls) play(r)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -150,6 +150,7 @@ object Handoff {
 
     fun sendTo(device: HandoffDevice) {
         val h = link ?: return
+        if (Live.refusesOffline()) return
         report()
         val sent = player.entry to player.controls
         val gen = generation
@@ -174,7 +175,7 @@ object Handoff {
 
     /** The report this queue edit sends is what the core waits for. */
     private fun append(u: HandoffEvent.Upcoming) {
-        if (!Live.isGuest) player.appendUpNext(u.currentId, u.tracks)
+        if (!Live.isGuest && !Live.peerOffline) player.appendUpNext(u.currentId, u.tracks)
     }
 
     private fun handle(e: HandoffEvent, gen: Int) {
@@ -182,14 +183,14 @@ object Handoff {
         when (e) {
             is HandoffEvent.Devices -> devices = e.devices
             is HandoffEvent.Elsewhere -> elsewhere = e.elsewhere
-            // A guest's playback is the host's to drive.
-            is HandoffEvent.Arrived -> if (!Live.isGuest) {
+            // A guest's playback is the host's to drive; a locked host also waits for reconnect.
+            is HandoffEvent.Arrived -> if (!Live.isGuest && !Live.peerOffline) {
                 play(e.resume)
                 Chrome.flash("Continued from ${e.resume.from.label}")
             }
             // May follow a running Continue here's result, so it waits for that.
             is HandoffEvent.Upcoming -> if (continuing) pendingUpcoming = e else append(e)
-            is HandoffEvent.MovedTo -> if (!Live.isGuest) {
+            is HandoffEvent.MovedTo -> if (!Live.isGuest && !Live.peerOffline) {
                 player.pause()
                 Chrome.flash("Playing on ${e.device.label}")
             }

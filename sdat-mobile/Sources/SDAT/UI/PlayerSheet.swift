@@ -124,6 +124,8 @@ private struct NowPlayingPage: View {
             .foregroundStyle(Color.primary)
             .padding(.top, 2)
 
+            // Out of reach of the peer: the transport is struck through in red.
+            let offline = Live.shared.peerOffline
             HStack(spacing: 46) {
                 Button {
                     prevTap += 1
@@ -136,7 +138,8 @@ private struct NowPlayingPage: View {
                     Image(systemName: "backward.fill").font(.system(size: 30))
                         .symbolEffect(.wiggle.left, value: prevTap)
                 }
-                .opacity(Live.shared.isGuest ? 0.4 : 1)
+                .opacity(Live.shared.isGuest || offline ? 0.4 : 1)
+                .slashed(offline, width: 3)
                 .sensoryFeedback(.impact(weight: .light), trigger: prevTap)
                 .accessibilityLabel("Previous")
                 Button { Live.shared.userToggle() } label: {
@@ -149,12 +152,14 @@ private struct NowPlayingPage: View {
                     .frame(width: 64, height: 64)
                 }
                 .opacity(Live.shared.playbackLocked ? 0.4 : 1)
+                .slashed(offline, width: 3)
                 .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
-                Button { forward = true; nextTap += 1; if Live.shared.isGuest { Live.shared.userNext() } else { player.next() } } label: {
+                Button { forward = true; nextTap += 1; Live.shared.userNext() } label: {
                     Image(systemName: "forward.fill").font(.system(size: 30))
                         .symbolEffect(.wiggle.right, value: nextTap)
                 }
                 .opacity(Live.shared.playbackLocked ? 0.4 : 1)
+                .slashed(offline, width: 3)
                 .sensoryFeedback(.impact(weight: .light), trigger: nextTap)
                 .accessibilityLabel("Next")
             }
@@ -164,6 +169,8 @@ private struct NowPlayingPage: View {
 
             HStack {
                 RoutePicker().frame(width: 44, height: 44)
+                Spacer()
+                LiveButton(tint: Live.shared.active ? Color.primary : Color.primary.opacity(0.85))
                 Spacer()
                 Button(action: showQueue) {
                     Image(systemName: "list.bullet").font(.title3)
@@ -222,7 +229,7 @@ private struct Scrubber: View {
                     if !Live.shared.userSeek(s) { player.seek(to: s) }
                 }
             }
-            .disabled(Live.shared.isGuest && !Live.shared.guestControl)
+            .disabled(Live.shared.playbackLocked)
             .tint(.primary)
             HStack {
                 Text(Fmt.time(shown))
@@ -300,11 +307,7 @@ private struct QueuePage: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button { Live.shared.showSheet = true } label: {
-                        Image(systemName: "dot.radiowaves.left.and.right")
-                            .foregroundStyle(Live.shared.active ? Color.primary : Color.primary.opacity(0.45))
-                    }
-                    .accessibilityLabel("Listen Together")
+                    LiveButton(tint: Live.shared.active ? Color.primary : Color.primary.opacity(0.45))
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button { player.setShuffle(!player.shuffle) } label: {

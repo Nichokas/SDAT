@@ -224,7 +224,10 @@ pub fn new_window(app: &adw::Application) -> adw::ApplicationWindow {
 fn build(app: &adw::Application, window: &adw::ApplicationWindow) -> gtk::Widget {
     let layout = adw::OverlaySplitView::new();
     layout.set_sidebar(Some(&build_sidebar_layout(app, window)));
-    layout.set_content(Some(&build_content_layout()));
+    let content = gtk::Overlay::new();
+    content.set_child(Some(&build_content_layout()));
+    content.add_overlay(&crate::ui::components::offline::pill());
+    layout.set_content(Some(&content));
     layout.set_sidebar_width_fraction(0.4);
     layout.set_max_sidebar_width(420.0);
     layout.set_min_sidebar_width(320.0);
@@ -440,6 +443,9 @@ async fn queue_target_tracks(kind: String, id: String) -> anyhow::Result<Vec<cra
 /// Handles `win.player.queue` (append) and `win.player.play-next` (`next`).
 /// The parameter has the form `type/id`.
 fn queue_param(param: &str, next: bool) {
+    if crate::live::refuses_offline() {
+        return;
+    }
     let Some((kind, id)) = param.split_once('/').filter(|(_, id)| !id.contains('/')) else {
         log::error!("parameter doesn't follow the format 'type/id' action=win.player.queue parameter={param}");
         return;

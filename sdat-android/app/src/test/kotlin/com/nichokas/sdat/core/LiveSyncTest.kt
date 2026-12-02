@@ -47,6 +47,7 @@ private class FakeHost : LiveHostInterface {
     override fun networkChange() = Unit
     override fun guestControl() = false
     override fun guests() = emptyList<LiveGuestInfo>()
+    override fun peersUnreachable() = false
     override fun inviteUrl() = "sdat://join/x"
     override fun playNextOffset(trackIds: List<String>) = 0u
     override fun setControlObserver(observer: LiveControlObserver?) = Unit

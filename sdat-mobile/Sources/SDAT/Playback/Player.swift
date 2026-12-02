@@ -246,6 +246,7 @@ final class Player: LivePlaybackPort {
     }
 
     func setShuffle(_ on: Bool) {
+        if Live.shared.refusesOffline() { return }
         guard on != shuffle else { return }
         shuffle = on
         guard let i = index, let cur = queue[safe: i], infinite == nil else { return }
@@ -262,6 +263,7 @@ final class Player: LivePlaybackPort {
 
     /// With nothing playing the list plays in order from its first track, shuffle or not, like Add to Queue.
     func playNext(_ tracks: [Track]) {
+        if Live.shared.refusesOffline() { return }
         defer { persist() }
         if current == nil, let first = tracks.first {
             userQueue.insert(contentsOf: tracks.dropFirst(), at: 0)
@@ -282,6 +284,7 @@ final class Player: LivePlaybackPort {
     }
 
     func addToQueue(_ track: Track) {
+        if Live.shared.refusesOffline() { return }
         defer { persist() }
         if current == nil { play([track]); return }
         userQueue.append(track)
@@ -289,18 +292,21 @@ final class Player: LivePlaybackPort {
     }
 
     func removeUserQueue(at offsets: IndexSet) {
+        if Live.shared.refusesOffline() { return }
         defer { persist() }
         userQueue.remove(atOffsets: offsets)
         invalidatePreload()
     }
 
     func moveUserQueue(from: IndexSet, to: Int) {
+        if Live.shared.refusesOffline() { return }
         defer { persist() }
         userQueue.move(fromOffsets: from, toOffset: to)
         invalidatePreload()
     }
 
     func moveUpNext(from: IndexSet, to: Int) {
+        if Live.shared.refusesOffline() { return }
         defer { persist() }
         guard let i = index else { return }
         let offset = i + 1
@@ -311,6 +317,7 @@ final class Player: LivePlaybackPort {
     }
 
     func removeUpNext(at offsets: IndexSet) {
+        if Live.shared.refusesOffline() { return }
         defer { persist() }
         guard let i = index else { return }
         removeQueueEntries(at: IndexSet(offsets.map { $0 + i + 1 }))
@@ -513,6 +520,7 @@ final class Player: LivePlaybackPort {
     }
 
     func cycleRepeat() {
+        if Live.shared.refusesOffline() { return }
         repeatMode = switch repeatMode { case .off: .all; case .all: .one; case .one: .off }
         syncRemote()
         invalidatePreload()

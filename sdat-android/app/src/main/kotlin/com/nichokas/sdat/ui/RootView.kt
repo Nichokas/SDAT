@@ -126,6 +126,7 @@ fun RootView(session: Session, playback: Playback, prefs: Preferences, secrets: 
             if (nav.inSettings) Box(Modifier.fillMaxWidth().background(colors.sheet).navigationBarsPadding())
             else BottomBar(playback, nav)
         }
+        OfflinePill(prefs, secrets, Modifier.align(Alignment.CenterStart))
         if (!nav.inSettings) MiniFanOverlay(playback)
         // After the bottom chrome, so the picker opens over the player sheet too.
         Chrome.playlistPickerTrack?.let { PlaylistPicker(it) { Chrome.playlistPickerTrack = null } }

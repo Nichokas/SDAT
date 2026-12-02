@@ -38,6 +38,7 @@ struct LiveSheet: View {
             HStack { ProgressView(); Text(live.mode == .starting ? "Starting…" : "Joining…").padding(.leading, 8) }
             Button("Cancel", role: .destructive) { live.leave() }
         case .hosting:
+            if live.peerOffline { LiveOfflineNotice() }
             if let invite = live.invite {
                 Section {
                     QRCode(text: invite).frame(maxWidth: .infinity).padding(.vertical, 8)
@@ -54,15 +55,13 @@ struct LiveSheet: View {
             }
             Button("End session", role: .destructive) { live.leave() }
         case .joined:
+            if live.peerOffline { LiveOfflineNotice() }
             Section {
                 LabeledContent("Host", value: live.hostName)
                 Text(live.guestControl
                      ? "The host lets you play, pause, skip and add songs."
                      : "The host controls playback.")
                     .font(.footnote).foregroundStyle(.secondary)
-                if live.reconnecting {
-                    HStack { ProgressView(); Text("Reconnecting…").padding(.leading, 8) }
-                }
             }
             Section {
                 Stepper("Output delay: \(live.extraLatencyMs) ms", value: $live.extraLatencyMs, in: 0...500, step: 10)

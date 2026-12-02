@@ -67,7 +67,7 @@ fun SdatIcon(
     tint: Color = LocalContentColor.current,
     weight: FontWeight = LocalTextStyle.current.fontWeight ?: FontWeight.Normal,
 ) {
-    val slash = if (name == "star.slash") Modifier.starSlash(tint) else Modifier
+    val slash = if (name == "star.slash") Modifier.slashed(tint) else Modifier
     Text(
         text = symbols.getValue(name),
         modifier = modifier.then(slash).clearAndSetSemantics { contentDescription?.let { this.contentDescription = it } },
@@ -81,7 +81,8 @@ fun SdatIcon(
     )
 }
 
-private fun Modifier.starSlash(tint: Color) =
+/** A diagonal slash over the content, cut out of it so it reads on any colour. */
+internal fun Modifier.slashed(tint: Color) =
     graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen).drawWithContent {
         drawContent()
         val extent = size.minDimension

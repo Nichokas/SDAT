@@ -540,8 +540,14 @@ fn track_matches(a: &Track, b: &Track) -> bool {
 }
 
 pub async fn add_track_to_user_queue(track_id: &str) -> Result<()> {
+    if crate::live::refuses_offline() {
+        return Ok(());
+    }
     let id = track_id.to_string();
     let track = api::run(move || service::get_track(&id)).await?;
+    if crate::live::refuses_offline() {
+        return Ok(());
+    }
     user_queue().append(track);
     start_if_idle();
     Ok(())

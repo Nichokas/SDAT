@@ -65,6 +65,7 @@ fn to_core(c: LiveCommand) -> GuestCommand {
 #[derive(Debug, Clone, uniffi::Enum)]
 pub enum LiveUpdate {
     Guests { guests: Vec<LiveGuestInfo> },
+    PeersUnreachable { unreachable: bool },
     Joined { host_name: String },
     QueueChanged,
     PlaybackChanged,
@@ -166,6 +167,7 @@ impl LiveListener for Bridge {
                 return;
             }
             LiveEvent::Guests(g) => LiveUpdate::Guests { guests: g.into_iter().map(|g| LiveGuestInfo { peer: g.peer, name: g.name }).collect() },
+            LiveEvent::PeersUnreachable(unreachable) => LiveUpdate::PeersUnreachable { unreachable },
             LiveEvent::Reconnecting => LiveUpdate::Reconnecting,
             LiveEvent::Guest(GuestEvent::Joined { host_name }) => LiveUpdate::Joined { host_name },
             LiveEvent::Guest(GuestEvent::QueueChanged) => LiveUpdate::QueueChanged,
@@ -209,6 +211,9 @@ impl LiveHost {
     }
     pub fn guests(&self) -> Vec<LiveGuestInfo> {
         self.0.guests().into_iter().map(|g| LiveGuestInfo { peer: g.peer, name: g.name }).collect()
+    }
+    pub fn peers_unreachable(&self) -> bool {
+        self.0.peers_unreachable()
     }
     /// Replaces the shared queue (max 500); returns one entry id per track.
     pub fn set_queue(&self, track_ids: Vec<String>) -> Result<Vec<String>, FfiError> {

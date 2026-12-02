@@ -119,6 +119,9 @@ fn guest_control_row() -> adw::SwitchRow {
 
 fn content(p: &Phase) -> gtk::Widget {
     let mut children: Vec<gtk::Widget> = vec![title(&tr("Listen Together")).upcast(), wrapped(&live::state::status_text(p)).class("dimmed").upcast()];
+    if live::peer_offline().get() {
+        children.push(wrapped(&tr("Playback controls are paused until both devices reconnect")).class("error").upcast());
+    }
     match p {
         Phase::Idle => {
             children.push(button(&tr("Start Session"), "suggested-action", live::start_host).upcast());
@@ -162,10 +165,12 @@ pub fn new_button() -> gtk::MenuButton {
             b.set_child(Some(&content(&p)));
         }
     });
+    crate::ui::dsl::on_state_lazy(live::peer_offline(), &bin, |b, _| b.set_child(Some(&content(&live::phase().get()))));
     let popover = gtk::Popover::new();
     popover.set_child(Some(&bin));
     let mb = gtk::MenuButton::new().class("flat").tooltip(&tr("Listen Together")).halign(gtk::Align::End);
-    mb.set_icon_name("system-users-symbolic");
+    mb.set_child(Some(&crate::ui::components::offline::live_icon("system-users-symbolic")));
+    mb.add_css_class("offline-live-button");
     mb.set_popover(Some(&popover));
     on_state(live::phase(), &mb, |m, p| {
         if p.is_active() {

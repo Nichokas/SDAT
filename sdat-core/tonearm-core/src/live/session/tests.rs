@@ -1385,3 +1385,46 @@ fn replace_queue_unchanged_emits_no_op() {
     assert!(outs2.is_empty(), "unchanged queue must not broadcast");
     assert_eq!(ids1, ids2);
 }
+
+#[test]
+fn host_peers_unreachable_tracks_silence_drop_grace_and_clean_bye() {
+    use super::super::{HOST_TIMEOUT_NS, PEER_SILENT_NS, PROTO_VERSION};
+    let mut h = HostSession::new("Host".into(), 0);
+    let secret = h.secret.clone();
+
+    // Waiting for a guest before anyone joins never locks host controls.
+    assert!(!h.peers_unreachable(100 * S));
+
+    // Guest joins and is reachable.
+    let hello = Msg::Hello { proto: PROTO_VERSION, secret: secret.clone(), name: "Bob".into() };
+    let outs = h.on_message("p1", hello.clone(), 100 * S);
+    assert!(outs.iter().any(|o| matches!(o.msg, Msg::Welcome { .. })));
+    assert!(!h.peers_unreachable(100 * S));
+    assert!(!h.peers_unreachable(100 * S + PEER_SILENT_NS - MS));
+
+    // Silence past PEER_SILENT_NS marks the peer unreachable; a Ping clears it.
+    assert!(h.peers_unreachable(100 * S + PEER_SILENT_NS));
+    let _ = h.on_message("p1", Msg::Ping { id: 1, t0: 0 }, 100 * S + PEER_SILENT_NS + MS);
+    assert!(!h.peers_unreachable(100 * S + PEER_SILENT_NS + 2 * MS));
+
+    // Unexpected transport drop keeps host locked during reconnect grace.
+    let drop_at = 110 * S;
+    h.peer_dropped("p1", drop_at);
+    assert!(h.guests().is_empty());
+    assert!(h.peers_unreachable(drop_at + S));
+
+    // Reconnecting clears reconnect grace immediately.
+    let _ = h.on_message("p1", hello.clone(), drop_at + 5 * S);
+    assert!(!h.peers_unreachable(drop_at + 5 * S));
+
+    // Voluntary Bye leaves cleanly without locking host controls.
+    let _ = h.on_message("p1", Msg::Bye, drop_at + 6 * S);
+    assert!(!h.peers_unreachable(drop_at + 6 * S));
+
+    // If a dropped guest never returns past HOST_TIMEOUT_NS, tick expires grace and unlocks.
+    let _ = h.on_message("p1", hello, 200 * S);
+    h.peer_dropped("p1", 200 * S);
+    assert!(h.peers_unreachable(200 * S + HOST_TIMEOUT_NS));
+    let _ = h.tick(200 * S + HOST_TIMEOUT_NS + S);
+    assert!(!h.peers_unreachable(200 * S + HOST_TIMEOUT_NS + S));
+}
