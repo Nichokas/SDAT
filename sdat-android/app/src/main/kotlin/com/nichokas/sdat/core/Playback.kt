@@ -47,7 +47,6 @@ import uniffi.tonearm_ffi.Stream
 import uniffi.tonearm_ffi.Track
 import uniffi.tonearm_ffi.VolumeNormalization
 import uniffi.tonearm_ffi.homeMixes
-import uniffi.tonearm_ffi.normalizedVolume
 import uniffi.tonearm_ffi.stream
 
 /** The app's single player: the iOS Player's queues, the current track from the core's stream URL with the next one
@@ -162,13 +161,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         private set
     var origin by mutableStateOf(Origin.NETWORK)
         private set
-    /** The current item's stream, for its normalization. */
-    private var loaded: Source? = null
-    /** Decided when the stream loads, not on later queue edits, so a track's level never jumps while it plays. */
-    private var loadedInAlbum = false
-    /** What controllers set; ExoPlayer plays it times the normalization. */
-    private var controllerVolume = 1f
-    private var unmuteVolume = 1f
+    private val loudness = Loudness(player, prefs)
     var position by mutableStateOf(0.0)
         private set
     var duration by mutableStateOf(0.0)
@@ -188,7 +181,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
             val t = track
             val commands = sessionCommands(state.availableCommands.toIntSet(), hasTrack = t != null, emptyTimeline = state.timeline.isEmpty)
                 .toPlayerCommands()
-            val builder = state.buildUpon().setAvailableCommands(commands).setVolume(controllerVolume).setUnmuteVolume(unmuteVolume)
+            val builder = state.buildUpon().setAvailableCommands(commands).setVolume(loudness.controllerVolume).setUnmuteVolume(loudness.unmuteVolume)
             val holdingOldStream = state.playbackState == Player.STATE_IDLE && player.currentMediaItem?.mediaId != t?.id
             if (t != null && (state.timeline.isEmpty || fetching || holdingOldStream)) {
                 builder.showUnloadedTrack(t, position, this@Playback.duration)
@@ -204,9 +197,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
             Player.Commands.Builder().apply { forEach(::add) }.build()
 
         override fun handleSetVolume(volume: Float, volumeOperationType: Int): ListenableFuture<*> {
-            controllerVolume = volume
-            if (volume > 0f) unmuteVolume = volume
-            normalize()
+            loudness.setControllerVolume(volume)
             return Futures.immediateVoidFuture()
         }
 
@@ -475,21 +466,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         syncPreload()
     }
 
-    fun setVolumeNormalization(n: VolumeNormalization) {
-        prefs.volumeNormalization = n
-        normalize()
-    }
-
-    private fun useStream(src: Source) {
-        loaded = src
-        loadedInAlbum = inAlbum()
-        normalize()
-    }
-
-    private fun normalize() {
-        val gain = loaded?.let { normalizedVolume(it.trackGain, it.albumGain, prefs.volumeNormalization, loadedInAlbum).toFloat() } ?: 1f
-        player.volume = controllerVolume * gain
-    }
+    fun setVolumeNormalization(n: VolumeNormalization) = loudness.setMode(n)
 
     /** The track before or after the current one in the queue is from its album. */
     private fun inAlbum(): Boolean {
@@ -739,7 +716,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
                 val src = source(t, online)
                 shownQuality = src.quality
                 origin = src.origin
-                useStream(src)
+                loudness.load(src, inAlbum())
                 player.setMediaItem(mediaItem(t, src), (resumeAt * 1000).toLong())
                 player.prepare()
                 fetching = false
@@ -783,7 +760,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         duration = t.durationSecs.toDouble()
         shownQuality = src.quality
         origin = src.origin
-        useStream(src)
+        loudness.load(src, inAlbum())
         listen = newListen(t)
         persist()
         started(t)
@@ -1006,7 +983,7 @@ private const val HANDOFF_WAIT_MS = 20_000L
 
 enum class Origin { NETWORK, CACHED, DOWNLOADED }
 
-private class Source(val uri: String, val quality: Quality, val origin: Origin, val trackGain: Gain?, val albumGain: Gain?)
+internal class Source(val uri: String, val quality: Quality, val origin: Origin, val trackGain: Gain?, val albumGain: Gain?)
 
 private fun cachedSource(c: CachedTrack) =
     Source(Uri.fromFile(File(c.playlistPath)).toString(), c.quality, Origin.CACHED, c.trackGain, c.albumGain)

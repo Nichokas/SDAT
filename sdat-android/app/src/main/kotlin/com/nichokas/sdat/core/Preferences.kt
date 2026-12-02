@@ -41,9 +41,7 @@ val Quality.detail: String
         Quality.AAC -> "Up to 320 kbps AAC"
     }
 
-/** Picker order, keys and copy as on iOS. */
-val normalizations = listOf(VolumeNormalization.OFF, VolumeNormalization.AUTO, VolumeNormalization.ALBUM, VolumeNormalization.TRACK)
-
+/** Keys and copy as on iOS. */
 val VolumeNormalization.key: String
     get() = when (this) {
         VolumeNormalization.OFF -> "off"
@@ -131,7 +129,7 @@ class Preferences(context: Context) {
         quality.value = qualityOf(d.getString("streamingQuality", null)) ?: Quality.HI_FI
         cellular.value = d.getBoolean("downloadOverCellular", false)
         preload.value = d.getBoolean("preloadNext", true)
-        normalization.value = d.getString("volumeNormalization", null).let { key -> normalizations.firstOrNull { it.key == key } }
+        normalization.value = d.getString("volumeNormalization", null).let { key -> VolumeNormalization.entries.firstOrNull { it.key == key } }
             ?: VolumeNormalization.AUTO
         cacheLimit.longValue = d.getLong("audioCacheLimit", audioCacheLimitDefault().toLong())
         lastFm.value = d.getBoolean("scrobbleLastFm", false)

@@ -57,7 +57,6 @@ import com.nichokas.sdat.core.SpotifyImporter
 import com.nichokas.sdat.core.detail
 import com.nichokas.sdat.core.eraseAll
 import com.nichokas.sdat.core.label
-import com.nichokas.sdat.core.normalizations
 import com.nichokas.sdat.core.qualities
 import com.nichokas.sdat.core.statsUser
 import com.nichokas.sdat.ui.kit.AlertButton
@@ -110,7 +109,7 @@ fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashRe
             Section("Playback") {
                 QualityRow("Streaming quality", prefs.streamingQuality, setQuality)
                 ToggleRow("Preload next tracks", prefs.preloadNext, setPreload)
-                ListRow("Normalize volume", trailing = { NormalizationMenu(prefs.volumeNormalization, setNormalization) })
+                ListRow("Normalize volume", trailing = { ChoiceMenu(prefs.volumeNormalization, VolumeNormalization.entries, { it.label }, "Normalize volume", setNormalization) })
             }
             GroupedFooter("Evens out loudness between tracks with TIDAL's loudness data. Automatic keeps an album's own balance while you play the album. Tracks are only turned down, never up.")
         }
@@ -129,7 +128,10 @@ fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashRe
                     detail = if (AudioCache.on) "${Fmt.cacheBytes(usage.bytes.toLong())} of ${Fmt.cacheBytes(AudioCache.limit)} · ${usage.tracks} tracks" else "Off",
                     showTopSeparator = false,
                 )
-                ListRow("Size limit", trailing = { CacheLimitMenu(AudioCache.limit, AudioCache::setLimit) })
+                ListRow("Size limit", trailing = {
+                    val presets = remember { audioCacheLimitPresets().map { it.toLong() } }
+                    ChoiceMenu(AudioCache.limit, presets, { if (it == 0L) "Off" else Fmt.cacheBytes(it) }, "Size limit", AudioCache::setLimit)
+                })
                 ListRow("Clear Cache", titleColor = destructive, enabled = usage.tracks > 0u, showDisclosure = false, onClick = { confirmClearCache = true })
             }
             GroupedFooter("Played and upcoming tracks stay on disk, so they start sooner and play without a connection. When the cache is full, the tracks played longest ago go first.")
@@ -299,32 +301,13 @@ fun QualityMenu(selection: Quality, onSelect: (Quality) -> Unit, label: @Composa
 }
 
 @Composable
-private fun NormalizationMenu(selection: VolumeNormalization, onSelect: (VolumeNormalization) -> Unit) {
+private fun <T> ChoiceMenu(selection: T, options: List<T>, label: (T) -> String, clickLabel: String, onSelect: (T) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    Menu(expanded = open, onExpandedChange = { open = it }, actions = normalizations.map { n ->
-        MenuAction(n.label, systemName = if (n == selection) "checkmark" else null, onClick = { onSelect(n) })
+    Menu(expanded = open, onExpandedChange = { open = it }, actions = options.map { option ->
+        MenuAction(label(option), systemName = if (option == selection) "checkmark" else null, onClick = { onSelect(option) })
     }, anchor = { toggle ->
         Row(
-            Modifier.clickable(role = Role.Button, onClickLabel = "Normalize volume", onClick = toggle),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(selection.label, style = SdatType.body, color = SdatTheme.colors.secondaryContent)
-            SdatIcon("chevron.up.chevron.down", contentDescription = null, size = 12.dp, tint = SdatTheme.colors.secondaryContent)
-        }
-    })
-}
-
-@Composable
-private fun CacheLimitMenu(selection: Long, onSelect: (Long) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    val presets = remember { audioCacheLimitPresets().map { it.toLong() } }
-    val label = { bytes: Long -> if (bytes == 0L) "Off" else Fmt.cacheBytes(bytes) }
-    Menu(expanded = open, onExpandedChange = { open = it }, actions = presets.map { bytes ->
-        MenuAction(label(bytes), systemName = if (bytes == selection) "checkmark" else null, onClick = { onSelect(bytes) })
-    }, anchor = { toggle ->
-        Row(
-            Modifier.clickable(role = Role.Button, onClickLabel = "Size limit", onClick = toggle),
+            Modifier.clickable(role = Role.Button, onClickLabel = clickLabel, onClick = toggle),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
