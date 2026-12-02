@@ -666,6 +666,17 @@ pub fn track(id: &str, include: &[&str]) -> Result<openapi::Track> {
     get_json(&openapi(&format!("/v2/tracks/{id}")), &include_q(include))
 }
 
+/// Most ids TIDAL takes in one [`tracks`] request.
+pub const TRACKS_PER_REQUEST: usize = 20;
+
+/// Up to [`TRACKS_PER_REQUEST`] tracks in one request. TIDAL answers in its own order, names a repeated id once and
+/// leaves out the ids it does not have.
+pub fn tracks(ids: &[String], include: &[&str]) -> Result<openapi::Response<Vec<openapi::TrackData>>> {
+    let mut q = vec![("filter[id]", ids.join(","))];
+    q.extend(include_q(include));
+    get_json(&openapi("/v2/tracks"), &q)
+}
+
 /// GET of a paginated relationship (`.../relationships/<x>`).
 pub fn relationship(path: &str, cursor: &str, include: &[&str]) -> Result<openapi::Relationships> {
     get_json(&openapi(path), &relationship_q(cursor, include))
