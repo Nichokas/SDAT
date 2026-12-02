@@ -78,6 +78,10 @@ final class Player: LivePlaybackPort {
     private var preloaded: (trackId: String, item: AVPlayerItem, source: Source)?
     @ObservationIgnored private var filling: String?
     @ObservationIgnored private var fillGen = 0
+    @ObservationIgnored private var liveCacheGen = 0
+    @ObservationIgnored private var liveFillOwner: (id: String, gen: Int)?
+    private var liveCacheQueue: [Track] = []
+    private var liveCacheTask: Task<Void, Never>?
     private let network = NWPathMonitor()
     /// The engine item of `current`: ends of other items are stale.
     @ObservationIgnored private var playingItem: AVPlayerItem? {
@@ -94,8 +98,11 @@ final class Player: LivePlaybackPort {
     private init() {
         configureSession()
         configureRemote()
-        network.pathUpdateHandler = { _ in
-            Task { @MainActor in Live.shared.networkChanged() }
+        network.pathUpdateHandler = { [weak self] _ in
+            Task { @MainActor in
+                Live.shared.networkChanged()
+                self?.syncLiveCache()
+            }
         }
         network.start(queue: .main)
         Task { await restore() }
@@ -695,6 +702,7 @@ final class Player: LivePlaybackPort {
         liveEngine.cancelLiveSeek()
         liveEngine.clearTrackEnded()
         liveEngine.loadResumeAt = nil
+        liveCacheTask?.cancel(); liveCacheTask = nil
         playingItem = nil
         avPlayer.pause()
         clearPreload()
@@ -837,6 +845,7 @@ final class Player: LivePlaybackPort {
         nowPlayingScrobble(track)
         refillIfNeeded()
         schedulePreload()
+        syncLiveCache()
     }
 
     /// Every item gets a real forward buffer, a long one from the network so a poor link's drops do not stall it.
@@ -909,6 +918,74 @@ final class Player: LivePlaybackPort {
 
     private static var caching: Bool { Preferences.shared.audioCacheLimit > 0 }
     private static let fillDeadline: Double = 20
+    private static let liveCacheAhead = 3
+
+    /// Pre-caches upcoming Listen Together tracks on disk without inserting them into AVQueuePlayer.
+    func setLiveCacheQueue(_ tracks: [Track]) {
+        let next = Array(tracks.prefix(Self.liveCacheAhead))
+        if next.map(\.id) == liveCacheQueue.map(\.id) { return }
+        liveCacheQueue = next
+        syncLiveCache()
+    }
+
+    private func cancelLiveFill(ownedBy gen: Int? = nil) {
+        guard let owner = liveFillOwner else { return }
+        if let gen, owner.gen != gen { return }
+        if filling == owner.id { cancelFill() }
+        liveFillOwner = nil
+    }
+
+    private func syncLiveCache() {
+        liveCacheGen &+= 1
+        let myGen = liveCacheGen
+        liveCacheTask?.cancel(); liveCacheTask = nil
+        guard liveEngine.liveFollowing, Self.caching, !liveCacheQueue.isEmpty else {
+            cancelLiveFill()
+            return
+        }
+        let targets = liveCacheQueue
+        liveCacheTask = Task { [weak self] in
+            var i = 0
+            while i < targets.count {
+                guard let self, !Task.isCancelled, self.liveCacheGen == myGen, self.liveEngine.liveFollowing else { return }
+                while !Task.isCancelled, self.liveCacheGen == myGen, self.liveEngine.liveFollowing,
+                      (self.loading || !self.isAdvancing || self.filling != nil) {
+                    try? await Task.sleep(for: .milliseconds(500))
+                }
+                guard !Task.isCancelled, self.liveCacheGen == myGen, self.liveEngine.liveFollowing, self.mayFill else { return }
+                let t = targets[i]
+                let cached = Self.local(t.id) != nil
+                if let cur = self.current {
+                    _ = audioCacheLookup(trackId: cur.id, quality: Preferences.shared.streamingQuality)
+                }
+                if cached {
+                    i += 1
+                    continue
+                }
+                self.liveFillOwner = (t.id, myGen)
+                self.fill(t)
+                var stalled = false
+                while !Task.isCancelled, self.liveCacheGen == myGen, self.liveEngine.liveFollowing, self.filling == t.id {
+                    if !self.mayFill {
+                        self.cancelLiveFill(ownedBy: myGen)
+                        return
+                    }
+                    if !self.isAdvancing {
+                        self.cancelLiveFill(ownedBy: myGen)
+                        stalled = true
+                        break
+                    }
+                    try? await Task.sleep(for: .milliseconds(500))
+                }
+                if Task.isCancelled || self.liveCacheGen != myGen {
+                    self.cancelLiveFill(ownedBy: myGen)
+                    return
+                }
+                if self.liveFillOwner?.gen == myGen { self.liveFillOwner = nil }
+                if !stalled { i += 1 }
+            }
+        }
+    }
 
     private func fill(_ t: Track) {
         guard filling != t.id, mayFill else { return }

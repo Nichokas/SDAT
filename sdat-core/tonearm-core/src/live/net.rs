@@ -682,6 +682,10 @@ impl LiveGuest {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).queue_items().to_vec()
     }
 
+    pub fn set_track_durations(&self, durations: Vec<(String, i64)>) {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).set_track_durations(durations);
+    }
+
     pub fn host_name(&self) -> String {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).host_name.clone()
     }

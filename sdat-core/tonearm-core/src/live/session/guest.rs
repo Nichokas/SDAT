@@ -1,10 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use super::super::clock::{ClockSync, Sample};
 use super::super::drift::{Correction, DriftController, HOST_JUMP_MS};
 use super::super::proto::{Anchor, EndReason, FEATURE_PLAY_NEXT, FEATURE_SEEK, GuestCommand, Msg, RejectReason};
 use super::super::queue::{GuestApply, GuestQueue, QueueItem};
-use super::super::{HOST_TIMEOUT_NS, JOIN_TIMEOUT_NS, PROTO_VERSION};
+use super::super::{HOST_TIMEOUT_NS, JOIN_TIMEOUT_NS, MAX_QUEUE, PROTO_VERSION, SILENT_RECONNECT_NS};
 use super::{BURST_INTERVAL_NS, BURST_PINGS, CMD_BURST, CMD_WINDOW_NS, GAP_TIMEOUT_NS, HELLO_RETRY_NS, PING_INTERVAL_NS, valid_command};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -68,6 +68,12 @@ pub struct GuestSession {
     host_play_next: bool,
     /// The host advertised [`FEATURE_SEEK`].
     host_seek: bool,
+    /// Known track durations (ms), supplied by the client for offline
+    /// dead-reckoning through the shared queue when the host goes unreachable.
+    track_durations_ms: HashMap<String, i64>,
+    /// Last calibrated host-local offset for this host epoch, retained across
+    /// partial reconnects so offline dead-reckoning keeps working in tunnels.
+    last_clock_offset: Option<i64>,
 }
 
 impl GuestSession {
@@ -94,6 +100,8 @@ impl GuestSession {
             cmd_times: std::collections::VecDeque::new(),
             host_play_next: false,
             host_seek: false,
+            track_durations_ms: HashMap::new(),
+            last_clock_offset: None,
         }
     }
 
@@ -305,6 +313,7 @@ impl GuestSession {
                 if self.anchor.as_ref().is_some_and(|a| a.epoch != anchor.epoch) {
                     self.queue = GuestQueue::new();
                     self.anchor = None;
+                    self.last_clock_offset = None;
                 }
                 let before = self.queue.queue().version;
                 let r = self.queue.apply_snapshot(snapshot);
@@ -328,6 +337,9 @@ impl GuestSession {
                 if self.outstanding.remove(&id) == Some(t0) {
                     let was_calibrated = self.clock.offset().is_some();
                     self.clock.add(Sample { t0, t1, t2, t3: now_ns });
+                    if let Some(off) = self.clock.offset() {
+                        self.last_clock_offset = Some(off);
+                    }
                     let now_calibrated = self.clock.offset().is_some();
                     if was_calibrated && !now_calibrated {
                         // Clock jumped: restart the fast burst immediately.
@@ -453,15 +465,70 @@ impl GuestSession {
         (out, ev)
     }
 
+    /// Records known track durations (ms) so [`Self::target`] can advance
+    /// through the shared queue while the host is unreachable (e.g. a tunnel).
+    pub fn set_track_durations(&mut self, durations: impl IntoIterator<Item = (String, i64)>) {
+        for (id, ms) in durations {
+            if ms > 0 {
+                self.track_durations_ms.insert(id, ms);
+            }
+        }
+        if self.track_durations_ms.len() > MAX_QUEUE * 2 {
+            let mut keep: std::collections::HashSet<&str> = self.queue.queue().items.iter().map(|i| i.track_id.as_str()).collect();
+            if let Some(tid) = self.anchor.as_ref().and_then(|a| a.track_id.as_deref()) {
+                keep.insert(tid);
+            }
+            let keep: std::collections::HashSet<String> = keep.into_iter().map(str::to_owned).collect();
+            self.track_durations_ms.retain(|k, _| keep.contains(k));
+        }
+    }
+
     /// Where the player should be now (`latency_ms`: output delay the
     /// player's position leaves out, i.e. the user's manual offset; `GStreamer`
     /// and `AVPlayer` positions already are what is heard). `None` until the
     /// clock is calibrated.
+    ///
+    /// While the host is silent past [`SILENT_RECONNECT_NS`] and playing,
+    /// advances through the shared queue using known track durations so cached
+    /// upcoming tracks keep playing in sync through tunnels.
     pub fn target(&self, now_ns: i64, latency_ms: i64) -> Option<Target> {
         let a = self.anchor.as_ref()?;
-        let host_now = self.clock.to_host(now_ns)?;
-        let pos = a.position_at(host_now).saturating_add(if a.playing { latency_ms } else { 0 });
-        Some(Target { item_id: a.item_id.clone(), track_id: a.track_id.clone(), position_ms: pos.max(0), playing: a.playing })
+        let silent = now_ns.saturating_sub(self.last_heard_ns) >= SILENT_RECONNECT_NS;
+        let host_now = self.clock.to_host(now_ns).or_else(|| {
+            silent.then(|| self.last_clock_offset.and_then(|o| now_ns.checked_add(o))).flatten()
+        })?;
+        let mut pos = a.position_at(host_now).saturating_add(if a.playing { latency_ms } else { 0 }).max(0);
+        if a.playing && silent {
+            let items = &self.queue.queue().items;
+            let start = match a.item_id.as_deref() {
+                Some(id) => items.iter().position(|i| i.item_id == id),
+                None => a.track_id.as_deref().and_then(|tid| items.iter().position(|i| i.track_id == tid)),
+            };
+            if let Some(mut idx) = start {
+                while let Some(dur) = self.track_durations_ms.get(&items[idx].track_id).copied().filter(|&d| d > 0) {
+                    if pos < dur {
+                        break;
+                    }
+                    if idx + 1 >= items.len() {
+                        return Some(Target {
+                            item_id: Some(items[idx].item_id.clone()),
+                            track_id: Some(items[idx].track_id.clone()),
+                            position_ms: dur,
+                            playing: false,
+                        });
+                    }
+                    pos -= dur;
+                    idx += 1;
+                }
+                return Some(Target {
+                    item_id: Some(items[idx].item_id.clone()),
+                    track_id: Some(items[idx].track_id.clone()),
+                    position_ms: pos,
+                    playing: true,
+                });
+            }
+        }
+        Some(Target { item_id: a.item_id.clone(), track_id: a.track_id.clone(), position_ms: pos, playing: a.playing })
     }
 
     /// Drift correction for a player at `actual_ms` playing the target item.

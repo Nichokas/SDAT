@@ -276,6 +276,12 @@ pub struct LiveQueueEntry {
     pub track_id: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LiveTrackDuration {
+    pub track_id: String,
+    pub duration_ms: i64,
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct LiveTarget {
     pub item_id: Option<String>,
@@ -321,6 +327,11 @@ impl LiveGuest {
     /// Shared queue as track ids, in order.
     pub fn queue_track_ids(&self) -> Vec<String> {
         self.0.queue().into_iter().map(|i| i.track_id).collect()
+    }
+    /// Supplies known track durations (ms) so `target` can advance through the
+    /// shared queue while the host is unreachable (e.g. inside a tunnel).
+    pub fn set_track_durations(&self, durations: Vec<LiveTrackDuration>) {
+        self.0.set_track_durations(durations.into_iter().map(|d| (d.track_id, d.duration_ms)).collect());
     }
     /// Where the player should be now; `None` until synced.
     pub fn target(&self, latency_ms: i64) -> Option<LiveTarget> {

@@ -2845,6 +2845,12 @@ public protocol LiveGuestProtocol: AnyObject, Sendable {
     func setSeekOnly(on: Bool) 
     
     /**
+     * Supplies known track durations (ms) so `target` can advance through the
+     * shared queue while the host is unreachable (e.g. inside a tunnel).
+     */
+    func setTrackDurations(durations: [LiveTrackDuration]) 
+    
+    /**
      * Where the player should be now; `None` until synced.
      */
     func target(latencyMs: Int64)  -> LiveTarget?
@@ -3087,6 +3093,19 @@ open func setSeekOnly(on: Bool)  {try! rustCall() {
     uniffi_tonearm_ffi_fn_method_liveguest_set_seek_only(
             self.uniffiCloneHandle(),
         FfiConverterBool.lower(on),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Supplies known track durations (ms) so `target` can advance through the
+     * shared queue while the host is unreachable (e.g. inside a tunnel).
+     */
+open func setTrackDurations(durations: [LiveTrackDuration])  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_method_liveguest_set_track_durations(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceTypeLiveTrackDuration.lower(durations),uniffiCallStatus
     )
 }
 }
@@ -7546,6 +7565,60 @@ public func FfiConverterTypeLiveTarget_lift(_ buf: RustBuffer) throws -> LiveTar
 #endif
 public func FfiConverterTypeLiveTarget_lower(_ value: LiveTarget) -> RustBuffer {
     return FfiConverterTypeLiveTarget.lower(value)
+}
+
+
+public struct LiveTrackDuration: Equatable, Hashable {
+    public var trackId: String
+    public var durationMs: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(trackId: String, durationMs: Int64) {
+        self.trackId = trackId
+        self.durationMs = durationMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveTrackDuration: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveTrackDuration: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveTrackDuration {
+        return
+            try LiveTrackDuration(
+                trackId: FfiConverterString.read(from: &buf), 
+                durationMs: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveTrackDuration, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.trackId, into: &buf)
+        FfiConverterInt64.write(value.durationMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveTrackDuration_lift(_ buf: RustBuffer) throws -> LiveTrackDuration {
+    return try FfiConverterTypeLiveTrackDuration.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveTrackDuration_lower(_ value: LiveTrackDuration) -> RustBuffer {
+    return FfiConverterTypeLiveTrackDuration.lower(value)
 }
 
 
@@ -12543,6 +12616,31 @@ fileprivate struct FfiConverterSequenceTypeLiveQueueEntry: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeLiveTrackDuration: FfiConverterRustBuffer {
+    typealias SwiftType = [LiveTrackDuration]
+
+    public static func write(_ value: [LiveTrackDuration], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLiveTrackDuration.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LiveTrackDuration] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LiveTrackDuration]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLiveTrackDuration.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeMix: FfiConverterRustBuffer {
     typealias SwiftType = [Mix]
 
@@ -13592,6 +13690,20 @@ public func track(id: String)async throws  -> Track  {
             errorHandler: FfiConverterTypeFfiError_lift
         )
 }
+public func tracksByIds(ids: [String])async throws  -> [Track]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_func_tracks_by_ids(FfiConverterSequenceString.lower(ids)
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeTrack.lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
 /**
  * An opened `sdat://` link.
  */
@@ -14144,6 +14256,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_func_track() != 25541) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_tonearm_ffi_checksum_func_tracks_by_ids() != 6300) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_tonearm_ffi_checksum_func_parse_link() != 9222) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -14346,6 +14461,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_liveguest_set_seek_only() != 26510) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_method_liveguest_set_track_durations() != 59831) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_liveguest_target() != 15389) {

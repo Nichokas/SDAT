@@ -839,6 +839,11 @@ void uniffi_tonearm_ffi_fn_method_liveguest_set_control_observer(uint64_t ptr, R
 void uniffi_tonearm_ffi_fn_method_liveguest_set_seek_only(uint64_t ptr, int8_t on, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEGUEST_SET_TRACK_DURATIONS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEGUEST_SET_TRACK_DURATIONS
+void uniffi_tonearm_ffi_fn_method_liveguest_set_track_durations(uint64_t ptr, RustBuffer durations, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEGUEST_TARGET
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEGUEST_TARGET
 RustBuffer uniffi_tonearm_ffi_fn_method_liveguest_target(uint64_t ptr, int64_t latency_ms, RustCallStatus *_Nonnull out_status
@@ -1354,6 +1359,11 @@ uint64_t uniffi_tonearm_ffi_fn_func_set_favourite(RustBuffer kind, RustBuffer id
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_TRACK
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_TRACK
 uint64_t uniffi_tonearm_ffi_fn_func_track(RustBuffer id
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_TRACKS_BY_IDS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_TRACKS_BY_IDS
+uint64_t uniffi_tonearm_ffi_fn_func_tracks_by_ids(RustBuffer ids
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_PARSE_LINK
@@ -2117,6 +2127,12 @@ uint16_t uniffi_tonearm_ffi_checksum_func_track(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_TRACKS_BY_IDS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_TRACKS_BY_IDS
+uint16_t uniffi_tonearm_ffi_checksum_func_tracks_by_ids(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_PARSE_LINK
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_PARSE_LINK
 uint16_t uniffi_tonearm_ffi_checksum_func_parse_link(void
@@ -2522,6 +2538,12 @@ uint16_t uniffi_tonearm_ffi_checksum_method_liveguest_set_control_observer(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEGUEST_SET_SEEK_ONLY
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEGUEST_SET_SEEK_ONLY
 uint16_t uniffi_tonearm_ffi_checksum_method_liveguest_set_seek_only(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEGUEST_SET_TRACK_DURATIONS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEGUEST_SET_TRACK_DURATIONS
+uint16_t uniffi_tonearm_ffi_checksum_method_liveguest_set_track_durations(void
     
 );
 #endif

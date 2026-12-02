@@ -9,7 +9,7 @@
 pub mod state;
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -59,6 +59,13 @@ thread_local! {
     static ENDED_TRACK: RefCell<Option<(String, i64)>> = const { RefCell::new(None) };
     /// Guest: last paused seek destination issued for a track (deduplicates async seeks).
     static LAST_PAUSED_SEEK: RefCell<Option<(String, i64)>> = const { RefCell::new(None) };
+    /// Guest: resolved upcoming tracks for offline tunnel transitions and duration dead-reckoning.
+    static TRACK_CACHE: RefCell<HashMap<String, crate::model::Track>> = RefCell::new(HashMap::new());
+    static UPCOMING_DESIRED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static UPCOMING_KEY: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static UPCOMING_IN_FLIGHT: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
+    static UPCOMING_GEN: Cell<u64> = const { Cell::new(0) };
+    static UPCOMING_FAILED_AT: Cell<Option<Instant>> = const { Cell::new(None) };
     /// Host: track of the last published anchor, to spot a track change.
     static LAST_TRACK: RefCell<Option<String>> = const { RefCell::new(None) };
     static HOOKED: Cell<bool> = const { Cell::new(false) };
@@ -174,6 +181,12 @@ fn on_event(ev: &LiveEvent) {
         phase().set(next);
     }
     if guest().is_some() {
+        if matches!(ev, LiveEvent::Guest(GuestEvent::Joined { .. })) {
+            UPCOMING_FAILED_AT.with(|t| t.set(None));
+        }
+        if matches!(ev, LiveEvent::Guest(GuestEvent::Joined { .. } | GuestEvent::QueueChanged | GuestEvent::PlaybackChanged)) {
+            refresh_upcoming_metadata();
+        }
         guest_tick();
     }
 }
@@ -288,6 +301,12 @@ fn teardown() {
     cancel_start_timer();
     ENDED_TRACK.with(RefCell::take);
     LAST_PAUSED_SEEK.with(RefCell::take);
+    TRACK_CACHE.with(|c| c.borrow_mut().clear());
+    UPCOMING_DESIRED.with(|d| d.borrow_mut().clear());
+    UPCOMING_KEY.with(|k| k.borrow_mut().clear());
+    UPCOMING_IN_FLIGHT.with(|f| f.borrow_mut().clear());
+    UPCOMING_GEN.with(|g| g.set(g.get().wrapping_add(1)));
+    UPCOMING_FAILED_AT.with(|t| t.set(None));
     LAST_TRACK.with(RefCell::take);
     if was_guest {
         // A host track still loading would start after we left: the player
@@ -1019,13 +1038,143 @@ impl StartGate {
     }
 }
 
+/// Next track ids in the host's shared queue after the playing item, for background cache fills.
+pub fn upcoming_track_ids(limit: usize) -> Vec<String> {
+    let Some(g) = guest() else { return Vec::new() };
+    let entries = g.queue();
+    let playing = g.target(0).and_then(|t| t.item_id);
+    let start = playing.as_deref().and_then(|p| entries.iter().position(|e| e.item_id == p)).map_or(1, |i| i + 1);
+    entries.into_iter().skip(start).take(limit).map(|e| e.track_id).collect()
+}
+
+fn record_durations(g: &LiveGuest, tracks: &[crate::model::Track]) {
+    let durs: Vec<(String, i64)> = tracks
+        .iter()
+        .filter_map(|t| {
+            let ms = i64::try_from(t.duration().as_millis()).ok()?;
+            (ms > 0).then(|| (t.id().to_string(), ms))
+        })
+        .collect();
+    if !durs.is_empty() {
+        g.set_track_durations(durs);
+    }
+}
+
+const UPCOMING_RETRY: Duration = Duration::from_secs(5);
+
+fn refresh_upcoming_metadata() {
+    let Some(g) = guest() else { return };
+    let entries = g.queue();
+    let playing = g.target(0).and_then(|t| t.item_id);
+    let start = playing.as_deref().and_then(|p| entries.iter().position(|e| e.item_id == p)).unwrap_or(0);
+    let window: Vec<_> = entries.into_iter().skip(start).take(12).collect();
+    let key: Vec<String> = window.iter().map(|e| e.item_id.clone()).collect();
+    let window_changed = UPCOMING_DESIRED.with(|d| {
+        let mut d = d.borrow_mut();
+        if *d == key {
+            false
+        } else {
+            d.clone_from(&key);
+            true
+        }
+    });
+    if window_changed {
+        UPCOMING_GEN.with(|g| g.set(g.get().wrapping_add(1)));
+    }
+    if UPCOMING_KEY.with(|k| *k.borrow() == key) {
+        return;
+    }
+    let mut missing = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut known = Vec::new();
+    let mut any_in_flight = false;
+    TRACK_CACHE.with(|c| {
+        let c = c.borrow();
+        UPCOMING_IN_FLIGHT.with(|f| {
+            let f = f.borrow();
+            for e in &window {
+                if let Some(t) = c.get(&e.track_id) {
+                    known.push(t.clone());
+                } else if f.contains(&e.track_id) {
+                    any_in_flight = true;
+                } else if seen.insert(e.track_id.clone()) {
+                    missing.push(e.track_id.clone());
+                }
+            }
+        });
+    });
+    record_durations(&g, &known);
+    if missing.is_empty() {
+        if !any_in_flight {
+            UPCOMING_KEY.with(|k| k.borrow_mut().clone_from(&key));
+            UPCOMING_FAILED_AT.with(|t| t.set(None));
+        }
+        return;
+    }
+    if UPCOMING_FAILED_AT.with(Cell::get).is_some_and(|at| at.elapsed() < UPCOMING_RETRY) {
+        return;
+    }
+    let req_gen = UPCOMING_GEN.with(Cell::get);
+    let sent = missing.clone();
+    UPCOMING_IN_FLIGHT.with(|f| f.borrow_mut().extend(sent.iter().cloned()));
+    let generation = current_generation();
+    glib::spawn_future_local(async move {
+        let res = crate::api::run(move || crate::service::get_tracks(&missing)).await;
+        if generation != current_generation() {
+            return;
+        }
+        UPCOMING_IN_FLIGHT.with(|f| {
+            let mut f = f.borrow_mut();
+            for id in &sent {
+                f.remove(id);
+            }
+        });
+        let latest = UPCOMING_GEN.with(Cell::get) == req_gen && UPCOMING_DESIRED.with(|d| *d.borrow() == key);
+        match res {
+            Ok(fetched) => {
+                if let Some(g) = guest() {
+                    record_durations(&g, &fetched);
+                }
+                let complete = fetched.len() == sent.len();
+                TRACK_CACHE.with(|c| {
+                    let mut c = c.borrow_mut();
+                    if c.len() > 200 {
+                        c.clear();
+                    }
+                    for t in fetched {
+                        c.insert(t.id().to_string(), t);
+                    }
+                });
+                if latest {
+                    if complete && !any_in_flight {
+                        UPCOMING_KEY.with(|k| *k.borrow_mut() = key);
+                        UPCOMING_FAILED_AT.with(|t| t.set(None));
+                    } else if !complete {
+                        UPCOMING_FAILED_AT.with(|t| t.set(Some(Instant::now())));
+                    }
+                }
+            }
+            Err(_) if latest => {
+                UPCOMING_FAILED_AT.with(|t| t.set(Some(Instant::now())));
+            }
+            Err(_) => {}
+        }
+    });
+}
+
 /// Fetches the host's track with the guest's own TIDAL session, then plays it
 /// only if the same session still wants it, honouring the host's pause.
 fn load_host_track(track: String, attempt: u64) {
     let generation = current_generation();
+    let cached = TRACK_CACHE.with(|c| c.borrow().get(&track).cloned());
     glib::spawn_future_local(async move {
-        let id = track.clone();
-        let r = crate::api::run(move || crate::service::get_track(&id)).await;
+        let r = match cached {
+            Some(t) => Ok(t),
+            None => {
+                let id = track.clone();
+                crate::api::run(move || crate::service::get_track(&id)).await
+            }
+        };
         if generation != current_generation() {
             return; // session ended or changed meanwhile; teardown reset the gate
         }
@@ -1040,6 +1189,12 @@ fn load_host_track(track: String, attempt: u64) {
         }
         match r {
             Ok(t) => {
+                if let Some(g) = guest() {
+                    record_durations(&g, std::slice::from_ref(&t));
+                }
+                TRACK_CACHE.with(|c| {
+                    c.borrow_mut().insert(t.id().to_string(), t.clone());
+                });
                 // Start playbin directly in Paused so cached tracks never chirp,
                 // and queue Pause so the state machine sets `pause_on_start`
                 // and lands in Paused on StreamStart.

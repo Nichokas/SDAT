@@ -102,7 +102,10 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         override fun seek(ms: Long) = this@Playback.seek(ms / 1000.0)
         override fun toggle() = this@Playback.toggle()
         override fun load(track: Track, atMs: Long, playing: Boolean) = loadLiveTrack(track, atMs, playing)
-        override fun followingChanged() = syncPreload()
+        override fun followingChanged() {
+            syncPreload()
+            if (!liveEngine.liveFollowing) setLiveCacheQueue(emptyList()) else syncLiveCache()
+        }
         override fun prepareLiveJoin() = stop()
     }, scope, SystemClock::uptimeMillis)
     private var request: Job? = null
@@ -119,6 +122,9 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
     /** The cold current track going into the cache after the next one, so playing it again starts from disk; one try
      * per entry. */
     private var replay: Job? = null
+    /** Upcoming tracks in a Listen Together session pre-cached on disk (never added to ExoPlayer's queue). */
+    private var liveCacheQueue: List<Track> = emptyList()
+    private var liveFill: Job? = null
     private val fills = CacheFills(context, player, scope, prefs) { (duration * 1000).toLong() }
     private val saver = QueueSaver(context.filesDir, scope)
     private var restoring = true
@@ -719,6 +725,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         liveEngine.cancelLive()
         dropPreload()
         dropReplay()
+        dropLiveCache()
         // Following a playing host: start only with a healthy buffer and on time, so nothing needs correcting after.
         val align = liveEngine.shouldAlign(play)
         val initialMs = (resumeAt * 1000).toLong()
@@ -810,6 +817,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         scrobbler.nowPlaying(t)
         refillIfNeeded()
         syncPreload()
+        syncLiveCache()
     }
 
     /** After a queue edit. */
@@ -870,6 +878,38 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         if (replay?.isActive == true || nextPending() || origin != Origin.NETWORK || !AudioCache.on || liveEngine.liveFollowing) return
         if (busy || player.currentMediaItem?.mediaId != t.id) return
         replay = scope.launch { fills.inTime(t) { fills.filling != null || nextPending() } }
+    }
+
+    /** Pre-caches upcoming Listen Together tracks into [AudioCache] on disk without queuing them in ExoPlayer. */
+    fun setLiveCacheQueue(tracks: List<Track>) {
+        val next = tracks.take(LIVE_CACHE_AHEAD)
+        if (next.map { it.id } == liveCacheQueue.map { it.id }) return
+        liveCacheQueue = next
+        syncLiveCache()
+    }
+
+    fun refreshLiveCache() {
+        if (liveEngine.liveFollowing && liveFill?.isActive != true) syncLiveCache()
+    }
+
+    private fun syncLiveCache() {
+        dropLiveCache()
+        if (!liveEngine.liveFollowing || !AudioCache.on || liveCacheQueue.isEmpty()) return
+        val targets = liveCacheQueue
+        liveFill = scope.launch {
+            for (t in targets) {
+                if (!liveEngine.liveFollowing) break
+                val cached = local(t)
+                track?.let { AudioCache.lookup(it.id, prefs.streamingQuality) }
+                if (cached != null) continue
+                fills.inTime(t, deadlineMs = 0L) { fills.filling != null }
+            }
+        }
+    }
+
+    private fun dropLiveCache() {
+        liveFill?.cancel()
+        liveFill = null
     }
 
     private fun dropReplay() {
@@ -992,6 +1032,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         liveEngine.cancelLive()
         dropPreload()
         dropReplay()
+        dropLiveCache()
         ticker?.cancel()
         ticker = null
         listen = null
@@ -1183,6 +1224,8 @@ internal fun seekMode(hasTrack: Boolean, pendingWait: Boolean, fetching: Boolean
     fetching -> if (liveFollowing) SeekMode.Ignore else SeekMode.Defer
     else -> SeekMode.Immediate
 }
+
+private const val LIVE_CACHE_AHEAD = 3
 
 /** The tier the stream's formats deliver; [Stream.quality] only when it lists none. */
 val Stream.actualQuality get() = when {
