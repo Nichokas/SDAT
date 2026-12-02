@@ -388,7 +388,10 @@ impl ReplayGainMode {
 /// Volume (0 to 1) for a player that can only turn a stream down, low enough that its peak does not clip.
 pub fn normalized_volume(track: Option<Normalization>, album: Option<Normalization>, mode: ReplayGainMode, in_album: bool) -> f64 {
     let gain = if mode.prefers_album(in_album) { album.or(track) } else { track.or(album) };
-    gain.map_or(1.0, |n| 10f64.powf(n.gain / 20.0).min(1.0 / n.peak).min(1.0))
+    gain.map_or(1.0, |n| {
+        let peak_limit = if n.peak.is_finite() && n.peak > 1.0 { n.peak.recip() } else { 1.0 };
+        10f64.powf(n.gain / 20.0).min(peak_limit)
+    })
 }
 
 #[derive(Debug, Clone, Default)]
@@ -781,5 +784,14 @@ mod normalization_tests {
         assert_eq!(normalized_volume(Some(quiet), None, ReplayGainMode::Track, false), 1.0);
         let hot = Normalization { gain: -1.0, peak: 1.25 };
         assert_eq!(normalized_volume(Some(hot), None, ReplayGainMode::Track, false), 0.8);
+    }
+
+    #[test]
+    fn invalid_peaks_keep_the_selected_gain() {
+        for peak in [-1.0, 0.0, -0.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let track = Normalization { gain: -6.02, peak };
+            let volume = normalized_volume(Some(track), Some(ALBUM), ReplayGainMode::Track, true);
+            assert!((volume - 0.5).abs() < 0.0001, "peak {peak:?} gave volume {volume}, expected about 0.5");
+        }
     }
 }

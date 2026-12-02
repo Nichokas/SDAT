@@ -951,6 +951,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         player.pause()
         player.stop()
         player.clearMediaItems()
+        loudness.clearSource()
         position = 0.0
         duration = 0.0
         queue.clear()
