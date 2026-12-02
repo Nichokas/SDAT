@@ -110,7 +110,7 @@ fn run(url: &str, account: &str, tx: &Sender<Cmd>, stop: &AtomicBool, down: &Ato
     let mut backoff = Duration::from_secs(1);
     while !stop.load(Ordering::Relaxed) {
         let opened = Instant::now();
-        let resp = match account_bearer(account, crate::api::user_bearer, || crate::auth::tokens().user_id()) {
+        let resp = match account_bearer(account, || crate::api::user_bearer_for(account), || crate::auth::tokens().user_id()) {
             Bearer::Token(t) => send(client.get(url).bearer_auth(t).header("Accept", "text/event-stream")).map_err(|e| e.to_string()),
             Bearer::AccountChanged => {
                 down.store(true, Ordering::Relaxed);

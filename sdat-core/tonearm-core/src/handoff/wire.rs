@@ -90,9 +90,8 @@ pub(super) struct Head {
 }
 
 thread_local! {
-    /// On a worker thread: the user it works for. Every call there takes the
-    /// token first and checks the user after, so a token from another account
-    /// is never used.
+    /// On a worker thread: the user it works for. Every call there asks for a
+    /// token bound to that user, so a token from another account is never used.
     static BOUND_USER: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -109,10 +108,7 @@ fn call(method: Method, path: &str, body: Option<&Value>) -> Result<Value> {
     let Some(user) = BOUND_USER.with(|b| b.borrow().clone()) else {
         return api::openapi_call(method, path, body);
     };
-    let token = api::user_bearer()?;
-    if crate::auth::tokens().user_id() != user {
-        return Err(CoreError::NotSignedIn);
-    }
+    let token = api::user_bearer_for(&user)?;
     api::openapi_call_with(&token, method, path, body)
 }
 

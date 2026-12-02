@@ -242,22 +242,22 @@ impl Handoff {
     /// account's state. Blocking. `installation_key` comes from
     /// [`new_installation_key`], kept by the app.
     pub fn start(installation_key: &str, device_name: &str, listener: Arc<dyn HandoffListener>) -> Result<Self> {
+        let account = crate::auth::tokens().user_id();
         // Registration and attach go out for the account signed in now, and no other.
-        wire::bind_to(crate::auth::tokens().user_id());
-        let started = Self::start_bound(installation_key, device_name, listener);
+        wire::bind_to(account.clone());
+        let started = Self::start_bound(account, installation_key, device_name, listener);
         wire::unbind();
         started
     }
 
-    fn start_bound(installation_key: &str, device_name: &str, listener: Arc<dyn HandoffListener>) -> Result<Self> {
+    fn start_bound(account: String, installation_key: &str, device_name: &str, listener: Arc<dyn HandoffListener>) -> Result<Self> {
         // A previous instance's late detach would undo this attach.
         if !wait_detached(Duration::from_secs(5)) {
             return Err(CoreError::Network("an earlier handoff is still detaching".into()));
         }
-        let account = crate::auth::tokens().user_id();
-        // To detach with this account if another one signs in during the start.
-        let token = crate::api::cached_user_token();
         let me = wire::register(installation_key, device_name)?;
+        // To detach with this account if another one signs in during the attach.
+        let token = crate::api::cached_user_token_for(&account);
         {
             let _serial = ATTACHING.lock().unwrap_or_else(PoisonError::into_inner);
             attached(&me);
@@ -339,7 +339,7 @@ impl Handoff {
         }
         *STOPPING.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
         // Another account already signed in: its token mustn't detach this one; TIDAL drops it later.
-        let token = crate::api::cached_user_token().filter(|_| crate::auth::tokens().user_id() == self.account);
+        let token = crate::api::cached_user_token_for(&self.account);
         if self.tx.send(Cmd::Stop(token)).is_err() {
             stopping_done();
         }
