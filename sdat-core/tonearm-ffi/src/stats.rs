@@ -196,7 +196,7 @@ pub struct Leaderboard {
 
 /// Keeps the stats lookups in `path`, a file in an OS cache directory, for the next launch.
 ///
-/// Call once at startup, before the first stats call; it reads the file in the background.
+/// Call once at startup, before the first stats call, which reads the file.
 #[uniffi::export]
 pub fn lastfm_stats_open(path: String) {
     s::open(path.into());

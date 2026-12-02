@@ -1,0 +1,643 @@
+//! The cached stats answers, and the file that keeps them between launches.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use super::fetch::{AlbumInfo, ArtistInfo, Chart, ChartKind, Key, TrackInfo};
+use super::{Decade, Discovery, Genres, Listening, Mainstream, Overview, Range};
+use crate::error::CoreResult;
+use crate::scrobbling::now_unix;
+
+/// Days since 1970.
+type Day = u32;
+
+/// How long a cached answer is used, so that listener counts, tags and pictures follow Last.fm and the file on disk
+/// stops growing.
+pub const KEEP_DAYS: Day = 30;
+
+/// Last.fm takes scrobbles dated up to about two weeks back, from players that were offline, so a range that ended more
+/// recently can still change.
+const LATE_SCROBBLES: i64 = 14 * 86_400;
+
+fn today() -> Day {
+    (now_unix() / 86_400) as Day
+}
+
+/// How many days, today included, answers about `range` hold: none while it runs, and only today while late scrobbles
+/// can still reach it.
+fn days_for(range: Range) -> Option<Day> {
+    let now = now_unix();
+    if range.to > now {
+        None
+    } else if range.to + LATE_SCROBBLES > now {
+        Some(1)
+    } else {
+        Some(KEEP_DAYS)
+    }
+}
+
+/// Answers used until the day they expire. The file has them as a list of those that have not, because a JSON key can
+/// only be a string.
+pub struct Memo<K, V>(BTreeMap<K, (Day, V)>);
+
+impl<K, V> Default for Memo<K, V> {
+    fn default() -> Self {
+        Self(BTreeMap::new())
+    }
+}
+
+impl<K: Serialize, V: Serialize> Serialize for Memo<K, V> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let today = today();
+        serializer.collect_seq(self.0.iter().filter(|(_, (expires, _))| *expires > today).map(|(k, (expires, v))| (k, expires, v)))
+    }
+}
+
+impl<'de, K: Ord + Deserialize<'de>, V: Deserialize<'de>> Deserialize<'de> for Memo<K, V> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let (today, entries) = (today(), Vec::<(K, Day, V)>::deserialize(deserializer)?);
+        Ok(Self(entries.into_iter().filter(|(_, expires, _)| *expires > today).map(|(k, expires, v)| (k, (expires, v))).collect()))
+    }
+}
+
+type User = String;
+type Charts = Memo<(User, ChartKind, Range), Arc<Chart>>;
+/// A whole result of a period that is over.
+type Card<V> = Memo<(User, Range), V>;
+/// The user, the artist, a period's start, the artist's plays from then to now when a capped chart has them, and its
+/// plays in the period.
+type PeriodArtist = (User, String, i64, Option<u32>, u32);
+
+/// Every cached answer. The file has the ones not skipped, which a launch would otherwise fetch again: most of a cold
+/// load's requests.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Caches {
+    pub totals: Memo<(User, Range), u32>,
+    pub charts: Charts,
+    pub artists: Memo<String, Option<ArtistInfo>>,
+    pub artist_tags: Memo<String, Vec<String>>,
+    pub tracks: Memo<Key, Option<TrackInfo>>,
+    pub albums: Memo<Key, Option<AlbumInfo>>,
+    pub album_years: Memo<Key, Option<i32>>,
+    pub played_before: Memo<PeriodArtist, bool>,
+    /// Skipped because one leaderboard of a period that is over has up to 3 MB of them.
+    #[serde(skip)]
+    pub friend_charts: Charts,
+    #[serde(skip)]
+    pub overviews: Card<Overview>,
+    #[serde(skip)]
+    pub listening: Card<Listening>,
+    #[serde(skip)]
+    pub genres: Card<Genres>,
+    #[serde(skip)]
+    pub discovery: Card<Discovery>,
+    #[serde(skip)]
+    pub decades: Card<Vec<Decade>>,
+    #[serde(skip)]
+    pub mainstreams: Card<Mainstream>,
+}
+
+/// Picks one of the [`Caches`].
+pub type Field<K, V> = fn(&mut Caches) -> &mut Memo<K, V>;
+
+/// The stats calls under way. A `stale` one began before the last [`forget`] and still fetches for the previous account,
+/// so nothing is cached until it ends. Which thread belongs to which call is unknown: a call spreads over many.
+struct Calls {
+    forgets: u64,
+    current: u32,
+    stale: u32,
+}
+
+impl Calls {
+    /// Returns what [`Self::end`] takes.
+    const fn start(&mut self) -> u64 {
+        self.current += 1;
+        self.forgets
+    }
+
+    const fn end(&mut self, started: u64) {
+        if started == self.forgets {
+            self.current -= 1;
+        } else {
+            self.stale -= 1;
+        }
+    }
+
+    const fn forget(&mut self) {
+        self.stale += self.current;
+        self.current = 0;
+        self.forgets += 1;
+    }
+}
+
+struct Store {
+    path: Option<PathBuf>,
+    /// `None` until an answer is first looked up or kept, which reads the file.
+    caches: Option<Caches>,
+    calls: Calls,
+    /// Whether an answer came in since the last save.
+    unsaved: bool,
+}
+
+impl Store {
+    const fn new() -> Self {
+        Self { path: None, caches: None, calls: Calls { forgets: 0, current: 0, stale: 0 }, unsaved: false }
+    }
+
+    fn caches(&mut self) -> &mut Caches {
+        let path = self.path.as_deref();
+        self.caches.get_or_insert_with(|| path.map_or_default(read))
+    }
+
+    fn save(&mut self) {
+        let (Some(path), Some(caches), true) = (&self.path, &self.caches, self.unsaved) else { return };
+        match write(path, caches) {
+            Ok(()) => self.unsaved = false,
+            Err(e) => log::info!("Last.fm stats: could not save the cache: {e}"),
+        }
+    }
+}
+
+/// The one lock of the caches and their file, so that reading, saving and forgetting never overlap. Never held while
+/// something is fetched.
+static STORE: Mutex<Store> = Mutex::new(Store::new());
+
+fn store() -> MutexGuard<'static, Store> {
+    STORE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn read(path: &Path) -> Caches {
+    fs::read(path)
+        .and_then(|bytes| Ok(serde_json::from_slice(&bytes)?))
+        .inspect_err(|e| {
+            if e.kind() != ErrorKind::NotFound {
+                log::info!("Last.fm stats: ignoring an unreadable cache: {e}");
+            }
+        })
+        .unwrap_or_default()
+}
+
+/// Where [`write`] writes before it renames.
+fn temporary(path: &Path) -> PathBuf {
+    path.with_extension("tmp")
+}
+
+fn write(path: &Path, caches: &Caches) -> io::Result<()> {
+    let tmp = temporary(path);
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::write(&tmp, serde_json::to_vec(caches)?)?;
+    fs::rename(&tmp, path)
+}
+
+/// Deletes the cache file and what a save that never got to its rename left.
+fn delete(path: &Path) {
+    for path in [path, &temporary(path)] {
+        if let Err(e) = fs::remove_file(path)
+            && e.kind() != ErrorKind::NotFound
+        {
+            log::info!("Last.fm stats: could not delete the cache: {e}");
+        }
+    }
+}
+
+/// Keeps the caches in `path` between launches. Later calls do nothing.
+pub fn open(path: PathBuf) {
+    let mut store = store();
+    if store.path.is_some() {
+        return;
+    }
+    // Answers from before this call, or a sign-out, take the place of the file's.
+    if store.caches.is_some() {
+        delete(&path);
+    }
+    store.path = Some(path);
+}
+
+/// Forgets every answer and deletes the file, as a sign-out forgets the account.
+pub fn forget() {
+    let mut store = store();
+    store.calls.forget();
+    store.caches = Some(Caches::default());
+    store.unsaved = false;
+    if let Some(path) = &store.path {
+        delete(path);
+    }
+}
+
+/// Ends the call in [`Drop`], so a panic does not leave it stale and stop caching for good.
+struct Call(u64);
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        store().calls.end(self.0);
+    }
+}
+
+/// Runs `f` as one stats call, then saves what it fetched, which helps the next launch even when `f` failed part of the
+/// way.
+pub fn call<V>(f: impl FnOnce() -> CoreResult<V>) -> CoreResult<V> {
+    let v = {
+        let _call = Call(store().calls.start());
+        f()
+    };
+    store().save();
+    v
+}
+
+pub fn get<K: Ord, V: Clone>(memo: Field<K, V>, k: &K) -> Option<V> {
+    memo(store().caches()).0.get(k).filter(|(expires, _)| *expires > today()).map(|(_, v)| v.clone())
+}
+
+/// Keeps `v` for `days`, today included, unless a [`call`] from before a [`forget`] is under way.
+pub fn insert<K: Ord, V>(memo: Field<K, V>, k: K, v: V, days: Day) {
+    let mut store = store();
+    if store.calls.stale == 0 {
+        memo(store.caches()).0.insert(k, (today() + days, v));
+        store.unsaved = true;
+    }
+}
+
+/// Two threads may fetch the same key at once; the later answer wins.
+fn get_or_try_for<K: Ord, V: Clone>(memo: Field<K, V>, k: K, days: Day, f: impl FnOnce() -> CoreResult<V>) -> CoreResult<V> {
+    if let Some(v) = get(memo, &k) {
+        return Ok(v);
+    }
+    let v = f()?;
+    insert(memo, k, v.clone(), days);
+    Ok(v)
+}
+
+pub fn get_or_try<K: Ord, V: Clone>(memo: Field<K, V>, k: K, f: impl FnOnce() -> CoreResult<V>) -> CoreResult<V> {
+    get_or_try_for(memo, k, KEEP_DAYS, f)
+}
+
+/// An answer about `range`, cached for as long as [`days_for`] allows.
+pub fn get_or_try_closed<K: Ord, V: Clone>(memo: Field<K, V>, k: K, range: Range, f: impl FnOnce() -> CoreResult<V>) -> CoreResult<V> {
+    match days_for(range) {
+        Some(days) => get_or_try_for(memo, k, days, f),
+        None => f(),
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use std::sync::Barrier;
+    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
+
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::lastfm_stats::fetch::{self, ChartEntry};
+    use crate::lastfm_stats::{Period, PeriodKind, leaderboard, mainstream, overview};
+
+    type Fake = Arc<dyn Fn(&str, &[(&str, String)]) -> Value + Send + Sync>;
+    static FAKE: Mutex<Option<Fake>> = Mutex::new(None);
+
+    fn set_fake(fake: Option<Fake>) {
+        *FAKE.lock().unwrap_or_else(PoisonError::into_inner) = fake;
+    }
+
+    /// The running test's Last.fm, instead of the real one.
+    pub fn fake_answer(method: &str, params: &[(&str, String)]) -> Option<Value> {
+        let fake = FAKE.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
+        Some(fake(method, params))
+    }
+
+    /// One test at a time: the store is the process's.
+    fn alone() -> MutexGuard<'static, ()> {
+        static ALONE: Mutex<()> = Mutex::new(());
+        ALONE.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// An app with a fake Last.fm and its own cache directory, launched but not `open`ed.
+    struct App {
+        dir: PathBuf,
+        _alone: MutexGuard<'static, ()>,
+    }
+
+    impl App {
+        fn closed(lastfm: impl Fn(&str, &[(&str, String)]) -> Value + Send + Sync + 'static) -> Self {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let alone = alone();
+            let dir = std::env::temp_dir().join(format!("tonearm-lastfm-stats-{}-{}", std::process::id(), NEXT.fetch_add(1, Relaxed)));
+            fs::create_dir_all(&dir).expect("create the cache directory");
+            set_fake(Some(Arc::new(lastfm)));
+            *store() = Store::new();
+            Self { dir, _alone: alone }
+        }
+
+        fn new(lastfm: impl Fn(&str, &[(&str, String)]) -> Value + Send + Sync + 'static) -> Self {
+            let app = Self::closed(lastfm);
+            open(app.file());
+            app
+        }
+
+        /// The next launch: what was only in memory is gone.
+        fn relaunch(&self) {
+            *store() = Store::new();
+            open(self.file());
+        }
+
+        fn file(&self) -> PathBuf {
+            self.dir.join("lastfm-stats.json")
+        }
+
+        fn saved(&self) -> String {
+            fs::read_to_string(self.file()).expect("the cache file")
+        }
+
+        fn left(&self) -> Vec<std::ffi::OsString> {
+            fs::read_dir(&self.dir).expect("list the cache directory").map(|f| f.expect("an entry").file_name()).collect()
+        }
+    }
+
+    impl Drop for App {
+        fn drop(&mut self) {
+            set_fake(None);
+            *store() = Store::new();
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn artist_info(plays: u32) -> Value {
+        json!({"artist": {"name": "Mira Lane", "stats": {"listeners": "900", "userplaycount": plays.to_string()}}})
+    }
+
+    /// A user whose only artist is Mira Lane; `on_artist` runs while their plays of it are looked up.
+    fn one_artist(on_artist: impl Fn() + Send + Sync + 'static) -> impl Fn(&str, &[(&str, String)]) -> Value + Send + Sync + 'static {
+        move |method, params| {
+            let maya = params.iter().any(|(_, v)| v == "maya");
+            match method {
+                "user.getWeeklyArtistChart" if maya => json!({"weeklyartistchart": {"artist": [{"name": "Mira Lane", "playcount": "5"}]}}),
+                "artist.getInfo" => {
+                    on_artist();
+                    artist_info(40)
+                }
+                _ => json!({}),
+            }
+        }
+    }
+
+    const THIS_WEEK: Period = Period { kind: PeriodKind::Week, offset: 0, utc_offset_secs: 0 };
+    const LONG_AGO: Period = Period { kind: PeriodKind::Month, offset: 3, utc_offset_secs: 0 };
+
+    /// What the next account finds: its own answers in the file, and nothing of the previous one there or in memory.
+    fn assert_nothing_left_for_the_next_account(app: &App) {
+        assert_eq!(get(|c| &mut c.artists, &"mira lane".to_string()), None);
+        mainstream("leo", THIS_WEEK).expect("the next account's mainstream");
+        assert!(app.saved().contains("leo"));
+        assert!(!app.saved().contains("mira lane"), "{}", app.saved());
+    }
+
+    #[test]
+    fn an_overview_that_outlasts_a_sign_out_leaves_nothing_for_the_next_account() {
+        let app = App::new(one_artist(forget));
+        overview("maya", THIS_WEEK).expect("overview");
+        assert_nothing_left_for_the_next_account(&app);
+    }
+
+    #[test]
+    fn a_sign_out_forgets_the_cards() {
+        static CHARTS: AtomicUsize = AtomicUsize::new(0);
+        let _app = App::new(|method, _| {
+            CHARTS.fetch_add(usize::from(method == "user.getWeeklyArtistChart"), Relaxed);
+            json!({})
+        });
+        let charts = || {
+            overview("maya", LONG_AGO).expect("overview");
+            CHARTS.swap(0, Relaxed)
+        };
+        assert_eq!([charts(), charts()], [2, 0]);
+        forget();
+        assert_eq!(charts(), 2);
+    }
+
+    #[test]
+    fn a_sign_out_before_the_file_is_read_deletes_it() {
+        let app = App::new(one_artist(|| ()));
+        overview("maya", THIS_WEEK).expect("overview");
+        app.relaunch();
+        forget();
+        assert_eq!(app.left(), Vec::<std::ffi::OsString>::new());
+        assert_nothing_left_for_the_next_account(&app);
+    }
+
+    #[test]
+    fn a_sign_out_before_open_deletes_the_file() {
+        let app = App::new(one_artist(|| ()));
+        overview("maya", THIS_WEEK).expect("overview");
+        *store() = Store::new();
+        forget();
+        open(app.file());
+        assert_eq!(app.left(), Vec::<std::ffi::OsString>::new());
+        assert_nothing_left_for_the_next_account(&app);
+    }
+
+    #[test]
+    fn a_sign_out_during_a_save_leaves_no_file() {
+        let app = App::new(|_, _| json!({}));
+        let entry = |i: usize| ChartEntry { name: format!("Track {i}"), artist: "Mira Lane".into(), plays: 1 };
+        let chart = Arc::new(fetch::Chart { entries: (0..5000).map(entry).collect() });
+        for round in 0..20 {
+            insert(|c| &mut c.charts, ("maya".into(), ChartKind::Track, Range { from: 0, to: 1 }), Arc::clone(&chart), KEEP_DAYS);
+            let called = Barrier::new(2);
+            std::thread::scope(|s| {
+                let saving = s.spawn(|| {
+                    call(|| {
+                        called.wait();
+                        Ok(())
+                    })
+                });
+                called.wait();
+                // The save has begun once it holds the store.
+                while !saving.is_finished() && STORE.try_lock().is_ok() {}
+                forget();
+            });
+            assert_eq!(app.left(), Vec::<std::ffi::OsString>::new(), "round {round}");
+        }
+    }
+
+    #[test]
+    fn a_sign_out_deletes_what_a_killed_save_left() {
+        let app = App::new(one_artist(|| ()));
+        overview("maya", THIS_WEEK).expect("overview");
+        fs::copy(app.file(), app.file().with_extension("tmp")).expect("a save killed before its rename");
+        forget();
+        assert_eq!(app.left(), Vec::<std::ffi::OsString>::new());
+    }
+
+    #[test]
+    fn nothing_is_cached_until_every_call_from_before_a_sign_out_ends() {
+        let _app = App::new(|_, _| json!({}));
+        let kept = |name: &str| {
+            insert(|c| &mut c.artists, name.to_string(), None, KEEP_DAYS);
+            get(|c| &mut c.artists, &name.to_string()).is_some()
+        };
+        call(|| {
+            call(|| {
+                assert!(kept("before the sign-out"));
+                forget();
+                Ok(())
+            })?;
+            assert!(!kept("one of two old calls has ended"));
+            // A call that the next account's sign-out makes old too.
+            call(|| {
+                forget();
+                Ok(())
+            })?;
+            assert!(!kept("the first old call is still under way"));
+            Ok(())
+        })
+        .expect("the calls");
+        assert!(kept("every old call has ended"));
+        let panicked = std::thread::spawn(|| {
+            call(|| -> CoreResult<()> {
+                forget();
+                panic!("a call that panics")
+            })
+        });
+        panicked.join().expect_err("the call panics");
+        assert!(kept("the old call that panicked has ended"));
+    }
+
+    #[test]
+    fn an_overview_saves_the_artists_it_looked_up() {
+        let app = App::new(one_artist(|| ()));
+        overview("maya", THIS_WEEK).expect("overview");
+        assert!(app.saved().contains("mira lane"), "{}", app.saved());
+    }
+
+    /// Written by the first version that kept the stats on disk, with the expiry days moved to the year 2243.
+    const FIRST_VERSION: &str = r#"{"totals":[[["maya",{"from":1700000000,"to":1700604800}],99999,31]],"charts":[[["maya","Album",{"from":1700000000,"to":1700604800}],99999,{"entries":[{"name":"Harbour Lights","artist":"Mira Lane","plays":14}]}]],"artists":[["mira lane",99999,{"listeners":900,"image":"https://lastfm.example/cover.jpg"}]],"artist_tags":[["mira lane",99999,["dream pop"]]],"tracks":[[["mira lane","low tide"],99999,{"duration_secs":201,"image":null}]],"albums":[[["mira lane","harbour lights"],99999,{"image":"https://lastfm.example/cover.jpg","tags":["90s"]}]],"album_years":[[["mira lane","harbour lights"],99999,1997]],"played_before":[[["maya","nova reyes",1700000000,null,5],99999,true]]}"#;
+    const FIRST_VERSION_RANGE: Range = Range { from: 1_700_000_000, to: 1_700_604_800 };
+
+    #[test]
+    fn a_file_from_the_first_version_is_read_and_kept() {
+        let app = App::new(|method, params| panic!("{method} {params:?} was fetched again"));
+        fs::write(app.file(), FIRST_VERSION).expect("write the file");
+        // Once from that version's file and once from the file saved over it.
+        for _ in 0..2 {
+            app.relaunch();
+            let image = Some("https://lastfm.example/cover.jpg".to_string());
+            assert_eq!(fetch::total("Maya", FIRST_VERSION_RANGE).expect("total"), 31);
+            let chart = fetch::chart("Maya", ChartKind::Album, FIRST_VERSION_RANGE).expect("chart");
+            assert_eq!(chart.entries, [ChartEntry { name: "Harbour Lights".into(), artist: "Mira Lane".into(), plays: 14 }]);
+            assert_eq!(fetch::artist("Mira Lane").expect("artist"), Some(ArtistInfo { listeners: 900, image: image.clone() }));
+            assert_eq!(fetch::artist_tags("Mira Lane").expect("tags"), ["dream pop"]);
+            assert_eq!(fetch::track("Mira Lane", "Low Tide").expect("track"), Some(TrackInfo { duration_secs: 201, image: None }));
+            assert_eq!(fetch::album("Mira Lane", "Harbour Lights").expect("album"), Some(AlbumInfo { image, tags: vec!["90s".into()] }));
+            assert_eq!(fetch::album_year("Mira Lane", "Harbour Lights"), Some(1997));
+            assert!(fetch::played_before("Maya", "Nova Reyes", FIRST_VERSION_RANGE.from, None, 5).expect("played before"));
+            fs::remove_file(app.file()).expect("remove the file");
+            call(|| {
+                insert(|c| &mut c.artist_tags, "new".into(), vec![], KEEP_DAYS);
+                Ok(())
+            })
+            .expect("a call that saves");
+        }
+    }
+
+    #[test]
+    fn an_unknown_or_broken_file_is_ignored() {
+        let app = App::new(|_, _| artist_info(40));
+        for file in ["", "{", "[]", "null", "\u{0}", r#"{"totals": 5}"#, r#"{"a_later_cache": [1]}"#, &FIRST_VERSION[..FIRST_VERSION.len() / 2]] {
+            fs::write(app.file(), file).expect("write the file");
+            app.relaunch();
+            let listeners = call(|| fetch::artist("Mira Lane")).expect("artist").map(|a| a.listeners);
+            assert_eq!(listeners, Some(900), "{file}");
+            assert!(app.saved().contains("mira lane"), "{file}");
+        }
+        fs::write(app.file(), FIRST_VERSION.replacen('{', r#"{"a_later_cache": [1], "#, 1)).expect("write the file");
+        app.relaunch();
+        assert_eq!(fetch::total("maya", FIRST_VERSION_RANGE).expect("total"), 31);
+    }
+
+    #[test]
+    fn the_file_never_replaces_what_was_fetched() {
+        let app = App::closed(|_, _| artist_info(40));
+        let old = FIRST_VERSION.replace(r#""listeners":900"#, r#""listeners":7"#);
+        let listeners = || get(|c| &mut c.artists, &"mira lane".to_string()).flatten().map(|a| a.listeners);
+
+        fs::write(app.file(), &old).expect("write the file");
+        call(|| fetch::artist("Mira Lane")).expect("a call from before open");
+        open(app.file());
+        assert_eq!(listeners(), Some(900));
+
+        fs::write(app.file(), &old).expect("write the file");
+        app.relaunch();
+        assert_eq!(listeners(), Some(7));
+        call(|| fetch::artist_plays("maya", "Mira Lane")).expect("a call that fetches the artist again");
+        assert_eq!(listeners(), Some(900));
+        app.relaunch();
+        assert_eq!(listeners(), Some(900));
+    }
+
+    #[test]
+    fn an_answer_is_used_until_it_expires_and_then_left_out_of_the_file_and_memory() {
+        let app = App::new(|_, _| artist_info(40));
+        let days = |expires: Day| format!(r#"{{"artist_tags": [["expired", {}, ["old"]], ["kept", {expires}, ["pop"]]]}}"#, expires - 1);
+        fs::write(app.file(), days(today() + 1)).expect("write the file");
+        app.relaunch();
+        let tags = |name: &str| get(|c| &mut c.artist_tags, &name.to_string());
+        assert_eq!([tags("expired"), tags("kept")], [None, Some(vec!["pop".to_string()])]);
+        assert_eq!(store().caches().artist_tags.0.len(), 1);
+        // A day goes by.
+        store().caches().artist_tags.0.values_mut().for_each(|(expires, _)| *expires -= 1);
+        assert_eq!(tags("kept"), None);
+        call(|| fetch::artist("Mira Lane")).expect("a call that saves");
+        assert!(app.saved().contains("mira lane") && !app.saved().contains("kept"), "{}", app.saved());
+    }
+
+    #[test]
+    fn a_late_scrobble_changes_a_recent_periods_played_before_the_next_day() {
+        static ALL_TIME: AtomicUsize = AtomicUsize::new(5);
+        let _app = App::new(|_, _| artist_info(ALL_TIME.load(Relaxed) as u32));
+        let played_before = |days_ago: i64| fetch::played_before("maya", "Mira Lane", now_unix() / 86_400 * 86_400 - days_ago * 86_400, Some(5), 5).expect("played before");
+        assert_eq!([played_before(3), played_before(40)], [false, false]);
+        ALL_TIME.store(6, Relaxed);
+        // A day goes by.
+        store().caches().played_before.0.values_mut().for_each(|(expires, _)| *expires -= 1);
+        assert_eq!([played_before(3), played_before(40)], [true, false]);
+    }
+
+    #[test]
+    fn a_range_is_kept_only_today_while_late_scrobbles_can_reach_it() {
+        let now = now_unix();
+        let ended = |ago: i64| days_for(Range { from: now - ago - 7 * 86_400, to: now - ago });
+        let running = days_for(Range { from: now - 86_400, to: now + 86_400 });
+        assert_eq!([running, ended(86_400), ended(LATE_SCROBBLES + 1)], [None, Some(1), Some(KEEP_DAYS)]);
+    }
+
+    #[test]
+    fn friends_charts_are_kept_for_the_launch_but_not_in_the_file() {
+        static FRIEND_CHARTS: AtomicUsize = AtomicUsize::new(0);
+        let app = App::new(|method, params| {
+            let is = |user: &str| params.iter().any(|(_, v)| v == user);
+            match method {
+                "user.getFriends" => json!({"friends": {"user": [{"name": "noor"}]}}),
+                "user.getInfo" => json!({"user": {"name": "maya"}}),
+                "user.getWeeklyArtistChart" if is("maya") => json!({"weeklyartistchart": {"artist": [{"name": "Mira Lane", "playcount": "5"}]}}),
+                "user.getWeeklyTrackChart" if is("maya") => json!({"weeklytrackchart": {"track": [{"name": "Low Tide", "artist": {"#text": "Mira Lane"}, "playcount": "3"}]}}),
+                "user.getWeeklyArtistChart" | "user.getWeeklyTrackChart" => {
+                    FRIEND_CHARTS.fetch_add(1, Relaxed);
+                    json!({"weeklyartistchart": {"artist": [{"name": "Saint Ivory", "playcount": "9"}]}, "weeklytrackchart": {"track": [{"name": "Glass Hours", "artist": {"#text": "Saint Ivory"}, "playcount": "9"}]}})
+                }
+                _ => json!({}),
+            }
+        });
+        let board = leaderboard("maya", LONG_AGO).expect("leaderboard");
+        assert_eq!(board.entries.iter().map(|e| (e.name.as_str(), e.scrobbles)).collect::<Vec<_>>(), [("noor", 9), ("maya", 5)]);
+        assert_eq!(leaderboard("maya", LONG_AGO).expect("leaderboard"), board);
+        assert_eq!(FRIEND_CHARTS.load(Relaxed), 2);
+        assert!(app.saved().contains("Mira Lane") && app.saved().contains("Low Tide"), "{}", app.saved());
+        assert!(!app.saved().contains("Saint Ivory") && !app.saved().contains("Glass Hours"), "{}", app.saved());
+    }
+}
