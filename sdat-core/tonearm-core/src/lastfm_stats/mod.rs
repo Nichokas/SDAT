@@ -17,9 +17,9 @@ use std::thread;
 use chrono::Datelike;
 
 use crate::error::{CoreError, CoreResult as Result};
-use crate::scrobbling::now_unix;
 use compute::Habits;
 use fetch::{Chart, ChartEntry, ChartKind, join, par_map};
+use store::now_unix;
 pub use store::{forget, generation, open};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
