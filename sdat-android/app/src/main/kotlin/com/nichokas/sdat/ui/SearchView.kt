@@ -27,6 +27,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import com.nichokas.sdat.core.ArtistCache
 import com.nichokas.sdat.core.Chrome
+import com.nichokas.sdat.core.OwnPlaylists
 import com.nichokas.sdat.core.PagedLoader
 import com.nichokas.sdat.core.Route
 import com.nichokas.sdat.core.SearchModel
@@ -115,7 +116,7 @@ fun SearchView() {
             tracks != null -> pagedTracks(tracks, "Search")
             artists != null -> paged(artists, { it.id }) { items, i -> ArtistRow(items[i]) }
             albums != null -> paged(albums, { it.id }) { items, i -> AlbumRow(items[i]) }
-            playlists != null -> paged(playlists, { it.id }) { items, i -> PlaylistRow(items[i]) }
+            playlists != null -> paged(playlists, { it.id }, OwnPlaylists.changes::apply) { items, i -> PlaylistRow(items[i]) }
             else -> topResults(state)
         }
     }
@@ -175,9 +176,10 @@ private fun LazyListScope.topResults(state: SearchState<SearchHit>) {
         header("Albums")
         albumItems(r.albums)
     }
-    if (r.playlists.isNotEmpty()) {
+    val playlists = OwnPlaylists.changes.apply(r.playlists)
+    if (playlists.isNotEmpty()) {
         header("Playlists")
-        playlistItems(r.playlists)
+        playlistItems(playlists)
     }
 }
 

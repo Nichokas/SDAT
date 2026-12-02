@@ -35,6 +35,9 @@ object Chrome {
 
     fun pop() = navigate(nav.pop())
 
+    /** For a [route] that no longer leads anywhere. */
+    fun leave(route: Route) = navigate(nav.without(route))
+
     fun restore(saved: NavState) = navigate(saved)
 
     fun select(tab: AppTab) = navigate(nav.select(tab))

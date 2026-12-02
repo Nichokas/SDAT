@@ -31,7 +31,9 @@ import com.nichokas.sdat.core.Downloads
 import com.nichokas.sdat.core.Favs
 import com.nichokas.sdat.core.Live
 import com.nichokas.sdat.core.LocalRecent
+import com.nichokas.sdat.core.OwnPlaylists
 import com.nichokas.sdat.core.PagedLoader
+import com.nichokas.sdat.core.PlaylistChanges
 import com.nichokas.sdat.core.Recents
 import com.nichokas.sdat.core.Route
 import com.nichokas.sdat.core.friendlyMessage
@@ -56,8 +58,8 @@ private val sections = listOf(
     Triple("Downloads", "arrow.down.circle", Route.Downloads),
 )
 
-/** TIDAL's listening history, then whatever was opened on this device that it doesn't list. */
-fun recentTiles(remote: List<RecentItem>, local: List<LocalRecent>): List<ShelfItem> {
+/** TIDAL's listening history, then whatever was opened on this device that it doesn't list, after the user's [changes]. */
+fun recentTiles(remote: List<RecentItem>, local: List<LocalRecent>, changes: PlaylistChanges = PlaylistChanges()): List<ShelfItem> {
     val fromTidal = remote.map {
         val route = when (it.kind) {
             RecentKind.ALBUM -> Route.Album(it.id)
@@ -71,7 +73,13 @@ fun recentTiles(remote: List<RecentItem>, local: List<LocalRecent>): List<ShelfI
         val route = if (it.kind == LocalRecent.Kind.Album) Route.Album(it.id) else Route.Playlist(it.id)
         ShelfItem(it.id, it.title, it.subtitle, it.coverUrl, route)
     }
-    return fromTidal + fromDevice.filterNot { it.route in known }
+    return (fromTidal + fromDevice.filterNot { it.route in known }).mapNotNull {
+        when {
+            it.route !is Route.Playlist -> it
+            changes.isDeleted(it.route.id) -> null
+            else -> it.copy(title = changes.name(it.route.id, it.title))
+        }
+    }
 }
 
 /** TIDAL's recents for the Collection root, kept while the tab lives. */
@@ -105,7 +113,7 @@ fun CollectionView() {
     val remote = rememberRetained { RemoteRecents() }
     val scope = rememberCoroutineScope()
     LaunchedEffect(remote) { remote.load() }
-    val tiles = recentTiles(remote.items, Recents.items)
+    val tiles = recentTiles(remote.items, Recents.items, OwnPlaylists.changes)
     SdatPage(
         "My Collection",
         isRefreshing = remote.refreshing,
@@ -195,12 +203,15 @@ fun CollectionArtistsView() {
 fun CollectionPlaylistsView() {
     val loader = rememberRetained(Favs.revision) { collectionPlaylists().let { p -> PagedLoader(pager = p, next = p::nextPage) } }
     var showJoin by remember { mutableStateOf(false) }
+    var showNew by remember { mutableStateOf(false) }
     SdatPage(
         "Playlists",
         onBack = Chrome::pop,
         actions = {
+            IconButton({ showNew = true }) { SdatIcon("plus", "New playlist", size = 20.dp, tint = SdatTheme.colors.accent) }
             IconButton({ showJoin = true }) { SdatIcon("person.2", "Join a shared playlist", size = 20.dp, tint = SdatTheme.colors.accent) }
         },
-    ) { paged(loader, { it.id }) { items, i -> PlaylistRow(items[i]) } }
+    ) { paged(loader, { it.id }, OwnPlaylists.changes::collection) { items, i -> PlaylistRow(items[i]) } }
     if (showJoin) JoinPlaylistSheet { showJoin = false }
+    if (showNew) NewPlaylistSheet(onDismiss = { showNew = false }) { Chrome.push(Route.Playlist(it.id)) }
 }

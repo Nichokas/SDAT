@@ -23,7 +23,8 @@ import com.nichokas.sdat.ui.kit.SheetPage
 
 /**
  * A list on the page's sheet. [onBack] shows a back button; pass `Chrome::pop` on pushed pages.
- * [pinnedContent] stays above the list while it scrolls; [onRefresh] turns on pull to refresh.
+ * [pinnedContent] stays above the list while it scrolls; [onRefresh] turns on pull to refresh. [overlay] goes over
+ * the list, from its top.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -36,6 +37,8 @@ fun SdatPage(
     pinnedContent: (@Composable () -> Unit)? = null,
     isRefreshing: Boolean = false,
     onRefresh: (() -> Unit)? = null,
+    listModifier: Modifier = Modifier,
+    overlay: (@Composable () -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
     SheetPage(title, onBack, modifier, actions) {
@@ -48,12 +51,15 @@ fun SdatPage(
         Box(Modifier.fillMaxSize().then(refresh)) {
             Column(Modifier.fillMaxSize()) {
                 pinnedContent?.invoke()
-                LazyColumn(
-                    Modifier.weight(1f).fillMaxWidth(),
-                    state = listState,
-                    contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
-                    content = content,
-                )
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    LazyColumn(
+                        Modifier.fillMaxSize().then(listModifier),
+                        state = listState,
+                        contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
+                        content = content,
+                    )
+                    overlay?.invoke()
+                }
             }
             if (refreshState != null) {
                 PullToRefreshDefaults.Indicator(

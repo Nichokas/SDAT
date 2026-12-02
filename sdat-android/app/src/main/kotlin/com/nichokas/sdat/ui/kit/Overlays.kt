@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -60,10 +61,10 @@ import androidx.compose.ui.window.PopupProperties
 import com.nichokas.sdat.ui.SdatIcon
 import kotlin.math.roundToInt
 
-/** A full-height sheet with iOS's rounded top and grabber; [title] names it for accessibility. */
+/** A full-height sheet with iOS's rounded top and grabber; [title] names it for accessibility. It can't be closed while [locked]. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BottomSheet(onDismissRequest: () -> Unit, title: String, content: @Composable ColumnScope.() -> Unit) {
+fun BottomSheet(onDismissRequest: () -> Unit, title: String, locked: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     val colors = SdatTheme.colors
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
@@ -75,6 +76,8 @@ fun BottomSheet(onDismissRequest: () -> Unit, title: String, content: @Composabl
             Box(Modifier.padding(top = 6.dp, bottom = 10.dp).size(36.dp, 5.dp).clip(capsule).background(colors.tertiaryContent))
         },
         contentWindowInsets = { WindowInsets.statusBars.union(WindowInsets.ime) },
+        sheetGesturesEnabled = !locked,
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !locked, shouldDismissOnClickOutside = !locked),
     ) {
         Column(Modifier.semantics { paneTitle = title }, content = content)
     }

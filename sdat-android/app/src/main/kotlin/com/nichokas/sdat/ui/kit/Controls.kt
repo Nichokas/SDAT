@@ -217,6 +217,7 @@ fun TextField(
     onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier,
     placeholder: String = "",
+    singleLine: Boolean = true,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
@@ -227,13 +228,13 @@ fun TextField(
         onValueChange = onValueChange,
         modifier = modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp),
         textStyle = SdatType.body.copy(color = colors.content),
-        singleLine = true,
+        singleLine = singleLine,
         cursorBrush = SolidColor(colors.accent),
         visualTransformation = visualTransformation,
         keyboardOptions = keyboardOptions,
         keyboardActions = keyboardActions,
         decorationBox = { field ->
-            Box(Modifier.heightIn(min = 52.dp), contentAlignment = Alignment.CenterStart) {
+            Box(Modifier.heightIn(min = 52.dp).padding(vertical = if (singleLine) 0.dp else 14.dp), contentAlignment = Alignment.CenterStart) {
                 if (value.isEmpty()) Text(placeholder, style = SdatType.body, color = colors.tertiaryContent, maxLines = 1)
                 field()
             }
