@@ -280,6 +280,22 @@ class GuestFollowerTest {
         assertEquals(2, player.calls.size)
     }
 
+    @Test fun switchingAwayFromAnotherTrackIsNotThrottled() {
+        player.currentId = null
+        player.isPlaying = false
+        host(trackId = "a", positionMs = 10_000)
+        follower.tick()
+        assertEquals(listOf("play a 10000 true"), player.calls)
+        player.calls.clear()
+        // Another track took over the player within RELOAD_MS without going through livePlay.
+        player.currentId = "b"
+        player.isPlaying = true
+        clock += 1_000
+        host(trackId = "a", positionMs = 11_000)
+        follower.tick()
+        assertEquals(listOf("pause", "play a 11000 true"), player.calls)
+    }
+
     @Test fun nothingPlayingAtTheHostPausesHere() {
         host(trackId = null)
         follower.tick()

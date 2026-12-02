@@ -149,8 +149,10 @@ internal class GuestFollower(
         // Reload also when our copy ended (host repeating the same song).
         if (player.currentId != trackId || !player.liveHasItem && !player.loading) {
             if (switching == trackId) return
-            val at = now()
-            loaded?.let { (id, time) -> if (id == trackId && at - time < RELOAD_MS) return }
+            // Only a reload of the track already here is throttled: switching away from another track must happen at once.
+            if (player.currentId == trackId) {
+                loaded?.let { (id, time) -> if (id == trackId && now() - time < RELOAD_MS) return }
+            }
             // The guest must not keep playing a song the host left, also while (or if) the lookup fails.
             if (player.currentId != trackId && player.isPlaying) player.pause()
             switching = trackId
