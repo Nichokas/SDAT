@@ -749,7 +749,13 @@ mod tests {
         Some(fake(method, params))
     }
 
-    /// A signed-in app with a fake Last.fm and a cache file. The caches are the process's, so one test at a time.
+    /// One test at a time: the caches and the calls that stop them caching are the process's.
+    fn alone() -> MutexGuard<'static, ()> {
+        static ALONE: Mutex<()> = Mutex::new(());
+        ALONE.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A signed-in app with a fake Last.fm and a cache file.
     struct App {
         file: &'static PathBuf,
         _alone: MutexGuard<'static, ()>,
@@ -757,9 +763,8 @@ mod tests {
 
     impl App {
         fn new(lastfm: impl Fn(&str, &[(&str, String)]) -> Value + Send + Sync + 'static) -> Self {
-            static ALONE: Mutex<()> = Mutex::new(());
             static CACHE: OnceLock<PathBuf> = OnceLock::new();
-            let alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+            let alone = alone();
             let file = CACHE.get_or_init(|| {
                 let path = std::env::temp_dir().join(format!("tonearm-lastfm-stats-{}", std::process::id())).join("lastfm-stats.json");
                 open(path.clone()).expect("the first open").join().expect("read the cache");
@@ -846,6 +851,7 @@ mod tests {
 
     #[test]
     fn a_cached_answer_lasts_until_it_expires_and_restoring_keeps_newer_answers() {
+        let _alone = alone();
         let memo: Memo<String, u32> = Memo::new();
         let today = today();
         memo.restore(vec![("expired".into(), today, 1), ("kept".into(), today + 1, 2), ("fetched".into(), today + 1, 3)]);
