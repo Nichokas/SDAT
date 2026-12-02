@@ -9,6 +9,7 @@ use chrono::Datelike;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::store::Field::{Memory, Stored};
 use super::store::{self, KEEP_DAYS};
 use super::{Range, compute};
 use crate::error::{CoreError, CoreResult as Result};
@@ -278,7 +279,7 @@ fn range_params(user: &str, range: Range) -> Vec<(&'static str, String)> {
 
 /// Scrobbles in `range`.
 pub fn total(user: &str, range: Range) -> Result<u32> {
-    store::get_or_try_closed(|c| &mut c.totals, (user.to_lowercase(), range), range, || Ok(recent(user, range, 1, 1)?.total))
+    store::get_or_try_closed(Stored(|c| &mut c.totals), (user.to_lowercase(), range), range, || Ok(recent(user, range, 1, 1)?.total))
 }
 
 pub fn recent(user: &str, range: Range, page: u32, limit: u32) -> Result<RecentPage> {
@@ -288,12 +289,12 @@ pub fn recent(user: &str, range: Range, page: u32, limit: u32) -> Result<RecentP
 }
 
 pub fn chart(user: &str, kind: ChartKind, range: Range) -> Result<Arc<Chart>> {
-    store::get_or_try_closed(|c| &mut c.charts, (user.to_lowercase(), kind, range), range, || Ok(Arc::new(fresh_chart(user, kind, range)?)))
+    store::get_or_try_closed(Stored(|c| &mut c.charts), (user.to_lowercase(), kind, range), range, || Ok(Arc::new(fresh_chart(user, kind, range)?)))
 }
 
 /// Cached for this launch only.
 pub fn friend_chart(friend: &str, kind: ChartKind, range: Range) -> Result<Arc<Chart>> {
-    store::get_or_try_closed(|c| &mut c.friend_charts, (friend.to_lowercase(), kind, range), range, || Ok(Arc::new(fresh_chart(friend, kind, range)?)))
+    store::get_or_try_closed(Memory(|c| &mut c.friend_charts), (friend.to_lowercase(), kind, range), range, || Ok(Arc::new(fresh_chart(friend, kind, range)?)))
 }
 
 /// Not cached, for a range that ends now and would never be asked for again.
@@ -326,7 +327,7 @@ pub fn profile(user: &str) -> Result<Profile> {
 
 /// `None` when Last.fm does not know the artist.
 pub fn artist(name: &str) -> Result<Option<ArtistInfo>> {
-    store::get_or_try(|c| &mut c.artists, name.to_lowercase(), || Ok(found(get("artist.getInfo", &[("artist", name.to_string())]))?.map(|v| parse_artist(&v).0)))
+    store::get_or_try(Stored(|c| &mut c.artists), name.to_lowercase(), || Ok(found(get("artist.getInfo", &[("artist", name.to_string())]))?.map(|v| parse_artist(&v).0)))
 }
 
 /// The artist and the user's plays of it across their whole history. The count grows with every scrobble, so only
@@ -334,7 +335,7 @@ pub fn artist(name: &str) -> Result<Option<ArtistInfo>> {
 pub fn artist_plays(user: &str, name: &str) -> Result<Option<(ArtistInfo, u32)>> {
     let r = found(get("artist.getInfo", &[("artist", name.to_string()), ("username", user.to_string())]))?.map(|v| parse_artist(&v));
     if let Some((info, _)) = &r {
-        store::insert(|c| &mut c.artists, name.to_lowercase(), Some(info.clone()), KEEP_DAYS);
+        store::insert(Stored(|c| &mut c.artists), name.to_lowercase(), Some(info.clone()), KEEP_DAYS);
     }
     Ok(r)
 }
@@ -345,26 +346,26 @@ pub fn artist_plays(user: &str, name: &str) -> Result<Option<(ArtistInfo, u32)>>
 /// about that time.
 pub fn played_before(user: &str, artist: &str, from: i64, since: Option<u32>, plays: u32) -> Result<bool> {
     let before = Range { from: HISTORY_START, to: from };
-    store::get_or_try_closed(|c| &mut c.played_before, (user.to_lowercase(), artist.to_lowercase(), from, since, plays), before, || {
+    store::get_or_try_closed(Stored(|c| &mut c.played_before), (user.to_lowercase(), artist.to_lowercase(), from, since, plays), before, || {
         Ok(artist_plays(user, artist)?.is_some_and(|(_, all_time)| compute::played_before(all_time, since, plays)))
     })
 }
 
 /// Most used first; empty when Last.fm does not know the artist.
 pub fn artist_tags(name: &str) -> Result<Vec<String>> {
-    store::get_or_try(|c| &mut c.artist_tags, name.to_lowercase(), || {
+    store::get_or_try(Stored(|c| &mut c.artist_tags), name.to_lowercase(), || {
         Ok(found(get("artist.getTopTags", &[("artist", name.to_string())]))?.map_or_default(|v| tag_names(&v["toptags"]["tag"])))
     })
 }
 
 pub fn track(artist: &str, name: &str) -> Result<Option<TrackInfo>> {
-    store::get_or_try(|c| &mut c.tracks, key(artist, name), || {
+    store::get_or_try(Stored(|c| &mut c.tracks), key(artist, name), || {
         found(get("track.getInfo", &[("artist", artist.to_string()), ("track", name.to_string())]).map(|v| parse_track(&v)))
     })
 }
 
 pub fn album(artist: &str, name: &str) -> Result<Option<AlbumInfo>> {
-    store::get_or_try(|c| &mut c.albums, key(artist, name), || {
+    store::get_or_try(Stored(|c| &mut c.albums), key(artist, name), || {
         found(get("album.getInfo", &[("artist", artist.to_string()), ("album", name.to_string())]).map(|v| parse_album(&v)))
     })
 }
@@ -393,13 +394,13 @@ pub fn release_year(hits: &[Album], artist: &str, name: &str) -> Option<i32> {
 /// The release year from TIDAL. Not cached when TIDAL fails (no session, network), so the next call tries again.
 pub fn album_year(artist: &str, name: &str) -> Option<i32> {
     let k = key(artist, name);
-    if let Some(year) = store::get(|c| &mut c.album_years, &k) {
+    if let Some(year) = store::get(&Stored(|c| &mut c.album_years), &k) {
         return year;
     }
     match limited(|| service::search_albums(SearchTarget::Query(&format!("{artist} {name}"))).next_page()) {
         Ok(hits) => {
             let year = release_year(&hits, artist, name);
-            store::insert(|c| &mut c.album_years, k, year, KEEP_DAYS);
+            store::insert(Stored(|c| &mut c.album_years), k, year, KEEP_DAYS);
             year
         }
         Err(e) => {

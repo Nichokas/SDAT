@@ -73,11 +73,10 @@ type Card<V> = Memo<(User, Range), V>;
 /// plays in the period.
 type PeriodArtist = (User, String, i64, Option<u32>, u32);
 
-/// Every cached answer. The file has the ones not skipped, which a launch would otherwise fetch again: most of a cold
-/// load's requests.
+/// The cached answers that make up the file.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Caches {
+pub struct StoredCaches {
     pub totals: Memo<(User, Range), u32>,
     pub charts: Charts,
     pub artists: Memo<String, Option<ArtistInfo>>,
@@ -86,25 +85,41 @@ pub struct Caches {
     pub albums: Memo<Key, Option<AlbumInfo>>,
     pub album_years: Memo<Key, Option<i32>>,
     pub played_before: Memo<PeriodArtist, bool>,
-    /// Skipped because one leaderboard of a period that is over has up to 3 MB of them.
-    #[serde(skip)]
+}
+
+#[derive(Default)]
+pub struct MemoryCaches {
+    /// One leaderboard of a period that is over can fetch up to 3 MB of these.
     pub friend_charts: Charts,
-    #[serde(skip)]
     pub overviews: Card<Overview>,
-    #[serde(skip)]
     pub listening: Card<Listening>,
-    #[serde(skip)]
     pub genres: Card<Genres>,
-    #[serde(skip)]
     pub discovery: Card<Discovery>,
-    #[serde(skip)]
     pub decades: Card<Vec<Decade>>,
-    #[serde(skip)]
     pub mainstreams: Card<Mainstream>,
 }
 
-/// Picks one of the [`Caches`].
-pub type Field<K, V> = fn(&mut Caches) -> &mut Memo<K, V>;
+#[derive(Default)]
+struct Caches {
+    stored: StoredCaches,
+    memory: MemoryCaches,
+}
+
+pub type MemoryField<K, V> = fn(&mut MemoryCaches) -> &mut Memo<K, V>;
+
+pub enum Field<K, V> {
+    Stored(fn(&mut StoredCaches) -> &mut Memo<K, V>),
+    Memory(MemoryField<K, V>),
+}
+
+impl<K, V> Field<K, V> {
+    fn select<'a>(&self, caches: &'a mut Caches) -> &'a mut Memo<K, V> {
+        match self {
+            Self::Stored(field) => field(&mut caches.stored),
+            Self::Memory(field) => field(&mut caches.memory),
+        }
+    }
+}
 
 /// The stats calls under way. A `stale` one began before the last [`forget`] and still fetches for the previous account,
 /// so nothing is cached until it ends. Which thread belongs to which call is unknown: a call spreads over many.
@@ -141,7 +156,7 @@ struct Store {
     /// `None` until an answer is first looked up or kept, which reads the file.
     caches: Option<Caches>,
     calls: Calls,
-    /// Whether an answer came in since the last save.
+    /// Whether a stored answer came in since the last save.
     unsaved: bool,
 }
 
@@ -152,12 +167,12 @@ impl Store {
 
     fn caches(&mut self) -> &mut Caches {
         let path = self.path.as_deref();
-        self.caches.get_or_insert_with(|| path.map_or_default(read))
+        self.caches.get_or_insert_with(|| Caches { stored: path.map_or_default(read), memory: MemoryCaches::default() })
     }
 
     fn save(&mut self) {
         let (Some(path), Some(caches), true) = (&self.path, &self.caches, self.unsaved) else { return };
-        match write(path, caches) {
+        match write(path, &caches.stored) {
             Ok(()) => self.unsaved = false,
             Err(e) => log::info!("Last.fm stats: could not save the cache: {e}"),
         }
@@ -172,7 +187,7 @@ fn store() -> MutexGuard<'static, Store> {
     STORE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn read(path: &Path) -> Caches {
+fn read(path: &Path) -> StoredCaches {
     fs::read(path)
         .and_then(|bytes| Ok(serde_json::from_slice(&bytes)?))
         .inspect_err(|e| {
@@ -188,7 +203,7 @@ fn temporary(path: &Path) -> PathBuf {
     path.with_extension("tmp")
 }
 
-fn write(path: &Path, caches: &Caches) -> io::Result<()> {
+fn write(path: &Path, caches: &StoredCaches) -> io::Result<()> {
     let tmp = temporary(path);
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
@@ -252,22 +267,22 @@ pub fn call<V>(f: impl FnOnce() -> CoreResult<V>) -> CoreResult<V> {
     v
 }
 
-pub fn get<K: Ord, V: Clone>(memo: Field<K, V>, k: &K) -> Option<V> {
-    memo(store().caches()).0.get(k).filter(|(expires, _)| *expires > today()).map(|(_, v)| v.clone())
+pub fn get<K: Ord, V: Clone>(memo: &Field<K, V>, k: &K) -> Option<V> {
+    memo.select(store().caches()).0.get(k).filter(|(expires, _)| *expires > today()).map(|(_, v)| v.clone())
 }
 
 /// Keeps `v` for `days`, today included, unless a [`call`] from before a [`forget`] is under way.
 pub fn insert<K: Ord, V>(memo: Field<K, V>, k: K, v: V, days: Day) {
     let mut store = store();
     if store.calls.stale == 0 {
-        memo(store.caches()).0.insert(k, (today() + days, v));
-        store.unsaved = true;
+        memo.select(store.caches()).0.insert(k, (today() + days, v));
+        store.unsaved |= matches!(memo, Field::Stored(_));
     }
 }
 
 /// Two threads may fetch the same key at once; the later answer wins.
 fn get_or_try_for<K: Ord, V: Clone>(memo: Field<K, V>, k: K, days: Day, f: impl FnOnce() -> CoreResult<V>) -> CoreResult<V> {
-    if let Some(v) = get(memo, &k) {
+    if let Some(v) = get(&memo, &k) {
         return Ok(v);
     }
     let v = f()?;
@@ -294,7 +309,9 @@ pub mod tests {
 
     use serde_json::{Value, json};
 
+    use super::Field::Stored;
     use super::*;
+    use crate::error::CoreError;
     use crate::lastfm_stats::fetch::{self, ChartEntry};
     use crate::lastfm_stats::{Period, PeriodKind, leaderboard, mainstream, overview};
 
@@ -391,7 +408,7 @@ pub mod tests {
 
     /// What the next account finds: its own answers in the file, and nothing of the previous one there or in memory.
     fn assert_nothing_left_for_the_next_account(app: &App) {
-        assert_eq!(get(|c| &mut c.artists, &"mira lane".to_string()), None);
+        assert_eq!(get(&Stored(|c| &mut c.artists), &"mira lane".to_string()), None);
         mainstream("leo", THIS_WEEK).expect("the next account's mainstream");
         assert!(app.saved().contains("leo"));
         assert!(!app.saved().contains("mira lane"), "{}", app.saved());
@@ -447,7 +464,7 @@ pub mod tests {
         let entry = |i: usize| ChartEntry { name: format!("Track {i}"), artist: "Mira Lane".into(), plays: 1 };
         let chart = Arc::new(fetch::Chart { entries: (0..5000).map(entry).collect() });
         for round in 0..20 {
-            insert(|c| &mut c.charts, ("maya".into(), ChartKind::Track, Range { from: 0, to: 1 }), Arc::clone(&chart), KEEP_DAYS);
+            insert(Stored(|c| &mut c.charts), ("maya".into(), ChartKind::Track, Range { from: 0, to: 1 }), Arc::clone(&chart), KEEP_DAYS);
             let called = Barrier::new(2);
             std::thread::scope(|s| {
                 let saving = s.spawn(|| {
@@ -478,8 +495,8 @@ pub mod tests {
     fn nothing_is_cached_until_every_call_from_before_a_sign_out_ends() {
         let _app = App::new(|_, _| json!({}));
         let kept = |name: &str| {
-            insert(|c| &mut c.artists, name.to_string(), None, KEEP_DAYS);
-            get(|c| &mut c.artists, &name.to_string()).is_some()
+            insert(Stored(|c| &mut c.artists), name.to_string(), None, KEEP_DAYS);
+            get(&Stored(|c| &mut c.artists), &name.to_string()).is_some()
         };
         call(|| {
             call(|| {
@@ -515,6 +532,39 @@ pub mod tests {
         assert!(app.saved().contains("mira lane"), "{}", app.saved());
     }
 
+    #[test]
+    fn a_friend_chart_alone_does_not_create_a_cache_file() {
+        let app = App::new(|_, _| json!({}));
+        let chart = || call(|| fetch::friend_chart("noor", ChartKind::Artist, FIRST_VERSION_RANGE)).expect("friend chart");
+        assert!(Arc::ptr_eq(&chart(), &chart()));
+        assert!(!app.file().exists(), "a memory-only chart created the cache file");
+    }
+
+    #[test]
+    fn rebuilding_a_finished_card_keeps_the_cache_file() {
+        let app = App::new(one_artist(|| ()));
+        let card = mainstream("maya", LONG_AGO).expect("mainstream");
+        // JSON permits trailing whitespace, which a save would remove.
+        let original = format!("{}\n", app.saved());
+        fs::write(app.file(), &original).expect("mark the cache file");
+        app.relaunch();
+        set_fake(Some(Arc::new(|method, params| panic!("{method} {params:?} was fetched again"))));
+        assert_eq!(mainstream("maya", LONG_AGO).expect("rebuild mainstream"), card);
+        assert_eq!(app.saved(), original, "rebuilding the card rewrote the cache file");
+    }
+
+    #[test]
+    fn a_failed_call_saves_a_stored_answer_followed_by_a_memory_only_answer() {
+        let app = App::new(one_artist(|| ()));
+        let result = call(|| {
+            fetch::artist("Mira Lane")?;
+            fetch::friend_chart("noor", ChartKind::Artist, FIRST_VERSION_RANGE)?;
+            Err::<(), _>(CoreError::Other("later lookup failed".into()))
+        });
+        assert!(matches!(result, Err(CoreError::Other(message)) if message == "later lookup failed"));
+        assert!(app.saved().contains("mira lane"));
+    }
+
     /// Written by the first version that kept the stats on disk, with the expiry days moved to the year 2243.
     const FIRST_VERSION: &str = r#"{"totals":[[["maya",{"from":1700000000,"to":1700604800}],99999,31]],"charts":[[["maya","Album",{"from":1700000000,"to":1700604800}],99999,{"entries":[{"name":"Harbour Lights","artist":"Mira Lane","plays":14}]}]],"artists":[["mira lane",99999,{"listeners":900,"image":"https://lastfm.example/cover.jpg"}]],"artist_tags":[["mira lane",99999,["dream pop"]]],"tracks":[[["mira lane","low tide"],99999,{"duration_secs":201,"image":null}]],"albums":[[["mira lane","harbour lights"],99999,{"image":"https://lastfm.example/cover.jpg","tags":["90s"]}]],"album_years":[[["mira lane","harbour lights"],99999,1997]],"played_before":[[["maya","nova reyes",1700000000,null,5],99999,true]]}"#;
     const FIRST_VERSION_RANGE: Range = Range { from: 1_700_000_000, to: 1_700_604_800 };
@@ -538,7 +588,7 @@ pub mod tests {
             assert!(fetch::played_before("Maya", "Nova Reyes", FIRST_VERSION_RANGE.from, None, 5).expect("played before"));
             fs::remove_file(app.file()).expect("remove the file");
             call(|| {
-                insert(|c| &mut c.artist_tags, "new".into(), vec![], KEEP_DAYS);
+                insert(Stored(|c| &mut c.artist_tags), "new".into(), vec![], KEEP_DAYS);
                 Ok(())
             })
             .expect("a call that saves");
@@ -564,7 +614,7 @@ pub mod tests {
     fn the_file_never_replaces_what_was_fetched() {
         let app = App::closed(|_, _| artist_info(40));
         let old = FIRST_VERSION.replace(r#""listeners":900"#, r#""listeners":7"#);
-        let listeners = || get(|c| &mut c.artists, &"mira lane".to_string()).flatten().map(|a| a.listeners);
+        let listeners = || get(&Stored(|c| &mut c.artists), &"mira lane".to_string()).flatten().map(|a| a.listeners);
 
         fs::write(app.file(), &old).expect("write the file");
         call(|| fetch::artist("Mira Lane")).expect("a call from before open");
@@ -586,11 +636,11 @@ pub mod tests {
         let days = |expires: Day| format!(r#"{{"artist_tags": [["expired", {}, ["old"]], ["kept", {expires}, ["pop"]]]}}"#, expires - 1);
         fs::write(app.file(), days(today() + 1)).expect("write the file");
         app.relaunch();
-        let tags = |name: &str| get(|c| &mut c.artist_tags, &name.to_string());
+        let tags = |name: &str| get(&Stored(|c| &mut c.artist_tags), &name.to_string());
         assert_eq!([tags("expired"), tags("kept")], [None, Some(vec!["pop".to_string()])]);
-        assert_eq!(store().caches().artist_tags.0.len(), 1);
+        assert_eq!(store().caches().stored.artist_tags.0.len(), 1);
         // A day goes by.
-        store().caches().artist_tags.0.values_mut().for_each(|(expires, _)| *expires -= 1);
+        store().caches().stored.artist_tags.0.values_mut().for_each(|(expires, _)| *expires -= 1);
         assert_eq!(tags("kept"), None);
         call(|| fetch::artist("Mira Lane")).expect("a call that saves");
         assert!(app.saved().contains("mira lane") && !app.saved().contains("kept"), "{}", app.saved());
@@ -604,7 +654,7 @@ pub mod tests {
         assert_eq!([played_before(3), played_before(40)], [false, false]);
         ALL_TIME.store(6, Relaxed);
         // A day goes by.
-        store().caches().played_before.0.values_mut().for_each(|(expires, _)| *expires -= 1);
+        store().caches().stored.played_before.0.values_mut().for_each(|(expires, _)| *expires -= 1);
         assert_eq!([played_before(3), played_before(40)], [true, false]);
     }
 
@@ -639,5 +689,12 @@ pub mod tests {
         assert_eq!(FRIEND_CHARTS.load(Relaxed), 2);
         assert!(app.saved().contains("Mira Lane") && app.saved().contains("Low Tide"), "{}", app.saved());
         assert!(!app.saved().contains("Saint Ivory") && !app.saved().contains("Glass Hours"), "{}", app.saved());
+
+        let original = format!("{}\n", app.saved());
+        fs::write(app.file(), &original).expect("mark the cache file");
+        app.relaunch();
+        assert_eq!(leaderboard("maya", LONG_AGO).expect("refill the friend charts"), board);
+        assert_eq!(FRIEND_CHARTS.load(Relaxed), 4);
+        assert_eq!(app.saved(), original, "refilling the friend charts rewrote the cache file");
     }
 }
