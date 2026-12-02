@@ -134,7 +134,7 @@ struct PlaylistView: View {
                     paginationError: songs.error,
                     onRetryMore: songs.finished ? nil : retry,
                     ownMenu: mine.map { AnyView(ownMenu(owned: $0.owned)) },
-                    reorder: reordering ? .init(move: { songs.move(from: $0, to: $1) }, done: { reordering = false }) : nil
+                    reorder: reordering ? DetailPage.Reorder(move: { songs.move(from: $0, to: $1) }, done: { reordering = false }) : nil
                 )
             } else if let error {
                 ContentUnavailableView {
@@ -204,7 +204,7 @@ struct PlaylistView: View {
     }
 
     private func load() async {
-        let songs = songs
+        let songs = self.songs
         async let rest: Void = songs.load()
         await loadHeader()
         await rest
@@ -214,9 +214,10 @@ struct PlaylistView: View {
         guard loaded == nil else { return }
         error = nil
         do {
+            let account = own.account
             let p = try await withDeadline(12) { [id] in try await playlist(id: id) }
-            // Closed meanwhile, by signing out or deleting it: it must not come back to the recents.
-            try Task.checkCancellation()
+            // Signed out or deleted meanwhile: it must not come back to the recents.
+            guard account == own.account, !own.edits.deleted.contains(id) else { return }
             loaded = p
             remember(p)
         } catch is CancellationError {
