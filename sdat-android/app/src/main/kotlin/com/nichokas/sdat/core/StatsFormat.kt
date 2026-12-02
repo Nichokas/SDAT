@@ -141,7 +141,7 @@ object StatsFmt {
     fun fingerprintNote(kind: FingerprintKind, period: StatsPeriodKind): String = when (kind) {
         FingerprintKind.CONSISTENCY -> "How evenly you listen across the ${unit(period)}"
         FingerprintKind.DISCOVERY_RATE -> "Share of scrobbles from artists new to you"
-        FingerprintKind.VARIANCE -> "How much your days differ from each other"
+        FingerprintKind.VARIANCE -> "How much your ${if (period == StatsPeriodKind.YEAR) "months" else "days"} differ from each other"
         FingerprintKind.CONCENTRATION -> "How much your top artists dominate"
         FingerprintKind.REPLAY_RATE -> "How often you play the same track again"
     }
