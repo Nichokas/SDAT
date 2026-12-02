@@ -11,7 +11,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use super::fetch::{AlbumInfo, ArtistInfo, Chart, ChartKind, Key, TrackInfo};
 use super::{Decade, Discovery, Genres, Listening, Mainstream, Overview, Range};
 use crate::error::CoreResult;
-use crate::scrobbling::now_unix;
+#[cfg(not(test))]
+pub(super) use crate::scrobbling::now_unix;
+#[cfg(test)]
+pub(super) use tests::now_unix;
 
 /// Days since 1970.
 type Day = u32;
@@ -43,7 +46,7 @@ fn days_for(range: Range) -> Option<Day> {
 
 /// Answers used until the day they expire. The file has them as a list of those that have not, because a JSON key can
 /// only be a string.
-pub struct Memo<K, V>(BTreeMap<K, (Day, V)>);
+pub struct Memo<K, V>(BTreeMap<K, (Day, V, bool)>);
 
 impl<K, V> Default for Memo<K, V> {
     fn default() -> Self {
@@ -54,14 +57,14 @@ impl<K, V> Default for Memo<K, V> {
 impl<K: Serialize, V: Serialize> Serialize for Memo<K, V> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let today = today();
-        serializer.collect_seq(self.0.iter().filter(|(_, (expires, _))| *expires > today).map(|(k, (expires, v))| (k, expires, v)))
+        serializer.collect_seq(self.0.iter().filter(|(_, (expires, _, on_disk))| *expires > today && *on_disk).map(|(k, (expires, v, _))| (k, expires, v)))
     }
 }
 
 impl<'de, K: Ord + Deserialize<'de>, V: Deserialize<'de>> Deserialize<'de> for Memo<K, V> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let (today, entries) = (today(), Vec::<(K, Day, V)>::deserialize(deserializer)?);
-        Ok(Self(entries.into_iter().filter(|(_, expires, _)| *expires > today).map(|(k, expires, v)| (k, (expires, v))).collect()))
+        Ok(Self(entries.into_iter().filter(|(_, expires, _)| *expires > today).map(|(k, expires, v)| (k, (expires, v, true))).collect()))
     }
 }
 
@@ -101,6 +104,20 @@ pub struct Caches {
     pub decades: Card<Vec<Decade>>,
     #[serde(skip)]
     pub mainstreams: Card<Mainstream>,
+}
+
+impl Caches {
+    fn without_mutable_ranges(mut self) -> Self {
+        // Older files include answers with a one-day lifetime. This also covers a range
+        // that settled after the answer was saved but before the UTC day ended.
+        let settled_at_expiry = |end: i64, expires: Day| {
+            end + LATE_SCROBBLES <= i64::from(expires.saturating_sub(1)) * 86_400
+        };
+        self.totals.0.retain(|(_, range), (expires, _, _)| settled_at_expiry(range.to, *expires));
+        self.charts.0.retain(|(_, _, range), (expires, _, _)| settled_at_expiry(range.to, *expires));
+        self.played_before.0.retain(|(_, _, from, _, _), (expires, _, _)| settled_at_expiry(*from, *expires));
+        self
+    }
 }
 
 /// Picks one of the [`Caches`].
@@ -174,7 +191,7 @@ fn store() -> MutexGuard<'static, Store> {
 
 fn read(path: &Path) -> Caches {
     fs::read(path)
-        .and_then(|bytes| Ok(serde_json::from_slice(&bytes)?))
+        .and_then(|bytes| Ok(serde_json::from_slice::<Caches>(&bytes)?.without_mutable_ranges()))
         .inspect_err(|e| {
             if e.kind() != ErrorKind::NotFound {
                 log::info!("Last.fm stats: ignoring an unreadable cache: {e}");
@@ -253,15 +270,17 @@ pub fn call<V>(f: impl FnOnce() -> CoreResult<V>) -> CoreResult<V> {
 }
 
 pub fn get<K: Ord, V: Clone>(memo: Field<K, V>, k: &K) -> Option<V> {
-    memo(store().caches()).0.get(k).filter(|(expires, _)| *expires > today()).map(|(_, v)| v.clone())
+    memo(store().caches()).0.get(k).filter(|(expires, _, _)| *expires > today()).map(|(_, v, _)| v.clone())
 }
 
 /// Keeps `v` for `days`, today included, unless a [`call`] from before a [`forget`] is under way.
 pub fn insert<K: Ord, V>(memo: Field<K, V>, k: K, v: V, days: Day) {
     let mut store = store();
     if store.calls.stale == 0 {
-        memo(store.caches()).0.insert(k, (today() + days, v));
-        store.unsaved = true;
+        // Answers subject to late scrobbles expire at midnight, and a relaunch fetches them again.
+        let on_disk = days != 1;
+        memo(store.caches()).0.insert(k, (today() + days, v, on_disk));
+        store.unsaved |= on_disk;
     }
 }
 
@@ -290,7 +309,7 @@ pub fn get_or_try_closed<K: Ord, V: Clone>(memo: Field<K, V>, k: K, range: Range
 #[cfg(test)]
 pub mod tests {
     use std::sync::Barrier;
-    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
+    use std::sync::atomic::{AtomicI64, AtomicU32, AtomicUsize, Ordering::Relaxed};
 
     use serde_json::{Value, json};
 
@@ -300,6 +319,14 @@ pub mod tests {
 
     type Fake = Arc<dyn Fn(&str, &[(&str, String)]) -> Value + Send + Sync>;
     static FAKE: Mutex<Option<Fake>> = Mutex::new(None);
+    static NOW: AtomicI64 = AtomicI64::new(0);
+
+    pub fn now_unix() -> i64 {
+        match NOW.load(Relaxed) {
+            0 => crate::scrobbling::now_unix(),
+            now => now,
+        }
+    }
 
     fn set_fake(fake: Option<Fake>) {
         *FAKE.lock().unwrap_or_else(PoisonError::into_inner) = fake;
@@ -363,6 +390,7 @@ pub mod tests {
         fn drop(&mut self) {
             set_fake(None);
             *store() = Store::new();
+            NOW.store(0, Relaxed);
             let _ = fs::remove_dir_all(&self.dir);
         }
     }
@@ -388,11 +416,60 @@ pub mod tests {
 
     const THIS_WEEK: Period = Period { kind: PeriodKind::Week, offset: 0, utc_offset_secs: 0 };
     const LONG_AGO: Period = Period { kind: PeriodKind::Month, offset: 3, utc_offset_secs: 0 };
+    const WEDNESDAY_NOON: i64 = 1_796_212_800; // December 2, 2026 at 12:00 UTC.
+
+    #[test]
+    fn recently_closed_week_counts_should_agree_after_relaunch() {
+        let count = Arc::new(AtomicUsize::new(1));
+        let answers = Arc::clone(&count);
+        let app = App::new(move |method, _| {
+            let n = answers.load(Relaxed);
+            match method {
+                "user.getWeeklyArtistChart" => {
+                    let artists: Vec<_> = (0..n).map(|i| json!({"name": format!("Artist {i}"), "playcount": "1"})).collect();
+                    json!({"weeklyartistchart": {"artist": artists}})
+                }
+                "user.getRecentTracks" => json!({"recenttracks": {"@attr": {"total": n, "totalPages": 1}}}),
+                "user.getInfo" => json!({"user": {"name": "maya"}}),
+                _ => json!({}),
+            }
+        });
+        NOW.store(WEDNESDAY_NOON, Relaxed);
+        let last_week = THIS_WEEK.previous();
+        let before = overview("maya", last_week).expect("first overview");
+        assert_eq!((before.scrobbles.value, before.artists.value), (1, 1));
+        assert_eq!((before.scrobbles.previous, before.artists.previous), (1, 1));
+        count.store(2, Relaxed);
+        app.relaunch();
+        let after = overview("maya", last_week).expect("fresh overview");
+        let board = leaderboard("maya", last_week).expect("fresh leaderboard");
+        assert_eq!((after.scrobbles.value, after.artists.value, board.entries[0].scrobbles), (2, 2, 2));
+        assert_eq!((after.scrobbles.previous, after.artists.previous), (2, 2));
+    }
+
+    #[test]
+    fn a_range_that_settles_before_relaunch_is_fetched_once_more() {
+        let calls = AtomicUsize::new(0);
+        let app = App::new(move |_, _| json!({"recenttracks": {"@attr": {"total": calls.fetch_add(1, Relaxed) + 1}}}));
+        let to = WEDNESDAY_NOON - LATE_SCROBBLES;
+        let range = Range { from: to - 86_400, to };
+        let total = || call(|| fetch::total("maya", range)).expect("total");
+
+        NOW.store(WEDNESDAY_NOON - 1, Relaxed);
+        assert_eq!(total(), 1);
+        NOW.store(WEDNESDAY_NOON, Relaxed);
+        assert_eq!(total(), 1);
+
+        app.relaunch();
+        assert_eq!(total(), 2);
+        app.relaunch();
+        assert_eq!(total(), 2);
+    }
 
     /// What the next account finds: its own answers in the file, and nothing of the previous one there or in memory.
     fn assert_nothing_left_for_the_next_account(app: &App) {
         assert_eq!(get(|c| &mut c.artists, &"mira lane".to_string()), None);
-        mainstream("leo", THIS_WEEK).expect("the next account's mainstream");
+        mainstream("leo", LONG_AGO).expect("the next account's mainstream");
         assert!(app.saved().contains("leo"));
         assert!(!app.saved().contains("mira lane"), "{}", app.saved());
     }
@@ -590,7 +667,7 @@ pub mod tests {
         assert_eq!([tags("expired"), tags("kept")], [None, Some(vec!["pop".to_string()])]);
         assert_eq!(store().caches().artist_tags.0.len(), 1);
         // A day goes by.
-        store().caches().artist_tags.0.values_mut().for_each(|(expires, _)| *expires -= 1);
+        store().caches().artist_tags.0.values_mut().for_each(|(expires, _, _)| *expires -= 1);
         assert_eq!(tags("kept"), None);
         call(|| fetch::artist("Mira Lane")).expect("a call that saves");
         assert!(app.saved().contains("mira lane") && !app.saved().contains("kept"), "{}", app.saved());
@@ -604,7 +681,7 @@ pub mod tests {
         assert_eq!([played_before(3), played_before(40)], [false, false]);
         ALL_TIME.store(6, Relaxed);
         // A day goes by.
-        store().caches().played_before.0.values_mut().for_each(|(expires, _)| *expires -= 1);
+        store().caches().played_before.0.values_mut().for_each(|(expires, _, _)| *expires -= 1);
         assert_eq!([played_before(3), played_before(40)], [true, false]);
     }
 
