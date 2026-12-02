@@ -18,6 +18,7 @@ fn session_key() -> String {
 pub fn lastfm_unconfigure() {
     settings::set_lastfm_token("");
     settings::set_lastfm_user("");
+    tonearm_core::lastfm_stats::forget();
 }
 
 /// A rejected session would keep showing as logged in while nothing scrobbles; log out so

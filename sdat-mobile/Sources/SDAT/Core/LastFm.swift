@@ -76,10 +76,23 @@ final class LastFmAccount {
     }
 
     func disconnect() {
+        clearConnection()
+        reset()
+    }
+
+    /// Last.fm rejects older sessions, for example those made with the previous app key.
+    func forgetRejectedSession(_ error: Error, _ sessionKey: String) {
+        guard case FfiError.LastFm(code: 9, _) = error,
+              Keychain.get("lastfm.session") == sessionKey else { return }
+        clearConnection()
+        reload()
+    }
+
+    private func clearConnection() {
         Keychain.set("lastfm.session", nil)
         Keychain.set("lastfm.user", nil)
-        reset()
         StatsStore.shared.reset()
+        lastfmStatsForget()
     }
 
     /// After a disconnect or an erase: drops a sign-in in flight, closes its sheet and reads the Keychain again.
@@ -91,8 +104,8 @@ final class LastFmAccount {
         reload()
     }
 
-    /// Reads the Keychain again. A session Last.fm rejected only calls this, so a reconnect under way survives.
-    func reload() {
+    /// Reads the Keychain again without interrupting sign-in.
+    private func reload() {
         name = Self.storedName()
         hasSession = Keychain.get("lastfm.session") != nil
         error = nil

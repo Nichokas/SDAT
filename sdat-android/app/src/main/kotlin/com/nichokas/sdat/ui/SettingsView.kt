@@ -143,10 +143,7 @@ fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashRe
                     val user = statsUser(secrets.lastFmUser)
                     if (user != null) {
                         ListRow("Connected as", detail = user)
-                        ListRow("Disconnect Last.fm", titleColor = destructive, showDisclosure = false, onClick = {
-                            secrets.set(Secrets.LASTFM_SESSION, null)
-                            secrets.set(Secrets.LASTFM_USER, null)
-                        })
+                        ListRow("Disconnect Last.fm", titleColor = destructive, showDisclosure = false, onClick = secrets::disconnectLastFm)
                     } else {
                         ListRow(
                             if (lastFm.pending) "Connecting…" else "Connect Last.fm",

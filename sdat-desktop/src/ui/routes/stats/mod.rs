@@ -212,23 +212,18 @@ impl PeriodStats {
     }
 
     async fn run(self: &Rc<Self>, generation: u64, refresh: bool, page: &Weak<Page>) {
-        let emit = |part| {
-            if let Some(p) = page.upgrade() {
-                p.changed(self, part);
-            }
-        };
-        match self.step(generation, refresh, Part::Overview, |s| &mut s.overview, stats::overview, &emit).await {
+        match self.step(generation, refresh, Part::Overview, |s| &mut s.overview, stats::overview, page).await {
             None | Some(Outcome::Stale) => return,
             Some(Outcome::Failed(msg)) => {
                 self.sections.borrow_mut().fail_rest(&msg);
-                emit(Part::Overview);
+                self.emit(page, Part::Overview);
                 return;
             }
             Some(Outcome::Fetched | Outcome::Kept) => {}
         }
         macro_rules! steps {
             ($($part:ident $field:ident $fetch:path),*) => {$(
-                if self.step(generation, refresh, Part::$part, |s| &mut s.$field, $fetch, &emit).await.is_none() {
+                if self.step(generation, refresh, Part::$part, |s| &mut s.$field, $fetch, page).await.is_none() {
                     return;
                 }
             )*};
@@ -243,27 +238,36 @@ impl PeriodStats {
         );
     }
 
-    /// `None` when a newer load replaced this one.
+    fn emit(self: &Rc<Self>, page: &Weak<Page>, part: Part) {
+        if let Some(p) = page.upgrade() {
+            p.changed(self, part);
+        }
+    }
+
+    /// `None` when the page was dropped or a newer load replaced this one.
     async fn step<T: Send + 'static>(
-        &self,
+        self: &Rc<Self>,
         generation: u64,
         refresh: bool,
         part: Part,
         slot: fn(&mut Sections) -> &mut Load<T>,
         fetch: fn(&str, Period) -> tonearm_core::CoreResult<T>,
-        emit: &dyn Fn(Part),
+        page: &Weak<Page>,
     ) -> Option<Outcome> {
+        if page.strong_count() == 0 || self.generation.get() != generation {
+            return None;
+        }
         let ready = slot(&mut self.sections.borrow_mut()).ready().is_some();
         if ready && !refresh {
             return Some(Outcome::Kept);
         }
         if !ready {
             *slot(&mut self.sections.borrow_mut()) = Load::Loading;
-            emit(part);
+            self.emit(page, part);
         }
         let (user, period) = (self.user.clone(), self.period);
         let result = api::run(move || fetch(&user, period)).await;
-        if self.generation.get() != generation {
+        if page.strong_count() == 0 || self.generation.get() != generation {
             return None;
         }
         let outcome = match result {
@@ -287,7 +291,7 @@ impl PeriodStats {
                 }
             }
         };
-        emit(part);
+        self.emit(page, part);
         Some(outcome)
     }
 }
