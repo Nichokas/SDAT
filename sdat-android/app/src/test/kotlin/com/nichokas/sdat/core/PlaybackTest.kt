@@ -74,6 +74,17 @@ class PlaybackTest {
         assertEquals(42.0, clampSeek(42.0, 0.0), 1e-9)
     }
 
+    @Test fun seekDefersWhileFetchingUnlessWaitingOrGuestFollowing() {
+        assertEquals(SeekMode.Ignore, seekMode(hasTrack = false, pendingWait = false, fetching = false, liveFollowing = false))
+        assertEquals(SeekMode.Ignore, seekMode(hasTrack = false, pendingWait = false, fetching = true, liveFollowing = false))
+        assertEquals(SeekMode.Ignore, seekMode(hasTrack = true, pendingWait = true, fetching = false, liveFollowing = false))
+        assertEquals(SeekMode.Ignore, seekMode(hasTrack = true, pendingWait = true, fetching = true, liveFollowing = false))
+        assertEquals(SeekMode.Defer, seekMode(hasTrack = true, pendingWait = false, fetching = true, liveFollowing = false))
+        assertEquals(SeekMode.Ignore, seekMode(hasTrack = true, pendingWait = false, fetching = true, liveFollowing = true))
+        assertEquals(SeekMode.Immediate, seekMode(hasTrack = true, pendingWait = false, fetching = false, liveFollowing = false))
+        assertEquals(SeekMode.Immediate, seekMode(hasTrack = true, pendingWait = false, fetching = false, liveFollowing = true))
+    }
+
     @Test fun controllerSeeksToAnotherItemGoThroughTheQueue() {
         assertEquals(Seek.Next, seekAction(Player.COMMAND_SEEK_TO_NEXT, 0, 0))
         assertEquals(Seek.Previous, seekAction(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM, 0, 0))
