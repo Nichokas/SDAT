@@ -2,7 +2,9 @@ package com.nichokas.sdat.core
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
@@ -72,7 +74,7 @@ class StatsTest {
     private val flashes = mutableListOf<String>()
     private val source = FakeSource()
     private var now = 1_000L
-    private fun CoroutineScope.store() = StatsStore(this, source, { flashes += it }, clock = { now })
+    private fun CoroutineScope.store() = StatsStore(this, { source }, { flashes += it }, clock = { now })
 
     @Test fun loadsTheOverviewThenTheRestTopToBottom() = runBlocking {
         val stats = store().period("rj", utcOffsetSecs = 0)
@@ -107,6 +109,39 @@ class StatsTest {
         assertTrue(stats.sections.leaderboard is Load.Ready)
     }
 
+    @Test fun resetStopsAQueuedLoadAndAnOverviewThatFinishesAfterSignOut() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        source.overviewGate = gate
+        val blockedSource = object : StatsSource by source {
+            override suspend fun overview(user: String, period: StatsPeriod) =
+                withContext(NonCancellable) { source.overview(user, period) }
+        }
+        val store = StatsStore(this, { blockedSource }, {})
+        val old = store.period("rj", 0)
+        val running = old.load()!!
+        yield()
+        assertEquals(listOf("overview rj WEEK 0"), source.calls)
+        store.selection = store.selection.earlier()
+        val queued = store.period("rj", 0).load()!!
+
+        store.reset()
+        gate.complete(Unit)
+        running.join()
+        queued.join()
+        assertTrue(running.isCancelled)
+        assertTrue(queued.isCancelled)
+        assertEquals(listOf("overview rj WEEK 0"), source.calls)
+        assertEquals(StatsSections(), old.sections)
+        assertNull(old.reload())
+
+        val fresh = store.period("rj", 0)
+        assertNotSame(old, fresh)
+        source.calls.clear()
+        fresh.load()!!.join()
+        assertEquals(listOf("overview rj WEEK 0") + belowTheOverview, source.calls)
+        assertEquals(Load.Ready(board), fresh.sections.leaderboard)
+    }
+
     @Test fun aFailedOverviewFailsTheRestWithoutAskingForIt() = runBlocking {
         source.overviews += IllegalStateException()
         val stats = store().period("rj", 0)
@@ -123,7 +158,7 @@ class StatsTest {
         assertTrue(stats.sections.leaderboard is Load.Failed)
         assertEquals(Load.Ready(mainstream), stats.sections.mainstream)
         source.calls.clear()
-        stats.reload().join()
+        stats.reload()!!.join()
         assertEquals(listOf("leaderboard"), source.calls)
         assertEquals(Load.Ready(board), stats.sections.leaderboard)
     }
@@ -136,7 +171,7 @@ class StatsTest {
         while ("decades" !in source.calls) yield()
         assertTrue(stats.sections.genres is Load.Failed)
         source.calls.clear()
-        val retry = stats.reload()
+        val retry = stats.reload()!!
         while ("decades" !in source.calls) yield()
         decadesGate.complete(Unit)
         retry.join()
@@ -151,7 +186,7 @@ class StatsTest {
         stats.load()?.join()
         source.calls.clear()
         source.fail("listening")
-        stats.reload(refresh = true).join()
+        stats.reload(refresh = true)!!.join()
         assertEquals(listOf("overview rj WEEK 0") + belowTheOverview, source.calls)
         assertEquals(Load.Ready(listening), stats.sections.listening)
         assertEquals(listOf("Something went wrong. Please try again."), flashes)
@@ -164,11 +199,11 @@ class StatsTest {
         now = 5_000L
         source.overviews += IllegalStateException()
         source.calls.clear()
-        stats.reload(refresh = true).join()
+        stats.reload(refresh = true)!!.join()
         assertEquals(1_000L, stats.sections.updatedAt)
         assertEquals(listOf("overview rj WEEK 0"), source.calls)
         assertEquals(listOf("Something went wrong. Please try again."), flashes)
-        stats.reload(refresh = true).join()
+        stats.reload(refresh = true)!!.join()
         assertEquals(5_000L, stats.sections.updatedAt)
     }
 

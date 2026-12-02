@@ -8,9 +8,10 @@ struct StatsView: View {
         let account = LastFmAccount.shared
         Group {
             if let user = account.name {
-                StatsPageView(user: user, page: store.page(user), selection: $store.selection) { store.retry($0, user) }
-                    .refreshable { await StatsStore.shared.refresh(user) }
-                    .task(id: store.key(for: user)) { StatsStore.shared.ensure(user) }
+                let key = store.key(for: user)
+                StatsPageView(user: user, page: store.page(key), selection: $store.selection) { store.retry($0, key) }
+                    .refreshable { await StatsStore.shared.refresh(key) }
+                    .task(id: key) { StatsStore.shared.ensure(key) }
             } else {
                 StatsConnectView(connecting: account.connecting, error: account.error) { account.connect() }
             }

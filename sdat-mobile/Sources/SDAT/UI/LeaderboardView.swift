@@ -7,12 +7,13 @@ struct LeaderboardView: View {
         @Bindable var store = StatsStore.shared
         Group {
             if let user = LastFmAccount.shared.name {
-                let page = store.page(user)
+                let key = store.key(for: user)
+                let page = store.page(key)
                 LeaderboardPage(state: Self.state(page), selection: $store.selection) {
-                    store.retry(page.overview.isFailed ? .overview : .leaderboard, user)
+                    store.retry(page.overview.isFailed ? .overview : .leaderboard, key)
                 }
-                .refreshable { await StatsStore.shared.refresh(user) }
-                .task(id: store.key(for: user)) { StatsStore.shared.ensure(user) }
+                .refreshable { await StatsStore.shared.refresh(key) }
+                .task(id: key) { StatsStore.shared.ensure(key) }
             }
         }
         .navigationTitle("Friends")

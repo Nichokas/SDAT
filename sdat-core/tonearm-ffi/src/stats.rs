@@ -208,41 +208,47 @@ pub fn lastfm_stats_forget() {
     s::forget();
 }
 
+/// Capture before queuing a page load and use for all of its sections.
+#[uniffi::export]
+pub fn lastfm_stats_generation() -> u64 {
+    s::generation()
+}
+
 /// `user`: the Last.fm name from [`crate::LastFmSession`].
 #[uniffi::export]
-pub async fn lastfm_stats_overview(user: String, period: StatsPeriod) -> Result<StatsOverview, FfiError> {
-    run(move || s::overview(&user, period.into()).map(Into::into)).await
+pub async fn lastfm_stats_overview(generation: u64, user: String, period: StatsPeriod) -> Result<StatsOverview, FfiError> {
+    run(move || s::overview(generation, &user, period.into()).map(Into::into)).await
 }
 
 #[uniffi::export]
-pub async fn lastfm_stats_listening(user: String, period: StatsPeriod) -> Result<StatsListening, FfiError> {
-    run(move || s::listening(&user, period.into()).map(Into::into)).await
+pub async fn lastfm_stats_listening(generation: u64, user: String, period: StatsPeriod) -> Result<StatsListening, FfiError> {
+    run(move || s::listening(generation, &user, period.into()).map(Into::into)).await
 }
 
 #[uniffi::export]
-pub async fn lastfm_stats_genres(user: String, period: StatsPeriod) -> Result<StatsGenres, FfiError> {
-    run(move || s::genres(&user, period.into()).map(Into::into)).await
+pub async fn lastfm_stats_genres(generation: u64, user: String, period: StatsPeriod) -> Result<StatsGenres, FfiError> {
+    run(move || s::genres(generation, &user, period.into()).map(Into::into)).await
 }
 
 #[uniffi::export]
-pub async fn lastfm_stats_discovery(user: String, period: StatsPeriod) -> Result<StatsDiscovery, FfiError> {
-    run(move || s::discovery(&user, period.into()).map(Into::into)).await
+pub async fn lastfm_stats_discovery(generation: u64, user: String, period: StatsPeriod) -> Result<StatsDiscovery, FfiError> {
+    run(move || s::discovery(generation, &user, period.into()).map(Into::into)).await
 }
 
 /// Oldest first, only decades with scrobbles.
 #[uniffi::export]
-pub async fn lastfm_stats_decades(user: String, period: StatsPeriod) -> Result<Vec<Decade>, FfiError> {
-    run(move || s::decades(&user, period.into()).map(map)).await
+pub async fn lastfm_stats_decades(generation: u64, user: String, period: StatsPeriod) -> Result<Vec<Decade>, FfiError> {
+    run(move || s::decades(generation, &user, period.into()).map(map)).await
 }
 
 #[uniffi::export]
-pub async fn lastfm_stats_mainstream(user: String, period: StatsPeriod) -> Result<Mainstream, FfiError> {
-    run(move || s::mainstream(&user, period.into()).map(Into::into)).await
+pub async fn lastfm_stats_mainstream(generation: u64, user: String, period: StatsPeriod) -> Result<Mainstream, FfiError> {
+    run(move || s::mainstream(generation, &user, period.into()).map(Into::into)).await
 }
 
 #[uniffi::export]
-pub async fn lastfm_leaderboard(user: String, period: StatsPeriod) -> Result<Leaderboard, FfiError> {
-    run(move || s::leaderboard(&user, period.into()).map(Into::into)).await
+pub async fn lastfm_leaderboard(generation: u64, user: String, period: StatsPeriod) -> Result<Leaderboard, FfiError> {
+    run(move || s::leaderboard(generation, &user, period.into()).map(Into::into)).await
 }
 
 fn map<A, B: From<A>>(v: Vec<A>) -> Vec<B> {

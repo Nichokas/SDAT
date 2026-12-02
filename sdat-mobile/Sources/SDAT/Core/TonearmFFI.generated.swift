@@ -13696,11 +13696,11 @@ public func shouldScrobble(listenedSecs: UInt64, durationSecs: UInt32) -> Bool  
     )
 })
 }
-public func lastfmLeaderboard(user: String, period: StatsPeriod)async throws  -> Leaderboard  {
+public func lastfmLeaderboard(generation: UInt64, user: String, period: StatsPeriod)async throws  -> Leaderboard  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_tonearm_ffi_fn_func_lastfm_leaderboard(FfiConverterString.lower(user),FfiConverterTypeStatsPeriod_lower(period)
+                uniffi_tonearm_ffi_fn_func_lastfm_leaderboard(FfiConverterUInt64.lower(generation),FfiConverterString.lower(user),FfiConverterTypeStatsPeriod_lower(period)
                 )
             },
             pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
@@ -13713,11 +13713,11 @@ public func lastfmLeaderboard(user: String, period: StatsPeriod)async throws  ->
 /**
  * Oldest first, only decades with scrobbles.
  */
-public func lastfmStatsDecades(user: String, period: StatsPeriod)async throws  -> [Decade]  {
+public func lastfmStatsDecades(generation: UInt64, user: String, period: StatsPeriod)async throws  -> [Decade]  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_tonearm_ffi_fn_func_lastfm_stats_decades(FfiConverterString.lower(user),FfiConverterTypeStatsPeriod_lower(period)
+                uniffi_tonearm_ffi_fn_func_lastfm_stats_decades(FfiConverterUInt64.lower(generation),FfiConverterString.lower(user),FfiConverterTypeStatsPeriod_lower(period)
                 )
             },
             pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
@@ -13727,11 +13727,11 @@ public func lastfmStatsDecades(user: String, period: StatsPeriod)async throws  -
             errorHandler: FfiConverterTypeFfiError_lift
         )
 }
-public func lastfmStatsDiscovery(user: String, period: StatsPeriod)async throws  -> StatsDiscovery  {
+public func lastfmStatsDiscovery(generation: UInt64, user: String, period: StatsPeriod)async throws  -> StatsDiscovery  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_tonearm_ffi_fn_func_lastfm_stats_discovery(FfiConverterString.lower(user),FfiConverterTypeStatsPeriod_lower(period)
+                uniffi_tonearm_ffi_fn_func_lastfm_stats_discovery(FfiConverterUInt64.lower(generation),FfiConverterString.lower(user),FfiConverterTypeStatsPeriod_lower(period)
                 )
             },
             pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
@@ -13750,11 +13750,21 @@ public func lastfmStatsForget()  {try! rustCall() {
     )
 }
 }
-public func lastfmStatsGenres(user: String, period: StatsPeriod)async throws  -> StatsGenres  {
+/**
+ * Capture before queuing a page load and use for all of its sections.
+ */
+public func lastfmStatsGeneration() -> UInt64  {
+    return try!  FfiConverterUInt64.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_func_lastfm_stats_generation(uniffiCallStatus
+    )
+})
+}
+public func lastfmStatsGenres(generation: UInt64, user: String, period: StatsPeriod)async throws  -> StatsGenres  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_tonearm_ffi_fn_func_lastfm_stats_genres(FfiConverterString.lower(user),FfiConverterTypeStatsPeriod_lower(period)
+                uniffi_tonearm_ffi_fn_func_lastfm_stats_genres(FfiConverterUInt64.lower(generation),FfiConverterString.lower(user),FfiConverterTypeStatsPeriod_lower(period)
                 )
             },
             pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
@@ -13764,11 +13774,11 @@ public func lastfmStatsGenres(user: String, period: StatsPeriod)async throws  ->
             errorHandler: FfiConverterTypeFfiError_lift
         )
 }
-public func lastfmStatsListening(user: String, period: StatsPeriod)async throws  -> StatsListening  {
+public func lastfmStatsListening(generation: UInt64, user: String, period: StatsPeriod)async throws  -> StatsListening  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_tonearm_ffi_fn_func_lastfm_stats_listening(FfiConverterString.lower(user),FfiConverterTypeStatsPeriod_lower(period)
+                uniffi_tonearm_ffi_fn_func_lastfm_stats_listening(FfiConverterUInt64.lower(generation),FfiConverterString.lower(user),FfiConverterTypeStatsPeriod_lower(period)
                 )
             },
             pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
@@ -13778,11 +13788,11 @@ public func lastfmStatsListening(user: String, period: StatsPeriod)async throws 
             errorHandler: FfiConverterTypeFfiError_lift
         )
 }
-public func lastfmStatsMainstream(user: String, period: StatsPeriod)async throws  -> Mainstream  {
+public func lastfmStatsMainstream(generation: UInt64, user: String, period: StatsPeriod)async throws  -> Mainstream  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_tonearm_ffi_fn_func_lastfm_stats_mainstream(FfiConverterString.lower(user),FfiConverterTypeStatsPeriod_lower(period)
+                uniffi_tonearm_ffi_fn_func_lastfm_stats_mainstream(FfiConverterUInt64.lower(generation),FfiConverterString.lower(user),FfiConverterTypeStatsPeriod_lower(period)
                 )
             },
             pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
@@ -13807,11 +13817,11 @@ public func lastfmStatsOpen(path: String)  {try! rustCall() {
 /**
  * `user`: the Last.fm name from [`crate::LastFmSession`].
  */
-public func lastfmStatsOverview(user: String, period: StatsPeriod)async throws  -> StatsOverview  {
+public func lastfmStatsOverview(generation: UInt64, user: String, period: StatsPeriod)async throws  -> StatsOverview  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_tonearm_ffi_fn_func_lastfm_stats_overview(FfiConverterString.lower(user),FfiConverterTypeStatsPeriod_lower(period)
+                uniffi_tonearm_ffi_fn_func_lastfm_stats_overview(FfiConverterUInt64.lower(generation),FfiConverterString.lower(user),FfiConverterTypeStatsPeriod_lower(period)
                 )
             },
             pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
@@ -14078,31 +14088,34 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_func_should_scrobble() != 16157) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_func_lastfm_leaderboard() != 24550) {
+    if (uniffi_tonearm_ffi_checksum_func_lastfm_leaderboard() != 22954) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_decades() != 34103) {
+    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_decades() != 6047) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_discovery() != 65422) {
+    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_discovery() != 63936) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_forget() != 6390) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_genres() != 25364) {
+    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_generation() != 40716) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_listening() != 56756) {
+    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_genres() != 47548) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_mainstream() != 60798) {
+    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_listening() != 50792) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_mainstream() != 37134) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_open() != 40456) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_overview() != 55535) {
+    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_overview() != 30273) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_library_transfer() != 58548) {

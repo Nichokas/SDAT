@@ -14,6 +14,8 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import uniffi.tonearm_ffi.Decade
@@ -29,6 +31,7 @@ import uniffi.tonearm_ffi.StatsPeriodKind
 import uniffi.tonearm_ffi.lastfmLeaderboard
 import uniffi.tonearm_ffi.lastfmStatsDecades
 import uniffi.tonearm_ffi.lastfmStatsDiscovery
+import uniffi.tonearm_ffi.lastfmStatsGeneration
 import uniffi.tonearm_ffi.lastfmStatsGenres
 import uniffi.tonearm_ffi.lastfmStatsListening
 import uniffi.tonearm_ffi.lastfmStatsMainstream
@@ -67,14 +70,16 @@ interface StatsSource {
     suspend fun leaderboard(user: String, period: StatsPeriod): Leaderboard
 }
 
-private object LastFmStats : StatsSource {
-    override suspend fun overview(user: String, period: StatsPeriod) = lastfmStatsOverview(user, period)
-    override suspend fun listening(user: String, period: StatsPeriod) = lastfmStatsListening(user, period)
-    override suspend fun genres(user: String, period: StatsPeriod) = lastfmStatsGenres(user, period)
-    override suspend fun discovery(user: String, period: StatsPeriod) = lastfmStatsDiscovery(user, period)
-    override suspend fun decades(user: String, period: StatsPeriod) = lastfmStatsDecades(user, period)
-    override suspend fun mainstream(user: String, period: StatsPeriod) = lastfmStatsMainstream(user, period)
-    override suspend fun leaderboard(user: String, period: StatsPeriod) = lastfmLeaderboard(user, period)
+private class LastFmStats : StatsSource {
+    private val generation = lastfmStatsGeneration()
+
+    override suspend fun overview(user: String, period: StatsPeriod) = lastfmStatsOverview(generation, user, period)
+    override suspend fun listening(user: String, period: StatsPeriod) = lastfmStatsListening(generation, user, period)
+    override suspend fun genres(user: String, period: StatsPeriod) = lastfmStatsGenres(generation, user, period)
+    override suspend fun discovery(user: String, period: StatsPeriod) = lastfmStatsDiscovery(generation, user, period)
+    override suspend fun decades(user: String, period: StatsPeriod) = lastfmStatsDecades(generation, user, period)
+    override suspend fun mainstream(user: String, period: StatsPeriod) = lastfmStatsMainstream(generation, user, period)
+    override suspend fun leaderboard(user: String, period: StatsPeriod) = lastfmLeaderboard(generation, user, period)
 }
 
 /** The period picked on the Stats screen and its leaderboard; [offset] 0 is the current one. */
@@ -105,21 +110,26 @@ class PeriodStats(
     var refreshing by mutableStateOf(false)
         private set
     private var job: Job? = null
+    private var valid = true
 
     /** Does nothing while a load runs. */
     fun load(): Job? = if (job?.isActive == true) null else start(refresh = false)
 
     /** Replaces a running load: the sections load one after the other, so a retry or refresh would wait for all of them. */
-    fun reload(refresh: Boolean = false): Job {
+    fun reload(refresh: Boolean = false): Job? {
         job?.cancel()
         return start(refresh)
     }
 
-    internal fun cancel() {
+    internal fun invalidate() {
+        valid = false
         job?.cancel()
+        sections = StatsSections()
+        refreshing = false
     }
 
-    private fun start(refresh: Boolean): Job {
+    private fun start(refresh: Boolean): Job? {
+        if (!valid) return null
         refreshing = refresh
         return scope.launch {
             try {
@@ -160,6 +170,7 @@ class PeriodStats(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             val message = lastFmMessage(e)
             if (current is Load.Ready) {
                 onRefreshError(message)
@@ -168,24 +179,25 @@ class PeriodStats(
                 Load.Failed(message)
             }
         }
+        currentCoroutineContext().ensureActive()
         set(next)
         return next
     }
 }
 
-/** Every period opened while the app runs stays in memory, so switching back to one shows it at once. */
+/** Every period opened in the current session stays in memory, so switching back to one shows it at once. */
 class StatsStore(
     private val scope: CoroutineScope,
-    private val source: StatsSource,
+    private val source: () -> StatsSource,
     private val onRefreshError: (String) -> Unit,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     var selection by mutableStateOf(StatsSelection())
-    private val periods = mutableMapOf<Triple<String, StatsPeriod, LocalDate>, PeriodStats>()
+    private var periods by mutableStateOf(mutableMapOf<Triple<String, StatsPeriod, LocalDate>, PeriodStats>())
 
     fun reset() {
-        periods.values.forEach(PeriodStats::cancel)
-        periods.clear()
+        periods.values.forEach(PeriodStats::invalidate)
+        periods = mutableMapOf()
         selection = StatsSelection()
     }
 
@@ -197,7 +209,7 @@ class StatsStore(
         val period = StatsPeriod(selection.kind, selection.offset, utcOffsetSecs)
         val today = Instant.ofEpochMilli(clock()).atOffset(ZoneOffset.ofTotalSeconds(utcOffsetSecs)).toLocalDate()
         return periods.getOrPut(Triple(user, period, currentStart(selection.kind, today))) {
-            PeriodStats(user, period, scope, source, onRefreshError, clock)
+            PeriodStats(user, period, scope, source(), onRefreshError, clock)
         }
     }
 
@@ -208,7 +220,7 @@ class StatsStore(
     }
 }
 
-val Stats: StatsStore by lazy { StatsStore(MainScope(), LastFmStats, Chrome::flash) }
+val Stats: StatsStore by lazy { StatsStore(MainScope(), ::LastFmStats, Chrome::flash) }
 
 fun localUtcOffset(): Int = ZoneId.systemDefault().rules.getOffset(Instant.now()).totalSeconds
 

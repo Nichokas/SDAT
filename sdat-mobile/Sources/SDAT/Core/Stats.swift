@@ -37,6 +37,7 @@ final class StatsStore {
 
     var selection = StatsSelection()
     private(set) var pages: [Key: StatsPage] = [:]
+    private var generation: UInt64 = 0
     /// The newest request per page and section: an older one, or one from before `reset()`, publishes nothing.
     @ObservationIgnored private var latest: [Key: [PartialKeyPath<StatsPage>: Int]] = [:]
     /// The newest run per page: a run started before a refresh or `reset()` stops starting sections.
@@ -46,9 +47,10 @@ final class StatsStore {
     /// `start` is when the current period began: an offset names a different week, month or year once
     /// a new one begins.
     struct Key: Hashable {
-        var user: String
-        var selection: StatsSelection
-        var start: Date
+        let user: String
+        let selection: StatsSelection
+        let start: Date
+        let generation: UInt64
     }
 
     func key(for user: String) -> Key {
@@ -61,28 +63,28 @@ final class StatsStore {
         case .year: .year
         }
         let start = calendar.dateInterval(of: unit, for: Date())?.start ?? .distantPast
-        return Key(user: user, selection: selection, start: start)
+        return Key(user: user, selection: selection, start: start, generation: generation)
     }
 
-    func page(_ user: String) -> StatsPage { pages[key(for: user)] ?? StatsPage() }
+    func page(_ key: Key) -> StatsPage { pages[key] ?? StatsPage() }
 
     /// Starts loading the selected period unless it is loaded or loading.
-    func ensure(_ user: String) {
-        let key = self.key(for: user)
+    func ensure(_ key: Key) {
+        guard key.generation == generation else { return }
         if let p = pages[key], !p.overview.isFailed { return }
         pages[key] = StatsPage()
         Task { await run(key) }
     }
 
     /// Loads the selected period again, keeping what is shown until each answer arrives.
-    func refresh(_ user: String) async {
-        let key = self.key(for: user)
+    func refresh(_ key: Key) async {
+        guard key.generation == generation else { return }
         if pages[key] == nil { pages[key] = StatsPage() }
         await run(key)
     }
 
-    func retry(_ section: StatsSection, _ user: String) {
-        let key = self.key(for: user)
+    func retry(_ section: StatsSection, _ key: Key) {
+        guard key.generation == generation else { return }
         if section == .overview {
             pages[key] = StatsPage()
             Task { await run(key) }
@@ -92,6 +94,7 @@ final class StatsStore {
     }
 
     func reset() {
+        generation &+= 1
         latest = [:]
         runs = [:]
         pages = [:]
@@ -103,7 +106,7 @@ final class StatsStore {
     private func run(_ key: Key) async {
         requests &+= 1
         let id = requests
-        guard await load(.overview, key) else { return }
+        guard await load(.overview, key), key.generation == generation else { return }
         // Claimed only now, so that a refresh whose overview fails leaves the run it interrupted going.
         runs[key] = id
         pages[key]?.updatedAt = Date()
@@ -115,19 +118,20 @@ final class StatsStore {
 
     private func load(_ section: StatsSection, _ key: Key, fromScratch: Bool = false) async -> Bool {
         switch section {
-        case .overview: return await fetch(key, \.overview, fromScratch, lastfmStatsOverview(user:period:))
-        case .listening: return await fetch(key, \.listening, fromScratch, lastfmStatsListening(user:period:))
-        case .genres: return await fetch(key, \.genres, fromScratch, lastfmStatsGenres(user:period:))
-        case .discovery: return await fetch(key, \.discovery, fromScratch, lastfmStatsDiscovery(user:period:))
-        case .decades: return await fetch(key, \.decades, fromScratch, lastfmStatsDecades(user:period:))
-        case .mainstream: return await fetch(key, \.mainstream, fromScratch, lastfmStatsMainstream(user:period:))
-        case .leaderboard: return await fetch(key, \.leaderboard, fromScratch, lastfmLeaderboard(user:period:))
+        case .overview: return await fetch(key, \.overview, fromScratch, lastfmStatsOverview(generation:user:period:))
+        case .listening: return await fetch(key, \.listening, fromScratch, lastfmStatsListening(generation:user:period:))
+        case .genres: return await fetch(key, \.genres, fromScratch, lastfmStatsGenres(generation:user:period:))
+        case .discovery: return await fetch(key, \.discovery, fromScratch, lastfmStatsDiscovery(generation:user:period:))
+        case .decades: return await fetch(key, \.decades, fromScratch, lastfmStatsDecades(generation:user:period:))
+        case .mainstream: return await fetch(key, \.mainstream, fromScratch, lastfmStatsMainstream(generation:user:period:))
+        case .leaderboard: return await fetch(key, \.leaderboard, fromScratch, lastfmLeaderboard(generation:user:period:))
         }
     }
 
     /// Stores the answer in `section`. A failed refresh keeps the data already shown and flashes the error.
     private func fetch<T>(_ key: Key, _ section: WritableKeyPath<StatsPage, Load<T>>, _ fromScratch: Bool,
-                          _ call: (String, StatsPeriod) async throws -> T) async -> Bool {
+                          _ call: (UInt64, String, StatsPeriod) async throws -> T) async -> Bool {
+        guard key.generation == generation else { return false }
         if fromScratch { pages[key]?[keyPath: section] = .loading }
         requests &+= 1
         let request = requests
@@ -135,7 +139,7 @@ final class StatsStore {
         let period = StatsPeriod(kind: key.selection.kind, offset: key.selection.offset,
                                  utcOffsetSecs: Int32(TimeZone.current.secondsFromGMT()))
         do {
-            let value = try await call(key.user, period)
+            let value = try await call(lastfmStatsGeneration(), key.user, period)
             guard latest[key]?[section] == request else { return false }
             pages[key, default: StatsPage()][keyPath: section] = .loaded(value)
             return true

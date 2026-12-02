@@ -179,6 +179,7 @@ enum Outcome {
 struct PeriodStats {
     user: String,
     period: Period,
+    account_generation: u64,
     sections: RefCell<Sections>,
     /// Bumped by every load, so a replaced load stops at its next step.
     generation: Cell<u64>,
@@ -244,17 +245,21 @@ impl PeriodStats {
         }
     }
 
-    /// `None` when the page was dropped or a newer load replaced this one.
+    fn owns_load(&self, generation: u64, page: &Weak<Page>) -> bool {
+        page.strong_count() != 0 && self.generation.get() == generation && self.account_generation == stats::generation()
+    }
+
+    /// `None` when this load no longer owns the page.
     async fn step<T: Send + 'static>(
         self: &Rc<Self>,
         generation: u64,
         refresh: bool,
         part: Part,
         slot: fn(&mut Sections) -> &mut Load<T>,
-        fetch: fn(&str, Period) -> tonearm_core::CoreResult<T>,
+        fetch: fn(u64, &str, Period) -> tonearm_core::CoreResult<T>,
         page: &Weak<Page>,
     ) -> Option<Outcome> {
-        if page.strong_count() == 0 || self.generation.get() != generation {
+        if !self.owns_load(generation, page) {
             return None;
         }
         let ready = slot(&mut self.sections.borrow_mut()).ready().is_some();
@@ -265,9 +270,9 @@ impl PeriodStats {
             *slot(&mut self.sections.borrow_mut()) = Load::Loading;
             self.emit(page, part);
         }
-        let (user, period) = (self.user.clone(), self.period);
-        let result = api::run(move || fetch(&user, period)).await;
-        if page.strong_count() == 0 || self.generation.get() != generation {
+        let (account_generation, user, period) = (self.account_generation, self.user.clone(), self.period);
+        let result = api::run(move || fetch(account_generation, &user, period)).await;
+        if !self.owns_load(generation, page) {
             return None;
         }
         let outcome = match result {
@@ -374,6 +379,7 @@ type PeriodKey = (Selection, i32, NaiveDate);
 struct Page {
     widget: adw::BreakpointBin,
     user: String,
+    account_generation: u64,
     selection: Cell<Selection>,
     /// Every period opened stays in memory, so switching back to one shows it at once.
     periods: RefCell<Vec<(PeriodKey, Rc<PeriodStats>)>>,
@@ -411,6 +417,7 @@ fn column(children: &[&gtk::Widget]) -> gtk::Box {
 
 impl Page {
     fn new(user: String) -> Rc<Self> {
+        let account_generation = stats::generation();
         let header = Self::header();
         let bin = adw::Bin::new;
         let slots = Slots {
@@ -474,6 +481,7 @@ impl Page {
         let page = Rc::new(Self {
             widget,
             user,
+            account_generation,
             selection: Cell::new(Selection { kind: PeriodKind::Week, offset: 0 }),
             periods: RefCell::default(),
             rank_by: Cell::new(RankBy::Scrobbles),
@@ -584,6 +592,7 @@ impl Page {
         let stats = Rc::new(PeriodStats {
             user: self.user.clone(),
             period,
+            account_generation: self.account_generation,
             sections: RefCell::default(),
             generation: Cell::new(0),
             running: Cell::new(false),
