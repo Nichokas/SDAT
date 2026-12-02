@@ -738,6 +738,7 @@ pub mod tests {
 
     #[test]
     fn a_range_is_kept_only_today_while_late_scrobbles_can_reach_it() {
+        let _alone = alone();
         let now = now_unix();
         let ended = |ago: i64| days_for(Range { from: now - ago - 7 * 86_400, to: now - ago });
         let running = days_for(Range { from: now - 86_400, to: now + 86_400 });
