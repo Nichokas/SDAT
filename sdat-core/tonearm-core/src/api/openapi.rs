@@ -120,6 +120,7 @@ impl<'de> Deserialize<'de> for IncludedObjects {
 pub const OBJECT_TYPE_ALBUMS: &str = "albums";
 pub const OBJECT_TYPE_ARTISTS: &str = "artists";
 pub const OBJECT_TYPE_ARTWORKS: &str = "artworks";
+pub const OBJECT_TYPE_GENRES: &str = "genres";
 pub const OBJECT_TYPE_LYRICS: &str = "lyrics";
 pub const OBJECT_TYPE_PLAYLISTS: &str = "playlists";
 pub const OBJECT_TYPE_TRACKS: &str = "tracks";
@@ -165,6 +166,9 @@ impl IncludedObjects {
     }
     pub fn tracks(&self, rels: &[Relationship]) -> Vec<Track> {
         self.wrap(rels, OBJECT_TYPE_TRACKS)
+    }
+    pub fn plain_genres(&self, rels: &[Relationship]) -> Vec<GenreData> {
+        self.plain(rels, OBJECT_TYPE_GENRES)
     }
     pub fn plain_lyrics(&self, rels: &[Relationship]) -> Vec<LyricsData> {
         self.plain(rels, OBJECT_TYPE_LYRICS)
@@ -390,6 +394,21 @@ impl Artworks {
     }
 }
 
+// ---------- genres ----------
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct GenreData {
+    pub attributes: GenreAttributes,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GenreAttributes {
+    pub genre_name: String,
+}
+
 // ---------- lyrics ----------
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -537,6 +556,7 @@ pub struct TrackAttributes {
 pub struct TrackRelationships {
     pub albums: Relationships,
     pub artists: Relationships,
+    pub genres: Relationships,
     pub lyrics: Relationships,
     pub radio: Relationships,
     pub similar_tracks: Relationships,

@@ -19,6 +19,7 @@ pub mod discover;
 pub mod explore;
 mod http;
 pub mod error;
+pub mod genres;
 pub mod handoff;
 pub mod i18n;
 pub mod lastfm_stats;

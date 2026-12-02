@@ -3,6 +3,7 @@
 use crate::error::{bail, CoreError, CoreResult as Result};
 
 use crate::api::{self, openapi};
+use crate::genres::{FavouriteTrack, resolve_favourite_tracks};
 use crate::sort::{AlbumSort, ArtistSort, CollectionKey, Order, PlaylistSort, TrackSort};
 use crate::model::{Track, track_from_openapi, Album, album_from_openapi, AlbumInfo, album_info_from_openapi, Artist, artist_page_from_v2, ArtistInfo, artist_from_openapi, Playlist, playlist_from_openapi, PlaylistInfo, playlist_info_from_openapi, TrackManifest, TrackQuality, manifest_from_openapi};
 
@@ -177,6 +178,13 @@ fn collection<T: Clone + 'static, K: CollectionKey + Send + Sync + 'static>(
 /// Newest favourites first.
 pub fn user_collection_tracks(user_id: &str) -> Paginator<Track> {
     collection(user_id, Order::<TrackSort>::default(), &["items.artists", "items.albums.coverArt"], resolve_tracks)
+}
+
+pub(crate) const FAVOURITE_TRACK_INCLUDES: [&str; 3] = ["items.artists", "items.albums.coverArt", "items.genres"];
+
+/// Favourite tracks with their genres; [`crate::genres::tally`] counts the ones loaded so far.
+pub fn favourite_tracks(user_id: &str, order: Order<TrackSort>) -> Paginator<FavouriteTrack> {
+    collection(user_id, order, &FAVOURITE_TRACK_INCLUDES, resolve_favourite_tracks)
 }
 
 pub fn user_collection_albums(user_id: &str, order: Order<AlbumSort>) -> Paginator<Album> {
