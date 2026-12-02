@@ -32,6 +32,9 @@ global_signal!(pub fn phase() -> State<Phase> = State::new(Phase::Idle));
 // Guest playback control: the host's toggle while hosting, the host's
 // permission while listening. Off otherwise.
 global_signal!(pub fn guest_control() -> State<bool> = State::new(false));
+// The other side is out of reach (see `state::peer_offline`): user playback
+// controls pause on both ends. Independent of `guest_control`.
+global_signal!(pub fn peer_offline() -> State<bool> = State::new(false));
 
 enum Session {
     Host(Arc<LiveHost>),
@@ -78,6 +81,8 @@ thread_local! {
     /// Guest: enqueue chunks paced against the command budget (`true`: Play Next).
     static OUTBOX: RefCell<Outbox<(GuestCommand, bool)>> = RefCell::new(Outbox::default());
     static OUTBOX_BUSY: Cell<bool> = const { Cell::new(false) };
+    /// Host: the core's last report that a joined guest can't be reached.
+    static PEERS_UNREACHABLE: Cell<bool> = const { Cell::new(false) };
     #[cfg(test)]
     static TEST_GUEST: Cell<Option<bool>> = const { Cell::new(None) };
     #[cfg(test)]
@@ -169,6 +174,10 @@ fn on_event(ev: &LiveEvent) {
             return;
         }
         LiveEvent::Guest(GuestEvent::ControlChanged(allowed)) if guest().is_some() => guest_control().set(*allowed),
+        LiveEvent::PeersUnreachable(unreachable) if host().is_some() => {
+            PEERS_UNREACHABLE.with(|p| p.set(*unreachable));
+            refresh_peer_offline();
+        }
         _ => {}
     }
     let current = phase().get();
@@ -197,6 +206,38 @@ fn on_event(ev: &LiveEvent) {
 /// disclose the user's full name.
 fn display_name() -> String {
     glib::user_name().to_string_lossy().trim().to_string()
+}
+
+/// Keeps [`peer_offline`] in step with the session phase and the OS network.
+pub fn init() {
+    phase().on_lazy(|_| {
+        refresh_peer_offline();
+        CONTINUE
+    });
+    crate::connectivity::online().on_lazy(|_| {
+        refresh_peer_offline();
+        CONTINUE
+    });
+}
+
+fn refresh_peer_offline() {
+    let offline = state::peer_offline(&phase().get(), PEERS_UNREACHABLE.with(Cell::get), crate::connectivity::online().get());
+    if peer_offline().get() != offline {
+        peer_offline().set(offline);
+        if !offline && HOST_ENQUEUE.with(|q| !q.borrow().is_empty()) {
+            pump_host_enqueue();
+        }
+    }
+}
+
+/// `true`, with a toast, while the peer is out of reach: user playback
+/// controls wait until both devices reconnect.
+pub fn refuses_offline() -> bool {
+    if !peer_offline().get() {
+        return false;
+    }
+    player::toasts().notify(&tr("Controls are paused until both devices reconnect"));
+    true
 }
 
 // ---------------------------------------------------------------- lifecycle
@@ -293,6 +334,7 @@ fn teardown() {
     player::invalidate_play_next();
     let was_guest = matches!(SESSION.with(|s| s.borrow_mut().take()), Some(Session::Guest(_))) || phase().get().is_guest();
     CURRENT_ITEM.with(|c| c.borrow_mut().take());
+    PEERS_UNREACHABLE.with(|p| p.set(false));
     if guest_control().get() {
         guest_control().set(false);
     }
@@ -335,6 +377,17 @@ fn apply_guest_command(c: &HostCommand) {
     if !h.guest_control() {
         return;
     }
+    if let GuestCommand::Enqueue { track_ids } = &c.cmd {
+        log::info!("applying a Listen Together guest command peer={} cmd={:?}", c.peer, c.cmd);
+        // A Play Next takes its place in line now, like the host's own; pumping defers while peer_offline.
+        let ticket = c.next.then(player::play_next_ticket);
+        HOST_ENQUEUE.with(|q| q.borrow_mut().push_back((current_generation(), track_ids.clone(), ticket)));
+        pump_host_enqueue();
+        return;
+    }
+    if peer_offline().get() {
+        return;
+    }
     log::info!("applying a Listen Together guest command peer={} cmd={:?}", c.peer, c.cmd);
     match &c.cmd {
         GuestCommand::Play => player::play(),
@@ -344,13 +397,7 @@ fn apply_guest_command(c: &HostCommand) {
         GuestCommand::Seek { position_ms } => {
             let _ = player::seek_to_position(Duration::from_millis(u64::try_from(*position_ms).unwrap_or(0)), true);
         }
-        GuestCommand::Enqueue { track_ids } => {
-            // A Play Next takes its place in line now, like the host's own.
-            let ticket = c.next.then(player::play_next_ticket);
-            HOST_ENQUEUE.with(|q| q.borrow_mut().push_back((current_generation(), track_ids.clone(), ticket)));
-            pump_host_enqueue();
-        }
-        GuestCommand::Unknown => {}
+        GuestCommand::Enqueue { .. } | GuestCommand::Unknown => {}
     }
 }
 
@@ -362,27 +409,51 @@ pub(crate) fn guest_request_still_valid(generation: u64) -> bool {
 
 /// Host: fetches queued guest tracks one at a time, so they land in the
 /// order they were sent and a busy guest can't flood the API workers, and
-/// drops them once the session ends or control is turned off.
+/// drops them once the session ends or control is turned off. Pauses without
+/// discarding accepted tracks while a peer is temporarily unreachable.
 fn pump_host_enqueue() {
-    if HOST_ENQUEUE_BUSY.with(|b| b.replace(true)) {
+    if peer_offline().get() || HOST_ENQUEUE_BUSY.with(|b| b.replace(true)) {
         return;
     }
     glib::spawn_future_local(async {
-        while let Some((generation, ids, ticket)) = HOST_ENQUEUE.with(|q| q.borrow_mut().pop_front()) {
+        loop {
+            if peer_offline().get() {
+                break;
+            }
+            let Some((generation, ids, mut ticket)) = HOST_ENQUEUE.with(|q| q.borrow_mut().pop_front()) else {
+                break;
+            };
             let mut tracks = Vec::new();
-            for id in ids {
+            let mut deferred = false;
+            for (idx, id) in ids.iter().enumerate() {
                 if !guest_request_still_valid(generation) {
                     break;
                 }
+                if peer_offline().get() {
+                    let rest = if ticket.is_some() { ids.clone() } else { ids[idx..].to_vec() };
+                    HOST_ENQUEUE.with(|q| q.borrow_mut().push_front((generation, rest, ticket.take())));
+                    deferred = true;
+                    break;
+                }
                 let fetch_id = id.clone();
-                match crate::api::run(move || crate::service::get_track(&fetch_id)).await {
+                let res = crate::api::run(move || crate::service::get_track(&fetch_id)).await;
+                if peer_offline().get() {
+                    let rest = if ticket.is_some() { ids.clone() } else { ids[idx..].to_vec() };
+                    HOST_ENQUEUE.with(|q| q.borrow_mut().push_front((generation, rest, ticket.take())));
+                    deferred = true;
+                    break;
+                }
+                match res {
                     Ok(track) if ticket.is_some() => tracks.push(track),
                     Ok(track) if guest_request_still_valid(generation) => player::add_tracklist_to_user_queue(vec![track]),
                     Ok(_) => {}
                     Err(e) => log::warn!("failed to queue a guest track id={id} error={e}"),
                 }
             }
-            if let Some(ticket) = ticket {
+            if deferred {
+                break;
+            }
+            if let Some(ticket) = ticket.take() {
                 // Completed even when dropped, so later Play Next requests aren't held up.
                 player::complete_play_next(ticket, tracks, Some(generation));
             }
@@ -570,6 +641,9 @@ pub fn playback_failed(track: Option<&str>) -> bool {
 
 /// UI play/pause. Guests ask the host (or are refused).
 pub fn user_play_pause() {
+    if refuses_offline() {
+        return;
+    }
     let playing = guest().and_then(|g| g.target(0)).is_some_and(|t| t.playing);
     if !run(route_play_pause(is_guest(), guest_control().get(), playing)) {
         player::play_pause();
@@ -577,18 +651,27 @@ pub fn user_play_pause() {
 }
 
 pub fn user_play() {
+    if refuses_offline() {
+        return;
+    }
     if !run(route(is_guest(), guest_control().get(), GuestCommand::Play)) {
         player::play();
     }
 }
 
 pub fn user_pause() {
+    if refuses_offline() {
+        return;
+    }
     if !run(route(is_guest(), guest_control().get(), GuestCommand::Pause)) {
         player::pause();
     }
 }
 
 pub fn user_next() {
+    if refuses_offline() {
+        return;
+    }
     if !run(route(is_guest(), guest_control().get(), GuestCommand::Next)) {
         player::next();
     }
@@ -597,6 +680,9 @@ pub fn user_next() {
 /// UI seek. Guests with control ask the host (it moves everyone at once);
 /// `true` when handled here, `false` when the caller should seek locally.
 pub fn user_seek(to: Duration) -> bool {
+    if refuses_offline() {
+        return true;
+    }
     let ms = i64::try_from(to.as_millis()).unwrap_or(i64::MAX);
     if is_guest() && guest_control().get() && !guest().is_some_and(|g| g.host_supports_seek()) {
         player::toasts().notify(&tr("The host's app is too old to seek for everyone"));
@@ -616,6 +702,9 @@ pub fn host_track() -> Option<(u64, String)> {
 /// position, not the local one (which may differ by the accepted drift).
 #[cfg(unix)]
 pub fn user_seek_by(offset_ms: i64) -> bool {
+    if refuses_offline() {
+        return true;
+    }
     if !is_guest() {
         return false;
     }
@@ -627,21 +716,24 @@ pub fn user_seek_by(offset_ms: i64) -> bool {
     user_seek(Duration::from_millis(u64::try_from(t.position_ms.saturating_add(offset_ms)).unwrap_or(0)))
 }
 
-/// Actions guests can never take (previous, stop, shuffle, repeat):
-/// `true` when refused.
+/// Actions guests can never take (previous, stop, shuffle, repeat), and
+/// nobody takes while the peer is out of reach: `true` when refused.
 pub fn guest_refuses() -> bool {
-    is_guest() && run(Route::Locked)
+    refuses_offline() || (is_guest() && run(Route::Locked))
 }
 
 /// UI "add to queue". Guests send the track ids to the host in chunks the
 /// protocol accepts; `false` means act locally.
 pub fn user_enqueue(track_ids: &[String]) -> bool {
-    send_enqueue(track_ids, false)
+    refuses_offline() || send_enqueue(track_ids, false)
 }
 
 /// UI "play next". Like [`user_enqueue`], but the host plays the tracks
 /// after the current one; a host without Play Next appends them instead.
 pub fn user_play_next(track_ids: &[String]) -> bool {
+    if refuses_offline() {
+        return true;
+    }
     if is_guest() && guest_control().get() && !guest().is_some_and(|g| g.host_supports_play_next()) {
         player::toasts().notify(&tr("The host's app is too old for Play Next, added to the end of the queue"));
     }

@@ -31,9 +31,11 @@ pub const ALPN: &[u8] = b"sdat-live/1";
 pub const MAX_QUEUE: usize = 500;
 /// Maximum size of one encoded message.
 pub const MAX_FRAME: usize = 64 * 1024;
-/// Host heartbeat period, silent-stream reconnect trigger, and give-up timeouts.
+/// Host heartbeat period, silent-stream reconnect trigger, peer-silence threshold, and give-up timeouts.
 pub const HEARTBEAT_NS: i64 = 2_000_000_000;
 pub const SILENT_RECONNECT_NS: i64 = 5_000_000_000;
+/// Host considers a joined guest unreachable after this long without any message (> 2x guest ping interval).
+pub const PEER_SILENT_NS: i64 = 7_000_000_000;
 pub const JOIN_TIMEOUT_NS: i64 = 15_000_000_000;
 pub const HOST_TIMEOUT_NS: i64 = 120_000_000_000;
 

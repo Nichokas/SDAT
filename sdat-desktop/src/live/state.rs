@@ -65,6 +65,18 @@ pub fn apply_event(phase: &Phase, ev: &LiveEvent) -> Option<Phase> {
     }
 }
 
+/// The other side is out of reach, so user playback controls pause on both
+/// ends until it is back. Never outside a session and never for a host still
+/// waiting for its first guest; independent of guest control.
+pub fn peer_offline(phase: &Phase, peers_unreachable: bool, online: bool) -> bool {
+    match phase {
+        Phase::Reconnecting { .. } => true,
+        Phase::Listening { .. } => !online,
+        Phase::Hosting { guests, .. } => peers_unreachable || (!online && !guests.is_empty()),
+        _ => false,
+    }
+}
+
 /// Message shown when a session is over.
 pub fn ended_message(e: &Ended) -> String {
     match e {
@@ -149,6 +161,33 @@ mod tests {
         assert!(Phase::Joining.is_guest());
         assert!(!Phase::Ended(Ended::Failed).is_active());
         assert!(!Phase::Idle.is_guest() && !Phase::Idle.is_host());
+    }
+
+    #[test]
+    fn offline_outside_a_session_never_locks() {
+        for p in [Phase::Idle, Phase::Starting, Phase::Joining, Phase::Ended(Ended::Lost)] {
+            assert!(!peer_offline(&p, true, false), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn host_waiting_for_its_first_guest_stays_unlocked_offline() {
+        assert!(!peer_offline(&hosting(&[]), false, false));
+    }
+
+    #[test]
+    fn host_locks_while_a_guest_is_unreachable() {
+        assert!(peer_offline(&hosting(&[]), true, true), "a dropped guest in reconnect grace");
+        assert!(peer_offline(&hosting(&["Ana"]), false, false));
+        assert!(!peer_offline(&hosting(&["Ana"]), false, true));
+    }
+
+    #[test]
+    fn guest_locks_while_reconnecting_or_offline() {
+        let host = "Ana".to_string();
+        assert!(peer_offline(&Phase::Reconnecting { host: host.clone() }, false, true));
+        assert!(peer_offline(&Phase::Listening { host: host.clone() }, false, false));
+        assert!(!peer_offline(&Phase::Listening { host }, false, true));
     }
 
     #[test]

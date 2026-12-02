@@ -52,8 +52,8 @@ object Live {
         private set
     var hostName by mutableStateOf("")
         private set
-    var reconnecting by mutableStateOf(false)
-        private set
+    private var reach by mutableStateOf(LiveReach())
+    val reconnecting get() = reach.reconnecting
     /** Guest view of the host's queue. */
     var upNext by mutableStateOf(emptyList<LiveRow>())
         private set
@@ -139,13 +139,28 @@ object Live {
         upNextFailedAt = 0L
         refreshUpNext()
         player.refreshLiveCache()
+        resumeDeferredWork()
+    }
+
+    internal fun resumeDeferredWork() {
+        if (peerOffline) return
+        if (hostEnqueue.isNotEmpty() && host?.guestControl() == true) pumpHostEnqueue()
     }
 
     val active get() = mode.active
     /** Reads [mode], so the UI follows it. */
     val isGuest get() = mode == LiveMode.Joining || mode == LiveMode.Joined
-    /** A guest who may not play/pause, skip or add songs right now. */
-    val playbackLocked get() = isGuest && !guestControl
+    /** The other side is out of reach (see [LiveReach.peerOffline]); independent of [guestControl]. */
+    val peerOffline get() = reach.peerOffline(mode, Connectivity.online, guests.isNotEmpty())
+    /** May not play/pause, skip, seek or add songs right now. */
+    val playbackLocked get() = controlsLocked(isGuest, guestControl, peerOffline)
+
+    /** True, with a notice, while the peer is out of reach: user controls wait until both devices reconnect. */
+    fun refusesOffline(): Boolean {
+        if (!peerOffline) return false
+        Chrome.flash("Controls are paused until both devices reconnect")
+        return true
+    }
 
     // Lifecycle
 
@@ -257,7 +272,7 @@ object Live {
         invite = null
         guests = emptyList()
         upNext = emptyList()
-        reconnecting = false
+        reach = LiveReach()
         mode = m
     }
 
@@ -274,21 +289,21 @@ object Live {
 
     private fun handle(u: LiveUpdate, gen: Int) {
         if (gen != generation || host == null && guest == null) return
+        reach = reach.after(u)
         when (u) {
             is LiveUpdate.Guests -> guests = u.guests
             is LiveUpdate.Joined -> {
                 hostName = u.hostName
-                reconnecting = false
                 upNextFailedAt = 0L
                 follower?.onNetworkRestored()
                 refreshUpNext()
             }
             LiveUpdate.QueueChanged -> refreshUpNext()
-            LiveUpdate.PlaybackChanged -> reconnecting = false
-            LiveUpdate.Reconnecting -> reconnecting = true
+            LiveUpdate.PlaybackChanged, LiveUpdate.Reconnecting, is LiveUpdate.PeersUnreachable -> {}
             is LiveUpdate.Ended -> return finish(mode.after(u))
         }
         mode = mode.after(u)
+        if (u is LiveUpdate.PeersUnreachable || u is LiveUpdate.Guests) resumeDeferredWork()
         if (mode == LiveMode.Joined && (u is LiveUpdate.Joined || u == LiveUpdate.PlaybackChanged)) {
             if (u == LiveUpdate.PlaybackChanged) refreshUpNext()
             follower?.tick()
@@ -314,6 +329,13 @@ object Live {
     /** Host: applies an accepted guest command through the normal player path; the host tick publishes the result. */
     private fun guestCommand(cmd: LiveCommand, gen: Int) {
         if (gen != generation || host?.guestControl() != true) return
+        if (cmd is LiveCommand.Enqueue) {
+            // Queue requests defer inside hostEnqueue while peerOffline instead of being lost.
+            cmd.trackIds.forEach { hostEnqueue.addLast(it to false) }
+            pumpHostEnqueue()
+            return
+        }
+        if (peerOffline) return
         when (cmd) {
             LiveCommand.Play -> {
                 if (!player.playing) player.toggle()
@@ -331,14 +353,11 @@ object Live {
                 player.seek(maxOf(cmd.positionMs, 0) / 1000.0)
                 hostTick()
             }
-            is LiveCommand.Enqueue -> {
-                cmd.trackIds.forEach { hostEnqueue.addLast(it to false) }
-                pumpHostEnqueue()
-            }
+            is LiveCommand.Enqueue -> {}
         }
     }
 
-    /** Host: a guest's Play Next (accepted only while control is on). */
+    /** Host: a guest's Play Next (accepted only while control is on; defers while peerOffline). */
     private fun guestPlayNext(ids: List<String>, gen: Int) {
         if (gen != generation || host?.guestControl() != true) return
         ids.forEach { hostEnqueue.addLast(it to true) }
@@ -352,24 +371,33 @@ object Live {
     }
 
     private fun pumpHostEnqueue() {
-        if (hostEnqueueJob != null) return
+        if (peerOffline || hostEnqueueJob != null) return
         val s = session ?: return
         hostEnqueueJob = s.launch {
-            while (hostEnqueue.isNotEmpty()) {
-                val (id, next) = hostEnqueue.removeFirst()
-                val track = resolve(id) ?: continue
-                val h = host?.takeIf { it.guestControl() } ?: continue
-                if (next) {
-                    // Publish before asking (playback may have moved on) and after inserting, so the core's Play Next
-                    // run matches the queue.
-                    hostTick()
-                    player.insertUpNext(track, h.playNextOffset(listOf(id)).toInt())
-                    hostTick()
-                } else {
-                    player.addToQueue(listOf(track))
+            try {
+                while (hostEnqueue.isNotEmpty()) {
+                    if (peerOffline) break
+                    val (id, next) = hostEnqueue.removeFirst()
+                    val track = resolve(id)
+                    if (peerOffline) {
+                        hostEnqueue.addFirst(id to next)
+                        break
+                    }
+                    val resolved = track ?: continue
+                    val h = host?.takeIf { it.guestControl() } ?: continue
+                    if (next) {
+                        // Publish before asking (playback may have moved on) and after inserting, so the core's Play Next
+                        // run matches the queue.
+                        hostTick()
+                        player.insertUpNext(resolved, h.playNextOffset(listOf(id)).toInt())
+                        hostTick()
+                    } else {
+                        player.addToQueue(listOf(resolved))
+                    }
                 }
+            } finally {
+                hostEnqueueJob = null
             }
-            hostEnqueueJob = null
         }
     }
 
@@ -390,6 +418,7 @@ object Live {
 
     /** Play/pause from the UI or the media notification. */
     fun userToggle() {
+        if (refusesOffline()) return
         val hostPlaying = hostPlaying()
         if (hostPlaying && resumeLocally()) return
         val handled = if (hostPlaying) route(LiveCommand.Pause) else requestPlay()
@@ -397,15 +426,18 @@ object Live {
     }
 
     fun userPlay() {
+        if (refusesOffline()) return
         if (hostPlaying() && resumeLocally()) return
         if (!requestPlay() && !player.playing) player.toggle()
     }
 
     fun userPause() {
+        if (refusesOffline()) return
         if (!route(LiveCommand.Pause) && player.playing) player.toggle()
     }
 
     fun userNext() {
+        if (refusesOffline()) return
         if (!route(LiveCommand.Next)) player.next()
     }
 
@@ -425,6 +457,7 @@ object Live {
 
     /** Guests with control ask the host, which moves everyone at once; false: seek locally. */
     fun userSeek(secs: Double): Boolean {
+        if (refusesOffline()) return true
         val g = guest
         if (g != null && guestControl && !g.hostSupportsSeek()) {
             Chrome.flash("The host's app is too old to seek for everyone")
@@ -433,14 +466,15 @@ object Live {
         return route(LiveCommand.Seek((maxOf(secs, 0.0) * 1000).toLong()))
     }
 
-    /** Previous track: guests always follow the host. */
-    fun guestRefuses() = guest != null && refuse()
+    /** Previous track or a local play: guests always follow the host, and nobody changes playback while the peer is out of reach. */
+    fun guestRefuses() = refusesOffline() || guest != null && refuse()
 
     /** "Add to Queue": guests ask the host to append the songs; false: queue locally. */
-    fun userEnqueue(tracks: List<Track>) = send(tracks, next = false, "Sent to the host's queue")
+    fun userEnqueue(tracks: List<Track>) = refusesOffline() || send(tracks, next = false, "Sent to the host's queue")
 
     /** "Play Next": guests ask the host; the host inserts after earlier Play Next songs. False: queue locally. */
     fun userPlayNext(tracks: List<Track>): Boolean {
+        if (refusesOffline()) return true
         val h = host
         if (h != null) {
             // The host's own Play Next joins the same run as the guests', so neither jumps ahead of the other.

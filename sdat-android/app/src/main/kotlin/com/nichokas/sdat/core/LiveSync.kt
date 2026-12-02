@@ -31,6 +31,29 @@ internal fun LiveMode.after(update: LiveUpdate): LiveMode = when (update) {
     else -> this
 }
 
+/** What the core reports about reaching the other side. Guest control is not part of it: a drop never changes it. */
+internal data class LiveReach(val reconnecting: Boolean = false, val peersUnreachable: Boolean = false) {
+    fun after(update: LiveUpdate) = when (update) {
+        is LiveUpdate.Joined, LiveUpdate.PlaybackChanged -> copy(reconnecting = false)
+        LiveUpdate.Reconnecting -> copy(reconnecting = true)
+        is LiveUpdate.PeersUnreachable -> copy(peersUnreachable = update.unreachable)
+        else -> this
+    }
+
+    /**
+     * The other side is out of reach, so user playback controls pause on both ends until it is back. Never outside a
+     * session, and never for a host still waiting for its first guest.
+     */
+    fun peerOffline(mode: LiveMode, osOnline: Boolean, hasGuests: Boolean) = when (mode) {
+        LiveMode.Joined -> reconnecting || !osOnline
+        LiveMode.Hosting -> peersUnreachable || !osOnline && hasGuests
+        else -> false
+    }
+}
+
+/** Play/pause, skip, seek and queue changes are refused: the peer is out of reach, or the host keeps control. */
+internal fun controlsLocked(isGuest: Boolean, guestControl: Boolean, peerOffline: Boolean) = peerOffline || isGuest && !guestControl
+
 internal fun endMessage(reason: LiveEnd) = when (reason) {
     LiveEnd.HOST_ENDED -> "The host ended the session."
     LiveEnd.HOST_LOST -> "Lost connection to the host. The session ended."

@@ -9,6 +9,7 @@ pub mod library_transfer;
 pub mod linking;
 pub mod media_card;
 pub mod media_viewer;
+pub mod offline;
 pub mod shortcut_list;
 pub mod sidebar;
 pub mod spotify_import;

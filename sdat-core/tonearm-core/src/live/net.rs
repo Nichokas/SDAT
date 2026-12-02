@@ -165,6 +165,9 @@ fn spawn_reader(mut recv: RecvStream) -> (mpsc::Receiver<Msg>, tokio::task::Join
 pub enum LiveEvent {
     /// Host: guests list changed.
     Guests(Vec<GuestInfo>),
+    /// Host: whether at least one joined guest is currently unreachable
+    /// (silent past `PEER_SILENT_NS` or dropped without `Bye` within reconnect grace).
+    PeersUnreachable(bool),
     Guest(GuestEvent),
     /// Guest: connection dropped, retrying.
     Reconnecting,
@@ -258,6 +261,9 @@ fn host_ticket(state: &HostSession, addr: String) -> Ticket {
 /// The guest list last handed to the listener, shared by every connection.
 type Reported = Arc<Mutex<Vec<GuestInfo>>>;
 
+/// The peer-unreachability flag last handed to the listener.
+type ReportedUnreachable = Arc<Mutex<bool>>;
+
 /// Tells the listener the guest list if it differs from the last one told.
 /// The list is read and delivered under the `reported` lock, so concurrent
 /// connections cannot deliver an older list after a newer one.
@@ -267,6 +273,16 @@ fn report_guests(reported: &Reported, state: &Mutex<HostSession>, listener: &dyn
     if *last != guests {
         last.clone_from(&guests);
         listener.on_event(LiveEvent::Guests(guests));
+    }
+}
+
+/// Tells the listener when host peer unreachability flips.
+fn report_unreachable(reported: &ReportedUnreachable, state: &Mutex<HostSession>, listener: &dyn LiveListener) {
+    let mut last = reported.lock().unwrap_or_else(PoisonError::into_inner);
+    let unreachable = state.lock().unwrap_or_else(PoisonError::into_inner).peers_unreachable(mono_now_ns());
+    if *last != unreachable {
+        *last = unreachable;
+        listener.on_event(LiveEvent::PeersUnreachable(unreachable));
     }
 }
 
@@ -293,33 +309,56 @@ impl LiveHost {
             let ticket = host_ticket(&state.lock().unwrap_or_else(PoisonError::into_inner), addr);
             let peers: Peers = Arc::default();
             let stop = Arc::new(Stop::default());
+            let reported = Reported::default();
+            let reported_unreachable = ReportedUnreachable::default();
             // Accept loop.
             {
-                let (ep, state, peers, listener, stop) = (endpoint.clone(), state.clone(), peers.clone(), listener.clone(), stop.clone());
-                let reported = Reported::default();
+                let (ep, state, peers, listener, stop, reported, reported_unreachable) = (
+                    endpoint.clone(),
+                    state.clone(),
+                    peers.clone(),
+                    listener.clone(),
+                    stop.clone(),
+                    reported.clone(),
+                    reported_unreachable.clone(),
+                );
                 tokio::spawn(async move {
                     loop {
                         let inc = tokio::select! { i = ep.accept() => i, () = stop.wait() => None };
                         let Some(inc) = inc else { break };
-                        let (state, peers, reported, listener) = (state.clone(), peers.clone(), reported.clone(), listener.clone());
+                        let (state, peers, reported, reported_unreachable, listener) =
+                            (state.clone(), peers.clone(), reported.clone(), reported_unreachable.clone(), listener.clone());
                         tokio::spawn(async move {
                             if let Ok(conn) = inc.await {
-                                serve_guest(conn, state, peers, reported, listener).await;
+                                serve_guest(conn, state, peers, reported, reported_unreachable, listener).await;
                             }
                         });
                     }
                 });
             }
-            // Ticks: heartbeats, debounced anchors.
+            // Ticks: heartbeats, debounced anchors, peer reachability.
             {
-                let (state, peers, stop) = (state.clone(), peers.clone(), stop.clone());
+                let (state, peers, stop, reported, reported_unreachable, listener) =
+                    (state.clone(), peers.clone(), stop.clone(), reported.clone(), reported_unreachable.clone(), listener.clone());
                 tokio::spawn(async move {
                     let mut iv = tokio::time::interval(Duration::from_millis(250));
                     loop {
                         tokio::select! { _ = iv.tick() => {}, () = stop.wait() => break }
-                        let mut s = state.lock().unwrap_or_else(PoisonError::into_inner);
-                        let outs = s.tick(mono_now_ns());
-                        route(&peers, outs);
+                        {
+                            let mut s = state.lock().unwrap_or_else(PoisonError::into_inner);
+                            let outs = s.tick(mono_now_ns());
+                            peers.lock().unwrap_or_else(PoisonError::into_inner).retain(|id, (_, tx)| {
+                                if s.has_guest(id) {
+                                    true
+                                } else {
+                                    tx.kicked.trigger();
+                                    false
+                                }
+                            });
+                            route(&peers, outs);
+                        }
+                        report_guests(&reported, &state, &*listener);
+                        report_unreachable(&reported_unreachable, &state, &*listener);
                     }
                 });
             }
@@ -333,6 +372,10 @@ impl LiveHost {
 
     pub fn guests(&self) -> Vec<GuestInfo> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).guests()
+    }
+
+    pub fn peers_unreachable(&self) -> bool {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).peers_unreachable(mono_now_ns())
     }
 
     pub fn set_playback(&self, item_id: Option<String>, track_id: Option<String>, position_ms: i64, playing: bool) {
@@ -431,6 +474,11 @@ impl GuestConn {
         // state lock, and every other sender routes under it too, so no
         // queue or playback update can fall between them.
         let mut s = state.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.registered
+            && !peers.lock().unwrap_or_else(PoisonError::into_inner).get(&self.peer).is_some_and(|(t, _)| *t == self.token)
+        {
+            return Vec::new();
+        }
         let outs = s.on_message(&self.peer, m, now);
         // Broadcasts reach a connection only once its Hello is accepted.
         if !self.registered && outs.iter().any(|o| matches!(o.msg, Msg::Welcome { .. })) {
@@ -448,12 +496,19 @@ impl GuestConn {
         if !self.registered || !unregister(peers, &self.peer, self.token) {
             return false;
         }
-        s.peer_disconnected(&self.peer);
+        s.peer_dropped(&self.peer, mono_now_ns());
         true
     }
 }
 
-async fn serve_guest(conn: Connection, state: Arc<Mutex<HostSession>>, peers: Peers, reported: Reported, listener: Arc<dyn LiveListener>) {
+async fn serve_guest(
+    conn: Connection,
+    state: Arc<Mutex<HostSession>>,
+    peers: Peers,
+    reported: Reported,
+    reported_unreachable: ReportedUnreachable,
+    listener: Arc<dyn LiveListener>,
+) {
     let peer = conn.remote_id().to_string();
     let Ok(Ok((mut send, mut recv))) = tokio::time::timeout(HELLO_TIMEOUT, conn.accept_bi()).await else { return };
     let (tx, mut rx) = Outbox::new();
@@ -471,6 +526,7 @@ async fn serve_guest(conn: Connection, state: Arc<Mutex<HostSession>>, peers: Pe
             }
         }
     });
+    let mut clean_bye = false;
     loop {
         // Dropping a half-read frame is fine here: a kicked guest is gone.
         // Until its Hello is accepted a connection must speak within
@@ -487,6 +543,7 @@ async fn serve_guest(conn: Connection, state: Arc<Mutex<HostSession>>, peers: Pe
             () = kicked.wait() => break,
         };
         let Some(Ok(m)) = m else { break };
+        let is_bye = matches!(m, Msg::Bye);
         let was_registered = guest.registered;
         let cmds = guest.on_message(&state, &peers, m, mono_now_ns());
         for c in cmds {
@@ -494,19 +551,26 @@ async fn serve_guest(conn: Connection, state: Arc<Mutex<HostSession>>, peers: Pe
         }
         if was_registered || guest.registered {
             report_guests(&reported, &state, &*listener);
+            report_unreachable(&reported_unreachable, &state, &*listener);
         }
-    }
-    if kicked.is_set() {
-        conn.close(1u32.into(), b"too slow");
+        if is_bye && was_registered {
+            clean_bye = true;
+            break;
+        }
     }
     // A newer connection from the same guest may own the entry by now.
     // Both removals happen under the state lock (order state -> peers), so
     // a reconnect's Hello cannot slip in between them.
-    if !guest.disconnect(&state, &peers) {
-        writer.abort();
-        return;
+    if guest.disconnect(&state, &peers) {
+        report_guests(&reported, &state, &*listener);
+        report_unreachable(&reported_unreachable, &state, &*listener);
     }
-    report_guests(&reported, &state, &*listener);
+    if kicked.is_set() {
+        conn.close(1u32.into(), b"too slow");
+    } else if clean_bye {
+        // Close after processing Bye and unregistering so the guest observes completion cleanly.
+        conn.close(0u32.into(), b"bye");
+    }
     writer.abort();
 }
 
@@ -747,15 +811,20 @@ impl LiveGuest {
         if self.left.swap(true, Ordering::SeqCst) {
             return;
         }
-        let msgs = self.state.lock().unwrap_or_else(PoisonError::into_inner).leave();
-        if let Some(tx) = self.tx.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
-            for m in msgs {
-                drop(tx.send(m));
+        // Hold the session lock while enqueueing Bye so run_guest_conn cannot see
+        // finished(&state) and drop tx_slot before Bye reaches the writer.
+        {
+            let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let msgs = s.leave();
+            if let Some(tx) = self.tx.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+                for m in msgs {
+                    drop(tx.send(m));
+                }
             }
         }
         let stop = self.stop.clone();
         runtime().spawn(async move {
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            tokio::time::sleep(Duration::from_millis(800)).await;
             stop.trigger();
         });
     }
@@ -808,6 +877,7 @@ async fn run_guest_conn(
         drop(tx.send(m));
     }
     let mut writer = tokio::spawn(async move {
+        let mut sent_bye = false;
         while let Some(m) = rx.recv().await {
             let bye = matches!(m, Msg::Bye);
             if write_msg(&mut send, &m).await.is_err() {
@@ -815,9 +885,11 @@ async fn run_guest_conn(
             }
             if bye {
                 drop(send.finish());
+                sent_bye = true;
                 break;
             }
         }
+        sent_bye
     });
     let emit = |ev: Vec<GuestEvent>| {
         for e in ev {
@@ -828,12 +900,14 @@ async fn run_guest_conn(
     let mut iv = tokio::time::interval(Duration::from_millis(50));
     let mut conn_activity_ns = mono_now_ns();
     let mut writer_done = false;
+    let mut sent_bye = false;
     loop {
         tokio::select! {
             // A dead outbound side means pings and resyncs no longer reach
             // the host: drop this connection so the retry path reconnects.
-            _ = &mut writer => {
+            res = &mut writer => {
                 writer_done = true;
+                sent_bye = res.unwrap_or(false);
                 break;
             }
             m = inbox.recv() => {
@@ -875,12 +949,21 @@ async fn run_guest_conn(
             break;
         }
     }
-    reader.abort();
     *tx_slot.lock().unwrap_or_else(PoisonError::into_inner) = None;
     drop(tx);
-    if !writer_done {
-        drop(tokio::time::timeout(Duration::from_millis(500), writer).await);
+    if !writer_done
+        && let Ok(Ok(bye)) = tokio::time::timeout(Duration::from_millis(500), writer).await
+    {
+        sent_bye = bye;
     }
+    if sent_bye {
+        // Wait briefly for the host to process Bye and close the connection before conn.close aborts delivery.
+        let _ = tokio::time::timeout(Duration::from_millis(500), async {
+            while inbox.recv().await.is_some() {}
+        })
+        .await;
+    }
+    reader.abort();
 }
 
 #[cfg(test)]
@@ -1098,6 +1181,34 @@ mod tests {
         assert!(conn2.registered);
         assert!(matches!(rx2.try_recv(), Ok(Msg::Welcome { .. })));
         assert_eq!(state.lock().expect("state").guests().len(), 1);
+    }
+
+    #[test]
+    fn stale_connection_bye_does_not_remove_reconnected_guest() {
+        use super::super::session::RESYNC_MIN_NS;
+        let hello = |s: &str| Msg::Hello { proto: super::super::PROTO_VERSION, secret: s.into(), name: "g".into() };
+        let state = Arc::new(Mutex::new(HostSession::new("H".into(), 0)));
+        let secret = state.lock().expect("state").secret.clone();
+        let peers: Peers = Arc::default();
+
+        let (tx1, mut rx1) = Outbox::new();
+        let mut conn1 = GuestConn { peer: "g".into(), token: 1, tx: tx1, registered: false };
+        conn1.on_message(&state, &peers, hello(&secret), 0);
+        assert!(conn1.registered);
+        assert!(matches!(rx1.try_recv(), Ok(Msg::Welcome { .. })));
+
+        // Guest reconnects on a new connection and takes ownership of the peer entry.
+        let (tx2, mut rx2) = Outbox::new();
+        let mut conn2 = GuestConn { peer: "g".into(), token: 2, tx: tx2, registered: false };
+        conn2.on_message(&state, &peers, hello(&secret), RESYNC_MIN_NS);
+        assert!(conn2.registered);
+        assert!(matches!(rx2.try_recv(), Ok(Msg::Welcome { .. })));
+
+        // A buffered Bye on the stale connection must be ignored and keep conn2's guest intact.
+        conn1.on_message(&state, &peers, Msg::Bye, RESYNC_MIN_NS + 10);
+        assert!(!conn1.disconnect(&state, &peers));
+        assert_eq!(state.lock().expect("state").guests().len(), 1);
+        assert!(!state.lock().expect("state").peers_unreachable(RESYNC_MIN_NS + 20));
     }
 
     #[test]

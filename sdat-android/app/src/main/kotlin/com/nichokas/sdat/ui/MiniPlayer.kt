@@ -352,9 +352,10 @@ private fun FanButton(item: MiniFan.Item, playback: Playback, hovered: Boolean, 
         MiniFan.Item.Previous -> "backward.fill" to "Previous"
         MiniFan.Item.Next -> "forward.fill" to "Next"
     }
+    val offline = item != MiniFan.Item.Close && Live.peerOffline
     val locked = when (item) {
         MiniFan.Item.Close -> false
-        MiniFan.Item.Previous -> Live.isGuest
+        MiniFan.Item.Previous -> Live.isGuest || offline
         else -> Live.playbackLocked
     }
     val lift by animateFloatAsState(if (hovered) 1.15f else 1f, spring(dampingRatio = 0.6f), label = "lift")
@@ -389,7 +390,13 @@ private fun FanButton(item: MiniFan.Item, playback: Playback, hovered: Boolean, 
                 .then(if (tappable) Modifier.clickable(role = Role.Button, onClickLabel = label) { runFanItem(item, playback) } else Modifier),
             contentAlignment = Alignment.Center,
         ) {
-            SdatIcon(symbol, label, size = size * 0.46f, tint = content.copy(alpha = if (locked) 0.4f else 1f))
+            SdatIcon(
+                symbol,
+                label,
+                if (offline) Modifier.slashed(colors.destructive) else Modifier,
+                size = size * 0.46f,
+                tint = content.copy(alpha = if (locked) 0.4f else 1f),
+            )
         }
     }
 }

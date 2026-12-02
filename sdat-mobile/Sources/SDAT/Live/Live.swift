@@ -15,6 +15,8 @@ final class Live {
     private(set) var guests: [LiveGuestInfo] = []
     private(set) var hostName = ""
     private(set) var reconnecting = false
+    /// Host: a guest that joined went silent or dropped without leaving, within the core's reconnect grace.
+    private(set) var peersUnreachable = false
     /// Guest view of the host's queue (resolved lazily).
     private(set) var upNext: [LiveRow] = []
     /// Host: whether guests may play/pause, skip and add songs (off by default).
@@ -126,6 +128,12 @@ final class Live {
         failedResolve = nil
         upNextFailedAt = nil
         refreshUpNext()
+        resumeDeferredWork()
+    }
+
+    func resumeDeferredWork() {
+        guard !peerOffline else { return }
+        if !hostEnqueue.isEmpty, host?.guestControl() == true { pumpHostEnqueue() }
     }
 
     func notifyHostChange() {
@@ -168,7 +176,7 @@ final class Live {
         lastPausedSeek = nil
         player.setLiveCacheQueue([])
         player.liveEngine.liveEnded()
-        invite = nil; guests = []; upNext = []; reconnecting = false
+        invite = nil; guests = []; upNext = []; reconnecting = false; peersUnreachable = false
         mode = m
     }
 
@@ -186,7 +194,12 @@ final class Live {
     fileprivate func handle(_ u: LiveUpdate, generation gen: Int) {
         guard gen == generation, host != nil || guest != nil else { return }
         switch u {
-        case .guests(let g): guests = g
+        case .guests(let g):
+            guests = g
+            resumeDeferredWork()
+        case .peersUnreachable(let unreachable):
+            peersUnreachable = unreachable
+            resumeDeferredWork()
         case .joined(let name):
             hostName = name; reconnecting = false; failedResolve = nil; upNextFailedAt = nil
             if mode == .joining { mode = .joined }
@@ -218,8 +231,28 @@ final class Live {
     // MARK: guest playback control
 
     var isGuest: Bool { guest != nil }
-    /// A guest who may not play/pause, skip or add songs right now.
-    var playbackLocked: Bool { guest != nil && !guestControl }
+
+    /// The other side is out of reach, so user playback controls pause on both ends until it is
+    /// back. Never outside a session, never for a host still waiting for its first guest, and
+    /// independent of `guestControl`.
+    var peerOffline: Bool {
+        let online = Connectivity.shared.online
+        return switch mode {
+        case .joined: reconnecting || !online
+        case .hosting: peersUnreachable || (!online && !guests.isEmpty)
+        default: false
+        }
+    }
+
+    /// May not play/pause, skip, seek or add songs right now.
+    var playbackLocked: Bool { peerOffline || (guest != nil && !guestControl) }
+
+    /// `true`, with a notice, while the peer is out of reach.
+    func refusesOffline() -> Bool {
+        guard peerOffline else { return false }
+        Chrome.shared.flash("Controls are paused until both devices reconnect")
+        return true
+    }
 
     /// Host: lets guests play/pause, skip and add songs.
     func setGuestControl(_ allowed: Bool) {
@@ -239,6 +272,13 @@ final class Live {
     /// the regular host tick then publishes the result to every guest.
     fileprivate func guestCommand(_ cmd: LiveCommand, generation gen: Int) {
         guard gen == generation, let host, host.guestControl() else { return }
+        if case .enqueue(let ids) = cmd {
+            // Queue requests defer inside hostEnqueue while peerOffline instead of being lost.
+            hostEnqueue += ids.map { (enqueueEpoch, $0, false) }
+            pumpHostEnqueue()
+            return
+        }
+        guard !peerOffline else { return }
         switch cmd {
         case .play:
             if !player.isPlaying { player.toggle() }
@@ -252,13 +292,11 @@ final class Live {
         case .seek(let ms):
             player.seek(to: Double(max(ms, 0)) / 1000)
             hostTick()
-        case .enqueue(let ids):
-            hostEnqueue += ids.map { (enqueueEpoch, $0, false) }
-            pumpHostEnqueue()
+        case .enqueue: break
         }
     }
 
-    /// Host: a guest's Play Next (accepted only while control is on).
+    /// Host: a guest's Play Next (accepted only while control is on; defers while peerOffline).
     fileprivate func guestPlayNext(_ ids: [String], generation gen: Int) {
         guard gen == generation, let host, host.guestControl() else { return }
         hostEnqueue += ids.map { (enqueueEpoch, $0, true) }
@@ -277,16 +315,23 @@ final class Live {
 
     /// One worker per epoch fetches guest tracks in arrival order. A worker
     /// from an older epoch stops (checked again after every fetch), so it can
-    /// neither append a dropped track nor race a newer worker.
+    /// neither append a dropped track nor race a newer worker. Pauses without
+    /// discarding accepted tracks while a peer is temporarily unreachable.
     private func pumpHostEnqueue() {
-        guard hostEnqueueTask == nil else { return }
+        guard !peerOffline, hostEnqueueTask == nil else { return }
         let epoch = enqueueEpoch
         hostEnqueueTask = Task {
             while epoch == enqueueEpoch, !Task.isCancelled, !hostEnqueue.isEmpty {
+                if peerOffline { break }
                 let (e, id, next) = hostEnqueue.removeFirst()
                 guard guestRequestValid(e) else { continue }
                 let found = try? await track(id: id)
-                guard let track = found, !Task.isCancelled, guestRequestValid(e), let host else { continue }
+                guard !Task.isCancelled else { break }
+                if peerOffline {
+                    if guestRequestValid(e) { hostEnqueue.insert((e, id, next), at: 0) }
+                    break
+                }
+                guard let track = found, guestRequestValid(e), let host else { continue }
                 if next {
                     // Publish before asking (playback may have moved on since
                     // the last tick) and after inserting, so the core's Play
@@ -315,6 +360,7 @@ final class Live {
 
     /// Play/pause from the UI or the lock screen.
     func userToggle() {
+        if refusesOffline() { return }
         let hostPlaying = guest?.target(latencyMs: 0)?.playing ?? false
         if hostPlaying, resumeLocally() { return }
         let handled = hostPlaying ? route(.pause) : requestPlay()
@@ -322,6 +368,7 @@ final class Live {
     }
 
     func userPlay() {
+        if refusesOffline() { return }
         if guest?.target(latencyMs: 0)?.playing == true, resumeLocally() { return }
         if !requestPlay(), !player.isPlaying { player.toggle() }
     }
@@ -342,12 +389,20 @@ final class Live {
         player.liveEngine.clearSystemPause()
         return true
     }
-    func userPause() { if !route(.pause) { if player.isPlaying { player.toggle() } } }
-    func userNext() { if !route(.next) { player.next() } }
+    func userPause() {
+        if refusesOffline() { return }
+        if !route(.pause) { if player.isPlaying { player.toggle() } }
+    }
+
+    func userNext() {
+        if refusesOffline() { return }
+        if !route(.next) { player.next() }
+    }
 
     /// Seeking. Guests with control ask the host, which moves everyone at
     /// once; returns `false` when the caller should seek locally.
     func userSeek(_ secs: Double) -> Bool {
+        if refusesOffline() { return true }
         if let guest, guestControl, !guest.hostSupportsSeek() {
             Chrome.shared.flash("The host's app is too old to seek for everyone")
             return true
@@ -355,8 +410,10 @@ final class Live {
         return route(.seek(positionMs: Int64(max(secs, 0) * 1000)))
     }
 
-    /// Previous track: guests always follow the host.
+    /// Previous track or a local play: guests always follow the host, and nobody changes
+    /// playback while the peer is out of reach.
     func guestRefuses() -> Bool {
+        if refusesOffline() { return true }
         guard guest != nil else { return false }
         refuse()
         return true
@@ -365,7 +422,7 @@ final class Live {
     /// "Add to Queue". Guests ask the host to append the songs; returns
     /// `false` when the caller should queue locally.
     func userEnqueue(_ tracks: [Track]) -> Bool {
-        send(tracks, next: false, flash: "Sent to the host's queue")
+        refusesOffline() || send(tracks, next: false, flash: "Sent to the host's queue")
     }
 
     /// "Play Next". Guests ask the host to play the songs after the current
@@ -373,6 +430,7 @@ final class Live {
     /// earlier Play Next songs. Returns `false` when the caller should queue
     /// locally.
     func userPlayNext(_ tracks: [Track]) -> Bool {
+        if refusesOffline() { return true }
         if let host {
             // The host's own Play Next joins the same run as the guests', so
             // neither jumps ahead of the other.
@@ -725,12 +783,12 @@ final class LiveControlBridge: LiveControlObserver, LivePlayNextObserver, @unche
     }
 }
 
-/// Callbacks arrive on core threads; hop to the main actor.
+/// Callbacks arrive on core threads; hop to the main actor in FIFO publication order.
 final class LiveBridge: LiveObserver, @unchecked Sendable {
     private let generation: Int
     init(generation: Int) { self.generation = generation }
     func onUpdate(update: LiveUpdate) {
         let gen = generation
-        Task { @MainActor in Live.shared.handle(update, generation: gen) }
+        DispatchQueue.main.async { MainActor.assumeIsolated { Live.shared.handle(update, generation: gen) } }
     }
 }

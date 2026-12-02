@@ -137,7 +137,7 @@ final class HandoffHub {
     // MARK: actions
 
     func continueHere() {
-        guard let h = handoff, !continuing, !Live.shared.isGuest else { return }
+        guard let h = handoff, !continuing, !Live.shared.isGuest, !Live.shared.refusesOffline() else { return }
         continuing = true
         let gen = generation
         let started = (player.starts, player.plays)
@@ -159,7 +159,7 @@ final class HandoffHub {
     }
 
     func send(to device: HandoffDevice) {
-        guard let h = handoff else { return }
+        guard let h = handoff, !Live.shared.refusesOffline() else { return }
         report(force: true)
         let sent = (player.starts, player.plays)
         let gen = generation

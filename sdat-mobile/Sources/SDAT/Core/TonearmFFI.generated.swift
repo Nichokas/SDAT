@@ -3194,6 +3194,8 @@ public protocol LiveHostProtocol: AnyObject, Sendable {
      */
     func networkChange() 
     
+    func peersUnreachable()  -> Bool
+    
     /**
      * Offset after the playing entry at which to insert these guest Play
      * Next tracks; keeps several requests in order. Call `set_queue` after
@@ -3357,6 +3359,15 @@ open func networkChange()  {try! rustCall() {
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 }
+}
+    
+open func peersUnreachable() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_method_livehost_peers_unreachable(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -8569,6 +8580,64 @@ public func FfiConverterTypeSearchResults_lower(_ value: SearchResults) -> RustB
 }
 
 
+public struct ServiceHealth: Equatable, Hashable {
+    public var tidalOffline: Bool
+    public var lastfmOffline: Bool
+    public var listenbrainzOffline: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(tidalOffline: Bool, lastfmOffline: Bool, listenbrainzOffline: Bool) {
+        self.tidalOffline = tidalOffline
+        self.lastfmOffline = lastfmOffline
+        self.listenbrainzOffline = listenbrainzOffline
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ServiceHealth: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeServiceHealth: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ServiceHealth {
+        return
+            try ServiceHealth(
+                tidalOffline: FfiConverterBool.read(from: &buf), 
+                lastfmOffline: FfiConverterBool.read(from: &buf), 
+                listenbrainzOffline: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ServiceHealth, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.tidalOffline, into: &buf)
+        FfiConverterBool.write(value.lastfmOffline, into: &buf)
+        FfiConverterBool.write(value.listenbrainzOffline, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeServiceHealth_lift(_ buf: RustBuffer) throws -> ServiceHealth {
+    return try FfiConverterTypeServiceHealth.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeServiceHealth_lower(_ value: ServiceHealth) -> RustBuffer {
+    return FfiConverterTypeServiceHealth.lower(value)
+}
+
+
 /**
  * Scrobbles in one bar of the period chart: a day for a week or month, a month for a year.
  */
@@ -10753,6 +10822,8 @@ public enum LiveUpdate: Equatable, Hashable {
     
     case guests(guests: [LiveGuestInfo]
     )
+    case peersUnreachable(unreachable: Bool
+    )
     case joined(hostName: String
     )
     case queueChanged
@@ -10784,16 +10855,19 @@ public struct FfiConverterTypeLiveUpdate: FfiConverterRustBuffer {
         case 1: return .guests(guests: try FfiConverterSequenceTypeLiveGuestInfo.read(from: &buf)
         )
         
-        case 2: return .joined(hostName: try FfiConverterString.read(from: &buf)
+        case 2: return .peersUnreachable(unreachable: try FfiConverterBool.read(from: &buf)
         )
         
-        case 3: return .queueChanged
+        case 3: return .joined(hostName: try FfiConverterString.read(from: &buf)
+        )
         
-        case 4: return .playbackChanged
+        case 4: return .queueChanged
         
-        case 5: return .reconnecting
+        case 5: return .playbackChanged
         
-        case 6: return .ended(reason: try FfiConverterTypeLiveEnd.read(from: &buf)
+        case 6: return .reconnecting
+        
+        case 7: return .ended(reason: try FfiConverterTypeLiveEnd.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -10809,25 +10883,30 @@ public struct FfiConverterTypeLiveUpdate: FfiConverterRustBuffer {
             FfiConverterSequenceTypeLiveGuestInfo.write(guests, into: &buf)
             
         
-        case let .joined(hostName):
+        case let .peersUnreachable(unreachable):
             writeInt(&buf, Int32(2))
+            FfiConverterBool.write(unreachable, into: &buf)
+            
+        
+        case let .joined(hostName):
+            writeInt(&buf, Int32(3))
             FfiConverterString.write(hostName, into: &buf)
             
         
         case .queueChanged:
-            writeInt(&buf, Int32(3))
-        
-        
-        case .playbackChanged:
             writeInt(&buf, Int32(4))
         
         
-        case .reconnecting:
+        case .playbackChanged:
             writeInt(&buf, Int32(5))
         
         
-        case let .ended(reason):
+        case .reconnecting:
             writeInt(&buf, Int32(6))
+        
+        
+        case let .ended(reason):
+            writeInt(&buf, Int32(7))
             FfiConverterTypeLiveEnd.write(reason, into: &buf)
             
         }
@@ -13333,6 +13412,25 @@ public func diagVerbose() -> Bool  {
 })
 }
 /**
+ * Clears stale service-offline flags when OS connectivity comes back.
+ */
+public func resetServiceHealth()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_func_reset_service_health(uniffiCallStatus
+    )
+}
+}
+/**
+ * Current reachability of external services from the core's latest HTTP attempts.
+ */
+public func serviceHealth() -> ServiceHealth  {
+    return try!  FfiConverterTypeServiceHealth_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_func_service_health(uniffiCallStatus
+    )
+})
+}
+/**
  * A new random installation key (UUID) to keep in the app's settings.
  */
 public func handoffNewInstallationKey() -> String  {
@@ -14169,6 +14267,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_func_diag_verbose() != 55013) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_tonearm_ffi_checksum_func_reset_service_health() != 4704) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_service_health() != 46134) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_tonearm_ffi_checksum_func_handoff_new_installation_key() != 5680) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -14482,6 +14586,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_livehost_network_change() != 61116) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_method_livehost_peers_unreachable() != 44756) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_livehost_play_next_offset() != 29675) {

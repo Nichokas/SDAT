@@ -348,6 +348,10 @@ impl TrackList {
         });
         let w = Rc::downgrade(&inner);
         view.connect_activate(move |_, idx| {
+            // Every list plays (or skips through the queue) on activation.
+            if crate::live::refuses_offline() {
+                return;
+            }
             if let Some(i) = w.upgrade() {
                 let t = i.tracks.borrow().get(idx as usize).cloned();
                 let cb = i.click.borrow().clone();
@@ -362,8 +366,17 @@ impl TrackList {
             toggle_drop_target(&i, &w, *on);
             false
         });
+        let w = Rc::downgrade(&inner);
+        let offline_sub = crate::live::peer_offline().on_lazy(move |offline| {
+            let Some(i) = w.upgrade() else { return true };
+            if *offline {
+                cancel_drag(&i);
+            }
+            false
+        });
         let keep = Rc::clone(&inner);
         view.connect_destroy(move |_| {
+            crate::live::peer_offline().unsubscribe(offline_sub);
             let _ = &keep;
         });
         TrackList(inner, view)
@@ -573,6 +586,11 @@ fn cancel_drag(i: &Inner) {
 }
 
 fn drop_drag(i: &Inner, y: f64, on_finish: impl FnOnce(gdk::DragAction)) -> bool {
+    if crate::live::refuses_offline() {
+        cancel_drag(i);
+        on_finish(gdk::DragAction::empty());
+        return false;
+    }
     let accepted = i.drag.borrow().as_ref().is_some_and(|d| d.over_valid_row)
         && row_index_at(i, y).is_some_and(|dst| move_drag(i, dst));
     if !accepted {
@@ -769,6 +787,9 @@ fn setup(i: &Inner, w: &Weak<Inner>, item: &gtk::ListItem) {
             ds.set_actions(gdk::DragAction::MOVE);
             let (w1, li1) = (Rc::downgrade(&inner), item.downgrade());
             ds.connect_prepare(move |_, _, _| {
+                if crate::live::refuses_offline() {
+                    return None;
+                }
                 let (i, item) = (w1.upgrade()?, li1.upgrade()?);
                 let pos = item.position();
                 if pos == gtk::INVALID_LIST_POSITION || !start_drag(&i, pos as usize) {

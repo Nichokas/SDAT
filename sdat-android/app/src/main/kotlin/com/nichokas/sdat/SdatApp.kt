@@ -3,6 +3,7 @@ package com.nichokas.sdat
 import android.app.Application
 import android.os.Build
 import com.nichokas.sdat.core.AudioCache
+import com.nichokas.sdat.core.Connectivity
 import com.nichokas.sdat.core.CrashReporting
 import com.nichokas.sdat.core.DiagLog
 import com.nichokas.sdat.core.Downloads
@@ -43,6 +44,7 @@ class SdatApp : Application() {
         lastfmStatsOpen(File(cacheDir, "lastfm-stats.json").path)
         secrets = Secrets(this)
         Recents.open(File(filesDir, "recents"))
+        Connectivity.attach(this)
         val settings = Settings(filesDir.path, prefs)
         initialize(session, settings)
         playback = Playback(this, prefs, secrets)
