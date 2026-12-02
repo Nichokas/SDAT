@@ -51,6 +51,12 @@ impl<K, V> Default for Memo<K, V> {
     }
 }
 
+impl<K: Ord, V> Memo<K, V> {
+    fn remove_expired(&mut self, day: Day) {
+        self.0.retain(|_, (expires, _)| *expires > day);
+    }
+}
+
 impl<K: Serialize, V: Serialize> Serialize for Memo<K, V> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let today = today();
@@ -121,6 +127,26 @@ impl<K, V> Field<K, V> {
     }
 }
 
+impl Caches {
+    fn remove_expired(&mut self, day: Day) {
+        self.stored.totals.remove_expired(day);
+        self.stored.charts.remove_expired(day);
+        self.stored.artists.remove_expired(day);
+        self.stored.artist_tags.remove_expired(day);
+        self.stored.tracks.remove_expired(day);
+        self.stored.albums.remove_expired(day);
+        self.stored.album_years.remove_expired(day);
+        self.stored.played_before.remove_expired(day);
+        self.memory.friend_charts.remove_expired(day);
+        self.memory.overviews.remove_expired(day);
+        self.memory.listening.remove_expired(day);
+        self.memory.genres.remove_expired(day);
+        self.memory.discovery.remove_expired(day);
+        self.memory.decades.remove_expired(day);
+        self.memory.mainstreams.remove_expired(day);
+    }
+}
+
 /// The stats calls under way. A `stale` one began before the last [`forget`] and still fetches for the previous account,
 /// so nothing is cached until it ends. Which thread belongs to which call is unknown: a call spreads over many.
 struct Calls {
@@ -155,6 +181,7 @@ struct Store {
     path: Option<PathBuf>,
     /// `None` until an answer is first looked up or kept, which reads the file.
     caches: Option<Caches>,
+    last_pruned: Option<Day>,
     calls: Calls,
     /// Whether a stored answer came in since the last save.
     unsaved: bool,
@@ -162,7 +189,7 @@ struct Store {
 
 impl Store {
     const fn new() -> Self {
-        Self { path: None, caches: None, calls: Calls { forgets: 0, current: 0, stale: 0 }, unsaved: false }
+        Self { path: None, caches: None, last_pruned: None, calls: Calls { forgets: 0, current: 0, stale: 0 }, unsaved: false }
     }
 
     fn caches(&mut self) -> &mut Caches {
@@ -171,6 +198,13 @@ impl Store {
     }
 
     fn save(&mut self) {
+        let day = today();
+        if self.last_pruned != Some(day)
+            && let Some(caches) = &mut self.caches
+        {
+            caches.remove_expired(day);
+            self.last_pruned = Some(day);
+        }
         let (Some(path), Some(caches), true) = (&self.path, &self.caches, self.unsaved) else { return };
         match write(path, &caches.stored) {
             Ok(()) => self.unsaved = false,
@@ -644,6 +678,25 @@ pub mod tests {
         assert_eq!(tags("kept"), None);
         call(|| fetch::artist("Mira Lane")).expect("a call that saves");
         assert!(app.saved().contains("mira lane") && !app.saved().contains("kept"), "{}", app.saved());
+        assert_eq!(store().caches().stored.artist_tags.0.len(), 0);
+    }
+
+    #[test]
+    fn a_stats_call_releases_an_expired_friend_chart_without_a_cache_file() {
+        let app = App::closed(|_, _| json!({}));
+        let key = ("noor".into(), ChartKind::Track, FIRST_VERSION_RANGE);
+        let chart = Arc::new(Chart { entries: vec![ChartEntry { name: "Glass Hours".into(), artist: "Saint Ivory".into(), plays: 9 }] });
+        let weak = Arc::downgrade(&chart);
+        insert(Field::Memory(|c| &mut c.friend_charts), key, chart, 1);
+        insert(Field::Stored(|c| &mut c.artist_tags), "saint ivory".into(), vec!["pop".into()], KEEP_DAYS);
+        // A day goes by.
+        store().caches().memory.friend_charts.0.values_mut().for_each(|(expires, _)| *expires -= 1);
+
+        mainstream("maya", LONG_AGO).expect("an unrelated stats call");
+
+        assert_eq!(weak.strong_count(), 0, "expired friend chart owners");
+        assert_eq!(get(&Field::Stored(|c| &mut c.artist_tags), &"saint ivory".into()), Some(vec!["pop".into()]));
+        assert!(app.left().is_empty());
     }
 
     #[test]
