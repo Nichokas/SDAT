@@ -1,5 +1,6 @@
 use std::io::{BufRead, BufReader, Read, Write as _};
 use std::net::{TcpListener, TcpStream};
+use std::sync::mpsc::Receiver;
 use std::sync::OnceLock;
 
 use serde_json::{Value, json};
@@ -315,29 +316,14 @@ fn setup() -> (&'static Mutex<Account>, Worker, Receiver<HandoffEvent>) {
     });
     *account.lock().expect("account") = Account::new();
     let (events, rx) = mpsc::channel();
-    let worker = Worker {
-        mirror: Mirror::new("receiver".into()),
-        account: "mock-user".into(),
-        listener: Arc::new(events),
-        devices: Arc::default(),
-        tx: mpsc::channel().0,
-        streams: Vec::new(),
-        last_local: None,
-        last_local_at: Instant::now(),
-        pending: None,
-        backoff: RETRY,
-        dirty: None,
-        awaiting: None,
-        future_due: None,
-        held: None,
-        before_takeover: None,
-        rollback: None,
-        quarantined: None,
-        quarantine_track: None,
-        sent: None,
-        arrival: None,
-        names: HashMap::new(),
-    };
+    let worker = Worker::new(
+        "receiver".into(),
+        "mock-user".into(),
+        Arc::new(events),
+        Arc::default(),
+        mpsc::channel().0,
+        None,
+    );
     (account, worker, rx)
 }
 
