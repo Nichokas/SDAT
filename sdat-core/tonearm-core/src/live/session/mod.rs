@@ -1,0 +1,105 @@
+//! Host and guest state machines. Pure: the transport feeds them messages and
+//! the current monotonic time, and sends whatever they return.
+
+mod guest;
+mod host;
+#[cfg(test)]
+mod tests;
+
+use super::proto::{GuestCommand, Msg};
+
+pub use guest::{GuestEvent, GuestPhase, GuestSession, Target};
+pub use host::HostSession;
+
+/// Guests per session in the MVP star topology.
+pub const MAX_GUESTS: usize = 8;
+/// Host playback changes closer than this are coalesced (seek spam).
+pub const DEBOUNCE_NS: i64 = 300_000_000;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum To {
+    Peer(String),
+    All,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Out {
+    pub to: To,
+    pub msg: Msg,
+}
+
+fn to(peer: &str, msg: Msg) -> Out {
+    Out { to: To::Peer(peer.to_owned()), msg }
+}
+/// Whether a catch-up batch fits one frame; otherwise a snapshot is sent.
+fn fits_frame(ops: &[super::queue::VersionedOp]) -> bool {
+    super::proto::encode(&Msg::Ops { ops: ops.to_vec() }).is_ok()
+}
+fn all(msg: Msg) -> Out {
+    Out { to: To::All, msg }
+}
+
+/// Most track ids one `Enqueue` command may carry.
+pub const MAX_ENQUEUE: usize = 50;
+/// Longest accepted TIDAL track id (digits only).
+pub const MAX_TRACK_ID_LEN: usize = 20;
+/// Per guest: at most [`CMD_BURST`] commands in any [`CMD_WINDOW_NS`].
+pub const CMD_BURST: usize = 5;
+pub const CMD_WINDOW_NS: i64 = 2_000_000_000;
+/// Accepted commands waiting for the app; older ones are dropped beyond this.
+pub const MAX_PENDING_CMDS: usize = 32;
+
+/// A guest command accepted by the host, for the app to apply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostCommand {
+    pub peer: String,
+    pub name: String,
+    pub cmd: GuestCommand,
+    /// Guest Play Next: `cmd` is an `Enqueue` whose tracks go right after
+    /// the playing one. Insert them at the index from
+    /// [`HostSession::play_next_offset`]. Only set when the app enabled it
+    /// with [`HostSession::set_play_next`]; otherwise it is a plain enqueue.
+    pub next: bool,
+}
+
+/// Longest position a guest may ask to seek to (24 h).
+pub const MAX_SEEK_MS: i64 = 24 * 3_600_000;
+
+/// Whether `cmd` is well formed: known, and for `Enqueue` 1..=[`MAX_ENQUEUE`]
+/// TIDAL track ids (ASCII digits, at most [`MAX_TRACK_ID_LEN`]).
+pub fn valid_command(cmd: &GuestCommand) -> bool {
+    match cmd {
+        GuestCommand::Play | GuestCommand::Pause | GuestCommand::Next => true,
+        GuestCommand::Enqueue { track_ids } => {
+            !track_ids.is_empty()
+                && track_ids.len() <= MAX_ENQUEUE
+                && track_ids.iter().all(|t| !t.is_empty() && t.len() <= MAX_TRACK_ID_LEN && t.bytes().all(|b| b.is_ascii_digit()))
+        }
+        GuestCommand::Seek { position_ms } => (0..=MAX_SEEK_MS).contains(position_ms),
+        GuestCommand::Unknown => false,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuestInfo {
+    pub peer: String,
+    pub name: String,
+}
+
+/// Most entries [`HostSession::replace_queue_entries`] accepts (the app's
+/// whole queue; only the first [`super::MAX_QUEUE`] are shared).
+pub const MAX_APP_QUEUE: usize = 20_000;
+
+/// Ping burst on join, then one every few seconds.
+pub const BURST_PINGS: u64 = 8;
+pub const BURST_INTERVAL_NS: i64 = 150_000_000;
+pub const PING_INTERVAL_NS: i64 = 3_000_000_000;
+/// A queue gap older than this triggers a resync request.
+pub const GAP_TIMEOUT_NS: i64 = 2_000_000_000;
+/// Minimum time between two answered `Resync`s from one guest. Below
+/// [`GAP_TIMEOUT_NS`], so an honest guest's retry is always answered.
+pub const RESYNC_MIN_NS: i64 = 500_000_000;
+/// How long a guest waits for `Welcome` before retrying `Hello`. Above
+/// [`RESYNC_MIN_NS`], so a reconnect whose first `Hello` was rate-limited
+/// while the old connection was still open recovers on the next try.
+pub const HELLO_RETRY_NS: i64 = 2 * RESYNC_MIN_NS;

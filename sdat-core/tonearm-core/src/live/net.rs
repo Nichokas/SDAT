@@ -1010,8 +1010,11 @@ mod tests {
         assert!(conn1.disconnect(&state, &peers));
         assert!(state.lock().expect("state").guests().is_empty());
 
-        // After conn1 disconnects, conn2's retry succeeds immediately.
+        // The snapshot rate limit outlives disconnect, so an immediate retry is still dropped
+        // and the next retry after RESYNC_MIN_NS succeeds.
         conn2.on_message(&state, &peers, hello(&secret), RESYNC_MIN_NS + 20);
+        assert!(!conn2.registered);
+        conn2.on_message(&state, &peers, hello(&secret), 2 * RESYNC_MIN_NS);
         assert!(conn2.registered);
         assert!(matches!(rx2.try_recv(), Ok(Msg::Welcome { .. })));
         assert_eq!(state.lock().expect("state").guests().len(), 1);

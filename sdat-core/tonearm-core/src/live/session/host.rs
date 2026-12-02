@@ -1,0 +1,613 @@
+use std::collections::BTreeMap;
+
+use super::super::proto::{Anchor, EndReason, FEATURE_PLAY_NEXT, FEATURE_SEEK, GuestCommand, Msg, RejectReason};
+use super::super::queue::{Accepted, HostQueue, Op, OpKind, QueueError, QueueItem};
+use super::super::{HEARTBEAT_NS, PROTO_VERSION, new_id};
+use super::{
+    CMD_BURST, CMD_WINDOW_NS, DEBOUNCE_NS, GuestInfo, HostCommand, MAX_APP_QUEUE, MAX_GUESTS, MAX_PENDING_CMDS, Out, RESYNC_MIN_NS, all, fits_frame, to,
+    valid_command,
+};
+
+#[derive(Debug)]
+pub struct HostSession {
+    pub session_id: String,
+    pub secret: String,
+    pub name: String,
+    epoch: u64,
+    pub(super) queue: HostQueue,
+    anchor: Anchor,
+    pending_anchor: bool,
+    last_anchor_sent_ns: i64,
+    last_heartbeat_ns: i64,
+    guests: BTreeMap<String, GuestInfo>,
+    /// Last answered `Resync` per guest (see [`RESYNC_MIN_NS`]).
+    last_resync_ns: BTreeMap<String, i64>,
+    /// Guests may send playback commands. Off by default.
+    guest_control: bool,
+    /// Recent command times per guest (rate limit).
+    cmd_times: BTreeMap<String, std::collections::VecDeque<i64>>,
+    pending_cmds: std::collections::VecDeque<HostCommand>,
+    /// The app can insert guest Play Next tracks after the playing one.
+    play_next: bool,
+    /// The current Play Next run, see [`Self::play_next_offset`].
+    pub(super) run: PlayNextRun,
+    /// The app's whole queue with its own entry ids, when it uses
+    /// [`Self::replace_queue_entries`]; `None` on the inferring path.
+    app_queue: Option<Vec<QueueItem>>,
+}
+
+/// Guest Play Next tracks inserted after one playing entry, by identity.
+#[derive(Debug, Default)]
+pub(super) struct PlayNextRun {
+    /// Playing entry the run belongs to.
+    after: Option<String>,
+    /// Entry ids of inserted tracks, in insertion order.
+    pub(super) items: Vec<String>,
+    /// Track ids handed out and not yet seen in a queue update, in order
+    /// (at most [`MAX_APP_QUEUE`]).
+    pub(super) pending: Vec<String>,
+    /// Handed-out tracks past `pending`'s bound: they only count for offsets.
+    pub(super) hidden: usize,
+}
+
+impl PlayNextRun {
+    fn offset(&self) -> usize {
+        self.items.len() + self.pending.len() + self.hidden
+    }
+
+    /// Keeps `pending` bounded; the overflow is only counted.
+    fn set_pending(&mut self, pending: Vec<String>) {
+        self.pending = pending;
+        if self.pending.len() > MAX_APP_QUEUE {
+            self.hidden += self.pending.len() - MAX_APP_QUEUE;
+            self.pending.truncate(MAX_APP_QUEUE);
+        }
+    }
+
+    fn add_pending(&mut self, track_ids: &[String]) {
+        let mut pending = std::mem::take(&mut self.pending);
+        pending.extend_from_slice(track_ids);
+        self.set_pending(pending);
+    }
+}
+
+/// Whether `new` is `old` with the `batch` of tracks inserted at `at` and
+/// the overflow pushed past the cap (and not simply `old` unchanged).
+fn shifted_by_insert(old: &[&str], new: &[String], at: usize, batch: &[String]) -> bool {
+    let len = new.len();
+    let vis = batch.len().min(len.saturating_sub(at));
+    let same = |n: &[String], o: &[&str]| n.len() == o.len() && n.iter().zip(o).all(|(a, b)| a == b);
+    old.len() == len && vis > 0 && new[at..at + vis] == batch[..vis] && same(&new[at + vis..], &old[at..len - vis]) && !same(&new[at..], &old[at..])
+}
+
+/// The run entries right after `start` in `items`, in queue order.
+fn contiguous_run(items: &[QueueItem], start: usize, run: &[String]) -> Vec<String> {
+    let run: std::collections::HashSet<&str> = run.iter().map(String::as_str).collect();
+    items[start..].iter().take_while(|i| run.contains(i.item_id.as_str())).map(|i| i.item_id.clone()).collect()
+}
+
+/// Entry ids for a queue replaced by `new` track ids: entries kept from
+/// `old` (a longest common subsequence of tracks, in order) keep their id,
+/// the rest get fresh ones. The flag tells whether the id is new. When the
+/// match is ambiguous (two copies of a track, one removed), entries in
+/// `prefer_drop` (guest Play Next entries) are the ones taken as removed, so
+/// a removed Play Next never borrows the identity of another copy, and the
+/// `playing` entry is the copy kept.
+fn stable_ids(old: &[QueueItem], new: &[String], prefer_drop: &[String], playing: Option<&str>) -> Vec<(String, bool)> {
+    let (old_len, new_len) = (old.len(), new.len());
+    // Weight of keeping old[oi]: every match counts the same (longest
+    // subsequence first); keeping the playing entry, then a non-run entry,
+    // breaks ties.
+    let drop: std::collections::HashSet<&str> = prefer_drop.iter().map(String::as_str).collect();
+    let weights: Vec<u32> = old
+        .iter()
+        .map(|i| {
+            // A match (2048) outweighs every tie-break together; keeping the
+            // playing entry (1024) outweighs all non-run bonuses (1 each,
+            // at most 500).
+            2048 + if Some(i.item_id.as_str()) == playing {
+                1024
+            } else {
+                u32::from(!drop.contains(i.item_id.as_str()))
+            }
+        })
+        .collect();
+    let weight = |oi: usize| weights[oi];
+    // best[oi][ni]: best weight for old[oi..] and new[ni..]. At most 501 x 501.
+    let mut best = vec![vec![0u32; new_len + 1]; old_len + 1];
+    for oi in (0..old_len).rev() {
+        for ni in (0..new_len).rev() {
+            let keep = if old[oi].track_id == new[ni] { best[oi + 1][ni + 1] + weight(oi) } else { 0 };
+            best[oi][ni] = keep.max(best[oi + 1][ni]).max(best[oi][ni + 1]);
+        }
+    }
+    let mut out = Vec::with_capacity(new_len);
+    let (mut oi, mut ni) = (0, 0);
+    while ni < new_len {
+        if oi < old_len && old[oi].track_id == new[ni] && best[oi][ni] == best[oi + 1][ni + 1] + weight(oi) {
+            out.push((old[oi].item_id.clone(), false));
+            oi += 1;
+            ni += 1;
+        } else if oi < old_len && best[oi][ni] == best[oi + 1][ni] {
+            oi += 1;
+        } else {
+            out.push((new_id(), true));
+            ni += 1;
+        }
+    }
+    out
+}
+
+impl HostSession {
+    pub fn new(name: String, now_ns: i64) -> Self {
+        Self {
+            session_id: new_id(),
+            secret: new_id(),
+            name: match name.char_indices().nth(40) {
+                Some((cut, _)) => name[..cut].to_owned(),
+                None => name,
+            },
+            // Distinct per run so a restarted host always wins over stale state.
+            epoch: u64::try_from(now_ns.max(0)).unwrap_or(0) ^ u64::from(rand::random::<u32>()) | 1,
+            queue: HostQueue::new(),
+            anchor: Anchor { epoch: 0, seq: 0, queue_version: 0, item_id: None, track_id: None, position_ms: 0, host_mono_ns: now_ns, playing: false },
+            pending_anchor: false,
+            last_anchor_sent_ns: i64::MIN / 2,
+            last_heartbeat_ns: now_ns,
+            guests: BTreeMap::new(),
+            last_resync_ns: BTreeMap::new(),
+            guest_control: false,
+            cmd_times: BTreeMap::new(),
+            pending_cmds: std::collections::VecDeque::new(),
+            play_next: false,
+            run: PlayNextRun::default(),
+            app_queue: None,
+        }
+        .with_epoch()
+    }
+
+    fn with_epoch(mut self) -> Self {
+        self.anchor.epoch = self.epoch;
+        self
+    }
+
+    pub fn guests(&self) -> Vec<GuestInfo> {
+        self.guests.values().cloned().collect()
+    }
+
+    pub fn anchor(&self) -> &Anchor {
+        &self.anchor
+    }
+
+    pub fn queue_items(&self) -> &[QueueItem] {
+        &self.queue.queue().items
+    }
+
+    pub fn guest_control(&self) -> bool {
+        self.guest_control
+    }
+
+    /// Allows or forbids guest playback commands and tells every guest.
+    /// Forbidding also drops commands not yet taken by the app.
+    pub fn set_guest_control(&mut self, allowed: bool) -> Vec<Out> {
+        if allowed == self.guest_control {
+            return Vec::new();
+        }
+        self.guest_control = allowed;
+        if !allowed {
+            self.pending_cmds.clear();
+        }
+        vec![all(Msg::Control { guest_control: allowed })]
+    }
+
+    /// Declares that the app applies guest Play Next ([`HostCommand::next`]).
+    /// Off by default, so apps that do not handle it keep getting plain
+    /// enqueues. Advertised as [`FEATURE_PLAY_NEXT`] in the `Welcome`, and
+    /// to guests already joined with a `Features` message.
+    pub fn set_play_next(&mut self, enabled: bool) -> Vec<Out> {
+        if enabled == self.play_next {
+            return Vec::new();
+        }
+        self.play_next = enabled;
+        vec![all(Msg::Features { features: self.features() })]
+    }
+
+    pub fn play_next(&self) -> bool {
+        self.play_next
+    }
+
+    fn features(&self) -> Vec<String> {
+        let mut f = vec![FEATURE_SEEK.to_owned()];
+        if self.play_next {
+            f.push(FEATURE_PLAY_NEXT.to_owned());
+        }
+        f
+    }
+
+    /// Where to insert play-next `track_ids`: this many entries after the
+    /// playing one (insert at `index_of_playing + 1 + offset`, clamped to the
+    /// queue length). Several Play Next requests keep their request order
+    /// and all stay ahead of the rest of the queue.
+    ///
+    /// The run is tracked by entry identity: the next [`Self::replace_queue`]
+    /// binds the handed-out tracks to the new entries found at those slots,
+    /// and entry ids survive refreshes. Play-next entries the host removed or
+    /// moved away stop counting; other copies of the same track never count.
+    /// The run restarts when another entry starts playing.
+    pub fn play_next_offset(&mut self, track_ids: &[String]) -> usize {
+        self.sync_run();
+        if let Some(app) = &self.app_queue {
+            // Exact: the run is the run entries right after the playing one
+            // in the app's whole queue.
+            self.run.items = match self.anchor_start(app) {
+                Some(p) => contiguous_run(app, p, &self.run.items),
+                None => Vec::new(),
+            };
+            let offset = self.run.offset();
+            self.run.add_pending(track_ids);
+            return offset;
+        }
+        let items = &self.queue.queue().items;
+        self.run.items = if let Some(p) = self.run_start() {
+            // The run entries still right after the playing one.
+            contiguous_run(items, p, &self.run.items)
+        } else {
+            // Playing entry past the queue cap:
+            // keep counting the run so requests still keep their order.
+            let present: std::collections::HashSet<&str> = items.iter().map(|i| i.item_id.as_str()).collect();
+            self.run.items.iter().filter(|r| present.contains(r.as_str())).cloned().collect()
+        };
+        let offset = self.run.offset();
+        self.run.add_pending(track_ids);
+        offset
+    }
+
+    /// Where Play Next inserts in the shared queue: after the playing entry,
+    /// or the front when nothing plays; `None` when the playing entry is
+    /// outside the shared queue.
+    fn run_start(&self) -> Option<usize> {
+        match &self.anchor.item_id {
+            None => Some(0),
+            Some(id) => self.queue.queue().items.iter().position(|i| &i.item_id == id).map(|p| p + 1),
+        }
+    }
+
+    /// Insertion point after the playing entry in `items` (front when
+    /// nothing plays); `None` when the playing entry is not in `items`.
+    fn anchor_start(&self, items: &[QueueItem]) -> Option<usize> {
+        match &self.anchor.item_id {
+            None => Some(0),
+            Some(id) => items.iter().position(|i| &i.item_id == id).map(|p| p + 1),
+        }
+    }
+
+    /// Replaces the shared queue from the app's whole queue, with the app's
+    /// own stable entry ids (at most [`MAX_APP_QUEUE`]; the first
+    /// [`super::super::MAX_QUEUE`] are shared). Identity is exact: no diffing, and
+    /// entries past the shared cap still count, so a Play Next insertion is
+    /// told apart from an existing copy of the same track even at the cap.
+    /// Pass the playing entry's id to [`Self::set_playback`].
+    pub fn replace_queue_entries(&mut self, entries: Vec<QueueItem>) -> Result<Vec<Out>, QueueError> {
+        if entries.len() > MAX_APP_QUEUE {
+            return Err(QueueError::Full);
+        }
+        let mut seen = std::collections::HashSet::new();
+        for e in &entries {
+            if !e.is_valid() {
+                return Err(QueueError::InvalidItem);
+            }
+            if !seen.insert(e.item_id.as_str()) {
+                return Err(QueueError::DuplicateItem(e.item_id.clone()));
+            }
+        }
+        self.sync_run();
+        let known: std::collections::HashSet<&str> = match &self.app_queue {
+            Some(app) => app.iter().map(|i| i.item_id.as_str()).collect(),
+            None => self.queue.queue().items.iter().map(|i| i.item_id.as_str()).collect(),
+        };
+        // Bind handed-out tracks to entries the app added right after the
+        // playing entry and the run; an entry the app already had never
+        // joins the run.
+        // Requests the app has not published yet stay pending.
+        let mut run = Vec::new();
+        let mut bound = 0;
+        if let Some(start) = self.anchor_start(&entries) {
+            run = contiguous_run(&entries, start, &self.run.items);
+            let next = entries[start + run.len()..].iter().zip(&self.run.pending);
+            for (e, t) in next.take_while(|(e, t)| &e.track_id == *t && !known.contains(e.item_id.as_str())) {
+                debug_assert_eq!(&e.track_id, t);
+                run.push(e.item_id.clone());
+                bound += 1;
+            }
+        }
+        let rest = self.run.pending[bound..].to_vec();
+        let shared = entries.iter().take(super::super::MAX_QUEUE).cloned().collect();
+        let out = self.apply_shared(OpKind::Replace { items: shared })?;
+        self.run.items = run;
+        // The whole queue is known here: uncounted overflow cannot be told
+        // apart from dropped requests any more, so it is retired.
+        self.run.hidden = 0;
+        self.run.set_pending(rest);
+        self.app_queue = Some(entries);
+        Ok(out)
+    }
+
+    /// Starts a new run when another entry is playing.
+    fn sync_run(&mut self) {
+        if self.run.after != self.anchor.item_id {
+            self.run = PlayNextRun { after: self.anchor.item_id.clone(), ..PlayNextRun::default() };
+        }
+    }
+
+    /// Replaces the shared queue with `track_ids` (at most
+    /// [`super::super::MAX_QUEUE`]); returns the entry id of each track. Entries
+    /// that stay keep their id, so the playing entry and the Play Next run
+    /// survive refreshes.
+    pub fn replace_queue(&mut self, track_ids: Vec<String>) -> Result<(Vec<Out>, Vec<String>), QueueError> {
+        self.sync_run();
+        let track_ids: Vec<String> = track_ids.into_iter().take(super::super::MAX_QUEUE).collect();
+        // Back to inferring: the run's ids are the app's, start over. The
+        // old run comes back if the queue rejects the replacement.
+        let saved = self.app_queue.is_some().then(|| std::mem::replace(&mut self.run, PlayNextRun { after: self.anchor.item_id.clone(), ..PlayNextRun::default() }));
+        let old_tracks: Vec<&str> = self.queue.queue().items.iter().map(|i| i.track_id.as_str()).collect();
+        let mut ids = stable_ids(&self.queue.queue().items, &track_ids, &self.run.items, self.anchor.item_id.as_deref());
+        let capped = ids.len() == super::super::MAX_QUEUE;
+        // Bind handed-out tracks to the entries right after the playing one
+        // and the run. Pending requests inside the shared queue are consumed
+        // by every replace (they landed now or the app dropped them); the run
+        // only changes once the queue accepted the replacement.
+        let mut run = self.run.items.clone();
+        // Requests that would land past the cap stay pending: the app still
+        // has them, the shared queue just cannot show them.
+        let mut beyond_cap = Vec::new();
+        // Nothing playing: Play Next goes to the front of the queue.
+        let start = match &self.anchor.item_id {
+            None => Some(0),
+            Some(id) => ids.iter().position(|(i, _)| i == id).map(|p| p + 1),
+        };
+        if let Some(start) = start {
+            // Run entries moved away from the playing one stop counting.
+            let kept: std::collections::HashSet<&str> = run.iter().map(String::as_str).collect();
+            let contiguous: Vec<String> = ids[start..].iter().take_while(|(i, _)| kept.contains(i.as_str())).map(|(i, _)| i.clone()).collect();
+            run = contiguous;
+            let first = start + run.len();
+            let batch = &self.run.pending;
+            let inferred = capped && !batch.is_empty() && shifted_by_insert(&old_tracks, &track_ids, first, batch);
+            if inferred {
+                // The whole batch landed at the cap and pushed old entries
+                // out of view: bind the visible part, keep the rest pending.
+                let vis = batch.len().min(ids.len() - first);
+                for j in first..first + vis {
+                    // Same swap as below: an inserted copy that took an old
+                    // id gives it back to the later copy that got a fresh one.
+                    let fresh = if ids[j].1 { None } else { (j + 1..ids.len()).find(|&k| ids[k].1 && track_ids[k] == track_ids[j]) };
+                    if let Some(k) = fresh {
+                        ids.swap(j, k);
+                    }
+                }
+                run.extend(ids[first..first + vis].iter().map(|(i, _)| i.clone()));
+                beyond_cap = batch[vis..].to_vec();
+            }
+            for (n, t) in batch.iter().enumerate().filter(|_| !inferred) {
+                let j = first + n;
+                if j >= ids.len() {
+                    if capped {
+                        beyond_cap = self.run.pending[n..].to_vec();
+                    }
+                    break;
+                }
+                if &track_ids[j] != t {
+                    break;
+                }
+                if !ids[j].1 {
+                    // Inserted before another copy of the same track: the
+                    // diff gave the old id to this copy. The old entry is the
+                    // nearest later copy that got a fresh id, so they swap.
+                    let fresh = (j + 1..ids.len()).find(|&k| ids[k].1 && &track_ids[k] == t);
+                    match fresh {
+                        Some(k) => ids.swap(j, k),
+                        None => break,
+                    }
+                }
+                run.push(ids[j].0.clone());
+            }
+        } else if capped {
+            // The playing entry itself is past the cap.
+            beyond_cap.clone_from(&self.run.pending);
+        }
+        let items: Vec<QueueItem> = ids.iter().zip(&track_ids).map(|((item_id, _), t)| QueueItem { item_id: item_id.clone(), track_id: t.clone() }).collect();
+        let out = match self.queue_op(OpKind::Replace { items }) {
+            Ok(out) => out,
+            Err(e) => {
+                if let Some(saved) = saved {
+                    self.run = saved;
+                }
+                return Err(e);
+            }
+        };
+        self.run.items = run;
+        if !capped {
+            self.run.hidden = 0;
+        }
+        self.run.set_pending(beyond_cap);
+        Ok((out, ids.into_iter().map(|(id, _)| id).collect()))
+    }
+
+    /// Accepted guest commands, oldest first. The app applies them through
+    /// its normal playback path, which then broadcasts the new state.
+    pub fn take_commands(&mut self) -> Vec<HostCommand> {
+        self.pending_cmds.drain(..).collect()
+    }
+
+    /// Records a command attempt; `false` when `peer` is over its budget.
+    /// The budget outlives `Bye` and reconnects, so leaving and rejoining
+    /// does not refill it; idle entries are pruned to bound the map.
+    fn within_budget(&mut self, peer: &str, now_ns: i64) -> bool {
+        if self.cmd_times.len() > 4 * MAX_GUESTS {
+            self.cmd_times.retain(|_, t| t.back().is_some_and(|last| now_ns - last < CMD_WINDOW_NS));
+        }
+        let times = self.cmd_times.entry(peer.to_owned()).or_default();
+        while times.front().is_some_and(|t| now_ns - t >= CMD_WINDOW_NS) {
+            times.pop_front();
+        }
+        if times.len() >= CMD_BURST {
+            return false;
+        }
+        times.push_back(now_ns);
+        true
+    }
+
+    /// Records a snapshot/resync response time while bounding the map for departed peers.
+    fn record_resync(&mut self, peer: &str, now_ns: i64) {
+        if self.last_resync_ns.len() > 4 * MAX_GUESTS {
+            self.last_resync_ns.retain(|_, t| now_ns - *t < RESYNC_MIN_NS);
+        }
+        self.last_resync_ns.insert(peer.to_owned(), now_ns);
+    }
+
+    pub fn on_message(&mut self, peer: &str, msg: Msg, now_ns: i64) -> Vec<Out> {
+        match msg {
+            Msg::Hello { proto, secret, name } => {
+                if proto != PROTO_VERSION {
+                    return vec![to(peer, Msg::Reject { reason: RejectReason::IncompatibleVersion, proto: PROTO_VERSION })];
+                }
+                if secret != self.secret {
+                    return vec![to(peer, Msg::Reject { reason: RejectReason::BadSecret, proto: PROTO_VERSION })];
+                }
+                // Rate-limit repeated Hellos across reconnects and Bye/Hello cycles too,
+                // so a peer cannot force full snapshot clones in a tight loop.
+                if self.last_resync_ns.get(peer).is_some_and(|t| now_ns - t < RESYNC_MIN_NS) {
+                    return Vec::new();
+                }
+                if !self.guests.contains_key(peer) && self.guests.len() >= MAX_GUESTS {
+                    return vec![to(peer, Msg::Reject { reason: RejectReason::Full, proto: PROTO_VERSION })];
+                }
+                let name: String = name.chars().take(40).collect();
+                self.record_resync(peer, now_ns);
+                self.guests.insert(peer.to_owned(), GuestInfo { peer: peer.to_owned(), name });
+                let mut anchor = self.anchor.clone();
+                anchor.position_ms = anchor.position_at(now_ns);
+                anchor.host_mono_ns = now_ns;
+                vec![to(
+                    peer,
+                    Msg::Welcome {
+                        proto: PROTO_VERSION,
+                        session_id: self.session_id.clone(),
+                        host_name: self.name.clone(),
+                        snapshot: self.queue.snapshot(),
+                        anchor,
+                        guest_control: self.guest_control,
+                        features: self.features(),
+                    },
+                )]
+            }
+            _ if !self.guests.contains_key(peer) => Vec::new(), // must say Hello first
+            Msg::Ping { id, t0 } => vec![to(peer, Msg::Pong { id, t0, t1: now_ns, t2: now_ns })],
+            // At most one answer per guest per RESYNC_MIN_NS: a guest asking
+            // for full snapshots in a loop cannot make the host buffer them.
+            Msg::Resync { .. } if self.last_resync_ns.get(peer).is_some_and(|t| now_ns - t < RESYNC_MIN_NS) => Vec::new(),
+            Msg::Resync { have } => {
+                self.record_resync(peer, now_ns);
+                match self.queue.ops_since(have).filter(|ops| fits_frame(ops)) {
+                Some(ops) => {
+                    let mut v = vec![to(peer, Msg::Ops { ops })];
+                    v.push(to(peer, Msg::Anchor(self.anchor.clone())));
+                    v
+                }
+                None => vec![to(peer, Msg::Snapshot(self.queue.snapshot())), to(peer, Msg::Anchor(self.anchor.clone()))],
+                }
+            }
+            // Forbidden: tell the guest so a stale UI locks its controls.
+            Msg::Command { .. } if !self.guest_control => {
+                if self.within_budget(peer, now_ns) { vec![to(peer, Msg::Control { guest_control: false })] } else { Vec::new() }
+            }
+            Msg::Command { cmd, next } => {
+                if self.within_budget(peer, now_ns) && valid_command(&cmd) {
+                    // `next` only means something on an enqueue the app can place.
+                    let next = next && self.play_next && matches!(cmd, GuestCommand::Enqueue { .. });
+                    if self.pending_cmds.len() >= MAX_PENDING_CMDS {
+                        self.pending_cmds.pop_front();
+                    }
+                    let name = self.guests.get(peer).map(|g| g.name.clone()).unwrap_or_default();
+                    self.pending_cmds.push_back(HostCommand { peer: peer.to_owned(), name, cmd, next });
+                }
+                Vec::new()
+            }
+            Msg::Bye => {
+                self.guests.remove(peer);
+                Vec::new()
+            }
+            // Guests cannot send host messages.
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn peer_disconnected(&mut self, peer: &str) {
+        self.guests.remove(peer);
+    }
+
+    /// Host player state changed (play, pause, seek, new track). Coalesced
+    /// within [`DEBOUNCE_NS`]; the rest goes out on [`Self::tick`].
+    pub fn set_playback(&mut self, item_id: Option<String>, track_id: Option<String>, position_ms: i64, playing: bool, now_ns: i64) -> Vec<Out> {
+        let track_changed = item_id != self.anchor.item_id || track_id != self.anchor.track_id;
+        self.anchor = Anchor {
+            epoch: self.epoch,
+            seq: self.anchor.seq + 1,
+            queue_version: self.queue.queue().version,
+            item_id,
+            track_id,
+            position_ms: position_ms.max(0),
+            host_mono_ns: now_ns,
+            playing,
+        };
+        self.sync_run();
+        if track_changed || now_ns - self.last_anchor_sent_ns >= DEBOUNCE_NS {
+            self.flush_anchor(now_ns)
+        } else {
+            self.pending_anchor = true;
+            Vec::new()
+        }
+    }
+
+    fn flush_anchor(&mut self, now_ns: i64) -> Vec<Out> {
+        self.pending_anchor = false;
+        self.last_anchor_sent_ns = now_ns;
+        vec![all(Msg::Anchor(self.anchor.clone()))]
+    }
+
+    /// Changes the shared queue (host only in the MVP). The app's whole
+    /// queue from [`Self::replace_queue_entries`] no longer matches after a
+    /// direct change, so Play Next falls back to the shared queue (by entry
+    /// id) until the next `replace_queue_entries`.
+    pub fn queue_op(&mut self, kind: OpKind) -> Result<Vec<Out>, QueueError> {
+        let out = self.apply_shared(kind)?;
+        self.app_queue = None;
+        Ok(out)
+    }
+
+    fn apply_shared(&mut self, kind: OpKind) -> Result<Vec<Out>, QueueError> {
+        match self.queue.apply(Op { op_id: new_id(), kind })? {
+            Accepted::New(v) => Ok(vec![all(Msg::Op(v))]),
+            Accepted::Duplicate => Ok(Vec::new()),
+        }
+    }
+
+    /// Call about every 250 ms: heartbeats and debounced anchors.
+    pub fn tick(&mut self, now_ns: i64) -> Vec<Out> {
+        let mut out = Vec::new();
+        if self.pending_anchor && now_ns - self.last_anchor_sent_ns >= DEBOUNCE_NS {
+            out.extend(self.flush_anchor(now_ns));
+        }
+        if now_ns - self.last_heartbeat_ns >= HEARTBEAT_NS {
+            self.last_heartbeat_ns = now_ns;
+            out.push(all(Msg::Heartbeat { host_mono_ns: now_ns }));
+        }
+        out
+    }
+
+    pub fn end(&mut self) -> Vec<Out> {
+        self.guests.clear();
+        self.pending_cmds.clear();
+        vec![all(Msg::End { reason: EndReason::HostEnded })]
+    }
+}

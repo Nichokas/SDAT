@@ -264,6 +264,10 @@ impl GuestQueue {
         self.has_snapshot
     }
 
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     /// Replaces our copy. Buffered ops newer than the snapshot are kept and
     /// applied if they follow it.
     pub fn apply_snapshot(&mut self, s: Snapshot) -> GuestApply {
