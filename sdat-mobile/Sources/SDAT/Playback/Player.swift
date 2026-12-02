@@ -373,6 +373,8 @@ final class Player: LivePlaybackPort {
     func seek(to secs: Double) {
         guard secs.isFinite else { return }
         if loading {
+            // The queue ran dry and waits for more tracks: nothing is loading that could take the position.
+            if advanceTask != nil, !liveEngine.liveFollowing, let t = current { start(t, resumeAt: secs); return }
             guard liveEngine.loadResumeAt != nil, !liveEngine.liveFollowing else { return }
             liveEngine.loadResumeAt = secs
             position = secs
@@ -551,8 +553,11 @@ final class Player: LivePlaybackPort {
     private func advance(auto: Bool) {
         guard !liveEngine.liveFollowing else { return }
         guard let (t, fromUser, newIndex) = following(manual: !auto) else {
-            // Endless (Discover) or handed-off queue ran dry before its tracks arrived: wait, then go on.
-            guard infinite != nil || restoredInfinite || resumedVersion == queueVersion else { stopAtEnd(auto: auto); return }
+            // Endless (Discover), handed-off or autoplay queue ran dry before its tracks arrived: wait, then go on.
+            guard infinite != nil || restoredInfinite || resumedVersion == queueVersion || askForRadio(ended: true) else {
+                stopAtEnd(auto: auto)
+                return
+            }
             loading = true
             isPlaying = playbackRequested
             updateNowPlaying()
@@ -569,12 +574,18 @@ final class Player: LivePlaybackPort {
                 if resumedVersion == queueVersion { resumedVersion = nil }
                 // The handed-over tracks play without the source.
                 if following(manual: !auto) == nil {
-                    guard let source = infinite else { stopAtEnd(auto: auto); return }
-                    let more = await fetchMore(from: source)
-                    // Another Next tapped meanwhile waited too, and went on first.
-                    guard !Task.isCancelled, infinite === source, starts == started else { return }
-                    guard !liveEngine.liveFollowing else { loading = false; return }
-                    guard more else { stopAtEnd(auto: auto); return }
+                    if let source = infinite {
+                        let more = await fetchMore(from: source)
+                        // Another Next tapped meanwhile waited too, and went on first.
+                        guard !Task.isCancelled, infinite === source, starts == started else { return }
+                        guard !liveEngine.liveFollowing else { loading = false; return }
+                        guard more else { stopAtEnd(auto: auto); return }
+                    } else {
+                        await awaitRadio(manual: !auto, started: started)
+                        guard !Task.isCancelled, starts == started, current != nil else { return }
+                        guard !liveEngine.liveFollowing else { loading = false; return }
+                        guard following(manual: !auto) != nil else { stopAtEnd(auto: auto); return }
+                    }
                 }
                 loading = false
                 advance(auto: auto)
@@ -645,6 +656,8 @@ final class Player: LivePlaybackPort {
     /// End of a finite queue (repeat off): really stop, rewound and paused.
     private func stopAtEnd(auto: Bool) {
         advanceTask?.cancel(); advanceTask = nil
+        // Playing the last track again may ask again.
+        if case .failed = radio { radio = .idle }
         wantsPlayback = false
         resumeAfterInterruption = false
         loading = false
@@ -964,6 +977,7 @@ final class Player: LivePlaybackPort {
         let t = avPlayer.currentTime().seconds
         guard t.isFinite else { return }
         if isPlaying, Date().timeIntervalSince(lastSave) > 5 { persist() }
+        if isPlaying { askForRadio() }
         if isPlaying, t > position, t - position < 2 { listened += t - position }
         position = t
         let d = item.duration.seconds
@@ -1077,6 +1091,88 @@ final class Player: LivePlaybackPort {
         }
         refilling = task
         return await task.value
+    }
+
+    // MARK: autoplay
+
+    /// The last track of a fixed queue. Any change to the queues makes it another end.
+    private struct QueueEnd: Equatable {
+        let entry: UUID
+        let version: Int
+    }
+
+    /// The request for the radio of a queue's last track, whose songs go after it.
+    private enum Radio: Equatable {
+        case idle
+        case asking(QueueEnd, attempt: Int)
+        case failed(entry: UUID, attempts: Int)
+        /// Its new songs were added, or it has none. Not asked for again, so songs the user removes stay away.
+        case answered(entry: UUID)
+    }
+
+    @ObservationIgnored private var radio = Radio.idle
+
+    /// Where autoplay goes on; nil while something else follows the current track or autoplay is off for this queue.
+    private var queueEnd: QueueEnd? {
+        guard Preferences.shared.autoplay, repeatMode == .off, !endless, !liveEngine.liveFollowing,
+              resumedVersion != queueVersion, userQueue.isEmpty,
+              let i = index, i == queue.count - 1 else { return nil }
+        return QueueEnd(entry: queue[i].id, version: queueVersion)
+    }
+
+    /// Asks for the radio of the last track while it plays, and once more after a failure when the queue `ended`.
+    /// Returns whether an answer is on its way.
+    @discardableResult
+    private func askForRadio(ended: Bool = false) -> Bool {
+        guard let end = queueEnd, let last = queue.last else { return false }
+        let attempt: Int
+        switch radio {
+        case .asking(let asked, _) where asked == end: return true
+        case .answered(let entry) where entry == end.entry: return false
+        case .failed(let entry, let attempts) where entry == end.entry:
+            guard ended, attempts < 2 else { return false }
+            attempt = attempts + 1
+        default: attempt = 1
+        }
+        guard network.currentPath.status == .satisfied else { return false }
+        let asked = Radio.asking(end, attempt: attempt)
+        radio = asked
+        Task {
+            do {
+                let songs = try await newSongs(fromRadioOf: last.track.id)
+                guard radio == asked else { return }
+                guard queueEnd == end else { radio = .idle; return }
+                radio = .answered(entry: end.entry)
+                guard !songs.isEmpty else { return }
+                appendQueue(songs)
+                remember(queue.map(\.track.id))
+                persist()
+                invalidatePreload()
+            } catch {
+                guard radio == asked else { return }
+                radio = .failed(entry: end.entry, attempts: attempt)
+            }
+        }
+        return true
+    }
+
+    /// The first page of a track's radio with songs the queue neither has nor had.
+    private func newSongs(fromRadioOf id: String) async throws -> [Track] {
+        guard let pager = try await trackRadio(trackId: id) else { return [] }
+        while let page = try await pager.nextPage() {
+            var seen = recentIDs.union(queue.map(\.track.id))
+            let songs = page.filter { seen.insert($0.id).inserted }
+            if !songs.isEmpty { return songs }
+        }
+        return []
+    }
+
+    /// Waits at the end of the queue for the radio of its last track. A track to play ends it, and so does another start.
+    private func awaitRadio(manual: Bool, started: Int) async {
+        while !Task.isCancelled, starts == started, current != nil, following(manual: manual) == nil,
+              askForRadio(ended: true) {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
     }
 
     // MARK: persistence
