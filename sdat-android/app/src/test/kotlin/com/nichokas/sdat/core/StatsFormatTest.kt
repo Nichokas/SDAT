@@ -6,6 +6,7 @@ import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import uniffi.tonearm_ffi.FingerprintKind
 import uniffi.tonearm_ffi.FriendStats
 import uniffi.tonearm_ffi.StatsPeriodKind
 import uniffi.tonearm_ffi.StatsRange
@@ -86,6 +87,13 @@ class StatsFormatTest {
         assertEquals("Last week", StatsFmt.previous(StatsPeriodKind.WEEK, 0u))
         assertEquals("Previous month", StatsFmt.previous(StatsPeriodKind.MONTH, 1u))
         assertEquals("Previous year", StatsFmt.previous(StatsPeriodKind.YEAR, 3u))
+    }
+
+    @Test fun fingerprintNotesFollowThePeriod() {
+        assertEquals("How much your days differ from each other", StatsFmt.fingerprintNote(FingerprintKind.VARIANCE, StatsPeriodKind.WEEK))
+        assertEquals("How much your days differ from each other", StatsFmt.fingerprintNote(FingerprintKind.VARIANCE, StatsPeriodKind.MONTH))
+        assertEquals("How much your months differ from each other", StatsFmt.fingerprintNote(FingerprintKind.VARIANCE, StatsPeriodKind.YEAR))
+        assertEquals("How evenly you listen across the month", StatsFmt.fingerprintNote(FingerprintKind.CONSISTENCY, StatsPeriodKind.MONTH))
     }
 
     @Test fun scoreChangesNameThePreviousPeriod() {
