@@ -1268,6 +1268,8 @@ fn clock_jump_mid_session_recalibrates_fast_and_notifies() {
     t += PING_INTERVAL_NS + S;
     w.guest_tick(t);
     assert!(w.guest.clock().offset().is_none(), "jump reset the filter");
+    // A jump-invalidated clock must not fall back to the stale offset even if silent.
+    assert!(w.guest.target(t - w.skew + super::super::SILENT_RECONNECT_NS, 0).is_none());
 
     // Recalibration must complete via the fast burst (< 1 s), not 9 s, and
     // emit PlaybackChanged once the target is usable again.

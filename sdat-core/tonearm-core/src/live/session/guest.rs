@@ -342,7 +342,8 @@ impl GuestSession {
                     }
                     let now_calibrated = self.clock.offset().is_some();
                     if was_calibrated && !now_calibrated {
-                        // Clock jumped: restart the fast burst immediately.
+                        // Clock jumped: invalidate the retained fallback offset and restart the burst.
+                        self.last_clock_offset = None;
                         self.pings_sent = u64::try_from(self.clock.sample_count()).unwrap_or(0);
                         self.last_ping_ns = now_ns.saturating_sub(BURST_INTERVAL_NS);
                     } else if !was_calibrated && now_calibrated && self.anchor.is_some() {

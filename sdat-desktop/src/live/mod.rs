@@ -62,6 +62,7 @@ thread_local! {
     /// Guest: resolved upcoming tracks for offline tunnel transitions and duration dead-reckoning.
     static TRACK_CACHE: RefCell<HashMap<String, crate::model::Track>> = RefCell::new(HashMap::new());
     static UPCOMING_DESIRED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static UPCOMING_TRACKS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
     static UPCOMING_KEY: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static UPCOMING_IN_FLIGHT: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
     static UPCOMING_GEN: Cell<u64> = const { Cell::new(0) };
@@ -303,6 +304,7 @@ fn teardown() {
     LAST_PAUSED_SEEK.with(RefCell::take);
     TRACK_CACHE.with(|c| c.borrow_mut().clear());
     UPCOMING_DESIRED.with(|d| d.borrow_mut().clear());
+    UPCOMING_TRACKS.with(|t| t.borrow_mut().clear());
     UPCOMING_KEY.with(|k| k.borrow_mut().clear());
     UPCOMING_IN_FLIGHT.with(|f| f.borrow_mut().clear());
     UPCOMING_GEN.with(|g| g.set(g.get().wrapping_add(1)));
@@ -1080,6 +1082,11 @@ fn refresh_upcoming_metadata() {
     });
     if window_changed {
         UPCOMING_GEN.with(|g| g.set(g.get().wrapping_add(1)));
+        UPCOMING_TRACKS.with(|t| {
+            let mut t = t.borrow_mut();
+            t.clear();
+            t.extend(window.iter().map(|e| e.track_id.clone()));
+        });
     }
     if UPCOMING_KEY.with(|k| *k.borrow() == key) {
         return;
@@ -1116,7 +1123,6 @@ fn refresh_upcoming_metadata() {
     }
     let req_gen = UPCOMING_GEN.with(Cell::get);
     let sent = missing.clone();
-    let window_tracks: std::collections::HashSet<String> = window.iter().map(|e| e.track_id.clone()).collect();
     UPCOMING_IN_FLIGHT.with(|f| f.borrow_mut().extend(sent.iter().cloned()));
     let generation = current_generation();
     glib::spawn_future_local(async move {
@@ -1139,8 +1145,11 @@ fn refresh_upcoming_metadata() {
                 let complete = fetched.len() == sent.len();
                 TRACK_CACHE.with(|c| {
                     let mut c = c.borrow_mut();
-                    if c.len() > 200 {
-                        c.retain(|id, _| window_tracks.contains(id));
+                    if latest && c.len() > 200 {
+                        UPCOMING_TRACKS.with(|keep| {
+                            let keep = keep.borrow();
+                            c.retain(|id, _| keep.contains(id));
+                        });
                     }
                     for t in fetched {
                         c.insert(t.id().to_string(), t);
