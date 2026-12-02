@@ -70,11 +70,8 @@ internal class Scrobbler(private val prefs: Preferences, private val secrets: Se
                     if (e.code != 9L) throw e
                     // Last.fm rejected the session, e.g. one made with the API key before SDAT's. Forget it so
                     // Settings offers to connect again instead of showing a login that no longer scrobbles.
-                    withContext(Dispatchers.IO) {
-                        if (secrets.get(key) == value) {
-                            secrets.set(key, null)
-                            secrets.set(Secrets.LASTFM_USER, null)
-                        }
+                    if (key == Secrets.LASTFM_SESSION && secrets.get(key) == value) {
+                        secrets.disconnectLastFm()
                     }
                 }
             } catch (e: CancellationException) {

@@ -202,6 +202,12 @@ pub fn lastfm_stats_open(path: String) {
     s::open(path.into());
 }
 
+/// Clears the cached stats when the Last.fm account is disconnected.
+#[uniffi::export]
+pub fn lastfm_stats_forget() {
+    s::forget();
+}
+
 /// `user`: the Last.fm name from [`crate::LastFmSession`].
 #[uniffi::export]
 pub async fn lastfm_stats_overview(user: String, period: StatsPeriod) -> Result<StatsOverview, FfiError> {

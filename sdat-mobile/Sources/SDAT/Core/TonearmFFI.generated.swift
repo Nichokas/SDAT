@@ -13741,6 +13741,15 @@ public func lastfmStatsDiscovery(user: String, period: StatsPeriod)async throws 
             errorHandler: FfiConverterTypeFfiError_lift
         )
 }
+/**
+ * Clears the cached stats when the Last.fm account is disconnected.
+ */
+public func lastfmStatsForget()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_func_lastfm_stats_forget(uniffiCallStatus
+    )
+}
+}
 public func lastfmStatsGenres(user: String, period: StatsPeriod)async throws  -> StatsGenres  {
     return
         try  await uniffiRustCallAsync(
@@ -14076,6 +14085,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_discovery() != 65422) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_forget() != 6390) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_genres() != 25364) {

@@ -115,6 +115,10 @@ class PeriodStats(
         return start(refresh)
     }
 
+    internal fun cancel() {
+        job?.cancel()
+    }
+
     private fun start(refresh: Boolean): Job {
         refreshing = refresh
         return scope.launch {
@@ -178,6 +182,12 @@ class StatsStore(
 ) {
     var selection by mutableStateOf(StatsSelection())
     private val periods = mutableMapOf<Triple<String, StatsPeriod, LocalDate>, PeriodStats>()
+
+    fun reset() {
+        periods.values.forEach(PeriodStats::cancel)
+        periods.clear()
+        selection = StatsSelection()
+    }
 
     /**
      * The selected period of [user]; the caller starts its [PeriodStats.load]. Keyed by when the current period
