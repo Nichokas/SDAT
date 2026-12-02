@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use gtk::gio;
 use gtk::gio::prelude::*;
-use tonearm_core::live::drift::{Correction, SEEK_MS};
+use tonearm_core::live::drift::{Correction, HOST_JUMP_MS, SEEK_MS};
 use tonearm_core::live::net::{LiveEvent, LiveGuest, LiveHost, LiveListener, NetConfig};
 use tonearm_core::live::proto::GuestCommand;
 use tonearm_core::live::session::{GuestEvent, HostCommand};
@@ -55,6 +55,10 @@ thread_local! {
     static START: RefCell<StartGate> = RefCell::new(StartGate::default());
     /// Guest: pending timer for the aligned start (see [`start_on_time`]).
     static START_TIMER: RefCell<Option<glib::SourceId>> = const { RefCell::new(None) };
+    /// Guest: track that finished naturally on EOS, with its known duration (ms).
+    static ENDED_TRACK: RefCell<Option<(String, i64)>> = const { RefCell::new(None) };
+    /// Guest: last paused seek destination issued for a track (deduplicates async seeks).
+    static LAST_PAUSED_SEEK: RefCell<Option<(String, i64)>> = const { RefCell::new(None) };
     /// Host: track of the last published anchor, to spot a track change.
     static LAST_TRACK: RefCell<Option<String>> = const { RefCell::new(None) };
     static HOOKED: Cell<bool> = const { Cell::new(false) };
@@ -282,6 +286,8 @@ fn teardown() {
     LAST_STATUS.with(|l| l.set(None));
     START.with(RefCell::take);
     cancel_start_timer();
+    ENDED_TRACK.with(RefCell::take);
+    LAST_PAUSED_SEEK.with(RefCell::take);
     LAST_TRACK.with(RefCell::take);
     if was_guest {
         // A host track still loading would start after we left: the player
@@ -517,6 +523,19 @@ pub(crate) fn is_guest() -> bool {
     }
     guest().is_some()
 }
+
+/// Records that the guest's local copy finished naturally on EOS so ticks do
+/// not reload the finishing song while the host is still in its last seconds.
+pub fn on_guest_eos() {
+    if let Some(id) = player::current_track_id() {
+        let dur = ms(player::playback_state_changed().get().duration);
+        ENDED_TRACK.with(|e| *e.borrow_mut() = Some((id, dur)));
+    }
+}
+
+/// Do not reload an ended guest copy while the host is still finishing the
+/// last seconds of the same song within drift tolerance.
+const END_GUARD_MS: i64 = 5_000;
 
 /// The player stopped `track` on an error; returns whether to tell the user.
 /// A guest counts it as a failed load, so the next tick does not reload the
@@ -913,13 +932,21 @@ pub enum StartStep {
 /// Guest: aligned start of a newly loaded host track (join or track change).
 #[derive(Debug, Default)]
 pub struct StartGate {
-    /// Track being aligned, the point aimed at, when it began, retries used.
-    active: Option<(String, Option<i64>, Instant, u32)>,
+    /// Track being aligned, the point aimed at, when it first became loaded, retries used.
+    active: Option<(String, Option<i64>, Option<Instant>, u32)>,
+}
+
+fn clamp_start_ms(pos_ms: i64, duration_ms: Option<i64>) -> i64 {
+    let pos = pos_ms.max(0);
+    match duration_ms {
+        Some(d) if d > 0 => pos.min((d - 1_000).max(0)),
+        _ => pos,
+    }
 }
 
 impl StartGate {
-    pub fn begin(&mut self, track: &str, now: Instant) {
-        self.active = Some((track.to_string(), None, now, 0));
+    pub fn begin(&mut self, track: &str) {
+        self.active = Some((track.to_string(), None, None, 0));
     }
     #[cfg(test)]
     pub fn is_active(&self) -> bool {
@@ -931,30 +958,47 @@ impl StartGate {
         let (_, aim, ..) = self.active.as_ref()?;
         u64::try_from(aim.as_ref()?.saturating_sub(target_ms)).ok().filter(|ms| *ms > 0).map(Duration::from_millis)
     }
-    /// `target_ms`/`host_playing`: the host now; `ready`: loaded and not buffering.
-    pub fn step(&mut self, track: &str, target_ms: i64, host_playing: bool, ready: bool, now: Instant) -> StartStep {
+    /// `target_ms`/`host_playing`: the host now; `loaded`: manifest/stream
+    /// ready to seek (`!ps.loading`); `ready`: loaded and not buffering.
+    #[allow(clippy::too_many_arguments, reason = "pure state step with explicit inputs for deterministic tests")]
+    pub fn step(
+        &mut self,
+        track: &str,
+        target_ms: i64,
+        duration_ms: Option<i64>,
+        host_playing: bool,
+        loaded: bool,
+        ready: bool,
+        now: Instant,
+    ) -> StartStep {
         let Some((t, aim, since, retries)) = self.active.as_mut() else { return StartStep::Follow };
         if t != track || !host_playing {
             // Another track, or the host paused: the paused path takes over.
             self.active = None;
             return StartStep::Follow;
         }
-        if now.duration_since(*since) > START_TIMEOUT {
+        if !loaded {
+            return StartStep::Wait;
+        }
+        let started = *since.get_or_insert(now);
+        if now.duration_since(started) > START_TIMEOUT {
             self.active = None;
             return StartStep::Play;
         }
+        let Some(a) = *aim else {
+            // Seek as soon as the stream is loaded instead of filling the
+            // buffer twice (once at 0:00 and again after the seek).
+            let to = clamp_start_ms(target_ms.max(0).saturating_add(START_LEAD_MS), duration_ms);
+            return StartStep::Seek(to);
+        };
         if !ready {
             return StartStep::Wait;
         }
-        let Some(a) = *aim else {
-            let to = target_ms.max(0).saturating_add(START_LEAD_MS);
-            return StartStep::Seek(to);
-        };
         // The host seeked (forwards past the aim, or backwards before where
         // it was when we aimed): aim again from where it is now.
         let missed = target_ms > a.saturating_add(START_MISSED_MS) || target_ms < a.saturating_sub(START_LEAD_MS + START_MISSED_MS);
         if missed && *retries < START_RETRIES {
-            let to = target_ms.max(0).saturating_add(START_LEAD_MS);
+            let to = clamp_start_ms(target_ms.max(0).saturating_add(START_LEAD_MS), duration_ms);
             return StartStep::Seek(to);
         }
         if target_ms >= a || missed {
@@ -996,12 +1040,14 @@ fn load_host_track(track: String, attempt: u64) {
         }
         match r {
             Ok(t) => {
+                // Start playbin directly in Paused so cached tracks never chirp,
+                // and queue Pause so the state machine sets `pause_on_start`
+                // and lands in Paused on StreamStart.
+                player::statemachine::start_paused(t.id());
                 player::play_track(t);
-                // Always load paused: a playing host is joined by an aligned
-                // start (see `StartGate`), never from 0:00 or a stale spot.
                 player::pause();
                 if want.is_some_and(|t| t.playing) {
-                    START.with(|s| s.borrow_mut().begin(&track, Instant::now()));
+                    START.with(|s| s.borrow_mut().begin(&track));
                 }
             }
             Err(e) => {
@@ -1052,6 +1098,20 @@ fn guest_tick() {
     };
     if player::current_track_id().as_deref() != Some(track.as_str()) {
         cancel_start_timer();
+        // Our copy ended slightly ahead of the host within drift tolerance: wait for the next track.
+        if player::current_track_id().is_none()
+            && ENDED_TRACK.with(|e| {
+                e.borrow()
+                    .as_ref()
+                    .is_some_and(|(id, dur)| id == &track && *dur > 0 && t.position_ms > 0 && t.position_ms >= dur - END_GUARD_MS.min(*dur / 2))
+            })
+        {
+            return;
+        }
+        if local_playing {
+            player::pause();
+        }
+        LAST_PAUSED_SEEK.with(RefCell::take);
         let started = LOADS.with(|l| {
             let mut l = l.borrow_mut();
             l.begin_while(&track, Instant::now(), ps.loading).then(|| l.attempt())
@@ -1061,8 +1121,10 @@ fn guest_tick() {
         }
         return;
     }
+    ENDED_TRACK.with(RefCell::take);
     LOADS.with(|l| l.borrow_mut().loaded());
-    let step = START.with(|s| s.borrow_mut().step(&track, t.position_ms, t.playing, !ps.loading && !ps.buffering, Instant::now()));
+    let duration_ms = Some(ms(ps.duration)).filter(|&d| d > 0);
+    let step = START.with(|s| s.borrow_mut().step(&track, t.position_ms, duration_ms, t.playing, !ps.loading, !ps.loading && !ps.buffering, Instant::now()));
     if step != StartStep::Wait {
         cancel_start_timer();
     }
@@ -1104,9 +1166,11 @@ fn guest_tick() {
     let actual = player::position().map(ms);
     if t.playing != local_playing {
         if t.playing {
+            LAST_PAUSED_SEEK.with(RefCell::take);
             // Resuming away from the host (it seeked while paused): move
-            // first, so the old spot is never heard.
-            if actual.is_some_and(|a| paused_needs_seek(t.position_ms, a)) {
+            // first, so the old spot is never heard; ignore small jitter so
+            // phone hosts' polling delay does not flush the buffer.
+            if actual.is_some_and(|a| (t.position_ms - a).abs() > HOST_JUMP_MS) {
                 let _ = player::seek_to_position(Duration::from_millis(u64::try_from(t.position_ms.max(0)).unwrap_or(0)), true);
             }
             player::play();
@@ -1117,11 +1181,13 @@ fn guest_tick() {
     }
     let Some(actual) = actual else { return };
     if !t.playing {
-        if paused_needs_seek(t.position_ms, actual) {
-            let _ = player::seek_to_position(Duration::from_millis(u64::try_from(t.position_ms.max(0)).unwrap_or(0)), true);
+        let already_sought = LAST_PAUSED_SEEK.with(|s| s.borrow().as_ref().is_some_and(|(id, pos)| id == &track && (pos - t.position_ms).abs() <= SEEK_MS));
+        if !already_sought && paused_needs_seek(t.position_ms, actual) && player::seek_to_position(Duration::from_millis(u64::try_from(t.position_ms.max(0)).unwrap_or(0)), true) {
+            LAST_PAUSED_SEEK.with(|s| *s.borrow_mut() = Some((track, t.position_ms)));
         }
         return;
     }
+    LAST_PAUSED_SEEK.with(RefCell::take);
     match g.correction(latency, actual) {
         // Core's policy: drift up to `TOLERANCE_MS` (a few seconds) is
         // deliberately left alone, larger errors and host seeks come as
@@ -1152,60 +1218,80 @@ mod tests {
         let t0 = Instant::now();
         let at = |s: u64| t0 + Duration::from_secs(s);
         let mut g = StartGate::default();
-        assert_eq!(g.step("t", 0, true, true, t0), StartStep::Follow);
-        g.begin("t", t0);
-        // Joining an iOS host already at 42 s: never start from 0:00.
-        assert_eq!(g.step("t", 42_000, true, false, t0), StartStep::Wait);
-        assert_eq!(g.step("t", 42_500, true, true, at(1)), StartStep::Seek(45_500));
+        assert_eq!(g.step("t", 0, Some(200_000), true, true, true, t0), StartStep::Follow);
+        g.begin("t");
+        // Joining an iOS host already at 42 s: waits while loading, then seeks
+        // immediately once loaded (even while still buffering) and waits for ready.
+        assert_eq!(g.step("t", 42_000, Some(200_000), true, false, false, t0), StartStep::Wait);
+        assert_eq!(g.step("t", 42_500, Some(200_000), true, true, false, at(1)), StartStep::Seek(45_500));
         g.confirm_seek(45_500);
-        assert_eq!(g.step("t", 43_500, true, true, at(2)), StartStep::Wait);
+        assert_eq!(g.step("t", 43_500, Some(200_000), true, true, false, at(2)), StartStep::Wait);
+        assert_eq!(g.step("t", 43_500, Some(200_000), true, true, true, at(2)), StartStep::Wait);
         assert_eq!(g.due_in(43_500), Some(Duration::from_secs(2)));
         assert_eq!(g.due_in(45_400), Some(Duration::from_millis(100)));
         assert_eq!(g.due_in(45_500), None);
-        assert_eq!(g.step("t", 45_500, true, true, at(3)), StartStep::Play);
+        assert_eq!(g.step("t", 45_500, Some(200_000), true, true, true, at(3)), StartStep::Play);
         assert!(!g.is_active());
-        assert_eq!(g.step("t", 46_000, true, true, at(4)), StartStep::Follow);
+        assert_eq!(g.step("t", 46_000, Some(200_000), true, true, true, at(4)), StartStep::Follow);
+    }
+
+    #[test]
+    fn aligned_start_clamps_near_eof_and_waits_for_slow_manifest() {
+        let t0 = Instant::now();
+        let mut g = StartGate::default();
+        g.begin("t");
+        // 16 s manifest fetch before loaded: timeout starts only once loaded,
+        // so the first loaded tick still positions the guest via Seek.
+        assert_eq!(g.step("t", 90_000, Some(200_000), true, false, false, t0), StartStep::Wait);
+        assert_eq!(g.step("t", 106_000, Some(200_000), true, true, false, t0 + Duration::from_secs(16)), StartStep::Seek(109_000));
+
+        // Joining in the last 3 s of a 200 s track clamps to duration - 1 s.
+        let mut g = StartGate::default();
+        g.begin("t");
+        assert_eq!(g.step("t", 198_500, Some(200_000), true, true, false, t0), StartStep::Seek(199_000));
+        g.confirm_seek(199_000);
+        assert_eq!(g.step("t", 199_000, Some(200_000), true, true, true, t0 + Duration::from_millis(500)), StartStep::Play);
     }
 
     #[test]
     fn aligned_start_reaims_after_a_host_seek_and_times_out() {
         let t0 = Instant::now();
         let mut g = StartGate::default();
-        g.begin("t", t0);
-        assert_eq!(g.step("t", 0, true, true, t0), StartStep::Seek(START_LEAD_MS));
+        g.begin("t");
+        assert_eq!(g.step("t", 0, None, true, true, true, t0), StartStep::Seek(START_LEAD_MS));
         g.confirm_seek(START_LEAD_MS);
-        assert_eq!(g.step("t", 90_000, true, true, t0), StartStep::Seek(90_000 + START_LEAD_MS));
+        assert_eq!(g.step("t", 90_000, None, true, true, true, t0), StartStep::Seek(90_000 + START_LEAD_MS));
         g.confirm_seek(90_000 + START_LEAD_MS);
-        assert_eq!(g.step("t", 91_000, true, false, t0 + START_TIMEOUT + Duration::from_secs(1)), StartStep::Play);
+        assert_eq!(g.step("t", 91_000, None, true, true, false, t0 + START_TIMEOUT + Duration::from_secs(1)), StartStep::Play);
         // Backwards host seek re-aims too; extreme positions do not overflow.
         let mut g = StartGate::default();
-        g.begin("t", t0);
-        assert_eq!(g.step("t", 90_000, true, true, t0), StartStep::Seek(93_000));
+        g.begin("t");
+        assert_eq!(g.step("t", 90_000, None, true, true, true, t0), StartStep::Seek(93_000));
         g.confirm_seek(93_000);
-        assert_eq!(g.step("t", 10_000, true, true, t0), StartStep::Seek(13_000));
+        assert_eq!(g.step("t", 10_000, None, true, true, true, t0), StartStep::Seek(13_000));
         g.confirm_seek(13_000);
         let mut g = StartGate::default();
-        g.begin("t", t0);
-        assert_eq!(g.step("t", i64::MAX, true, true, t0), StartStep::Seek(i64::MAX));
+        g.begin("t");
+        assert_eq!(g.step("t", i64::MAX, None, true, true, true, t0), StartStep::Seek(i64::MAX));
     }
 
     #[test]
     fn aligned_start_retries_when_seek_fails() {
         let t0 = Instant::now();
         let mut g = StartGate::default();
-        g.begin("t", t0);
+        g.begin("t");
         // Pipeline refused the seek: aim is not committed and next tick retries.
-        assert_eq!(g.step("t", 40_000, true, true, t0), StartStep::Seek(43_000));
+        assert_eq!(g.step("t", 40_000, None, true, true, true, t0), StartStep::Seek(43_000));
         assert_eq!(g.due_in(40_000), None);
-        assert_eq!(g.step("t", 40_250, true, true, t0 + GUEST_TICK), StartStep::Seek(43_250));
+        assert_eq!(g.step("t", 40_250, None, true, true, true, t0 + GUEST_TICK), StartStep::Seek(43_250));
         g.confirm_seek(43_250);
-        assert_eq!(g.step("t", 41_000, true, true, t0 + Duration::from_secs(1)), StartStep::Wait);
+        assert_eq!(g.step("t", 41_000, None, true, true, true, t0 + Duration::from_secs(1)), StartStep::Wait);
 
         // Failed re-aim seek does not burn retries or commit the new aim.
-        assert_eq!(g.step("t", 90_000, true, true, t0 + Duration::from_secs(2)), StartStep::Seek(93_000));
-        assert_eq!(g.step("t", 90_250, true, true, t0 + Duration::from_secs(2) + GUEST_TICK), StartStep::Seek(93_250));
+        assert_eq!(g.step("t", 90_000, None, true, true, true, t0 + Duration::from_secs(2)), StartStep::Seek(93_000));
+        assert_eq!(g.step("t", 90_250, None, true, true, true, t0 + Duration::from_secs(2) + GUEST_TICK), StartStep::Seek(93_250));
         g.confirm_seek(93_250);
-        assert_eq!(g.step("t", 93_250, true, true, t0 + Duration::from_secs(5)), StartStep::Play);
+        assert_eq!(g.step("t", 93_250, None, true, true, true, t0 + Duration::from_secs(5)), StartStep::Play);
     }
 
     #[test]
@@ -1235,10 +1321,10 @@ mod tests {
     fn aligned_start_yields_to_pause_and_track_change() {
         let t0 = Instant::now();
         let mut g = StartGate::default();
-        g.begin("t", t0);
-        assert_eq!(g.step("u", 0, true, true, t0), StartStep::Follow);
-        g.begin("t", t0);
-        assert_eq!(g.step("t", 0, false, true, t0), StartStep::Follow);
+        g.begin("t");
+        assert_eq!(g.step("u", 0, None, true, true, true, t0), StartStep::Follow);
+        g.begin("t");
+        assert_eq!(g.step("t", 0, None, false, true, true, t0), StartStep::Follow);
     }
 
     #[test]

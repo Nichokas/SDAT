@@ -31,9 +31,11 @@ pub const ALPN: &[u8] = b"sdat-live/1";
 pub const MAX_QUEUE: usize = 500;
 /// Maximum size of one encoded message.
 pub const MAX_FRAME: usize = 64 * 1024;
-/// Host heartbeat period and the silence after which guests give up.
+/// Host heartbeat period, silent-stream reconnect trigger, and give-up timeouts.
 pub const HEARTBEAT_NS: i64 = 2_000_000_000;
-pub const HOST_TIMEOUT_NS: i64 = 10_000_000_000;
+pub const SILENT_RECONNECT_NS: i64 = 5_000_000_000;
+pub const JOIN_TIMEOUT_NS: i64 = 15_000_000_000;
+pub const HOST_TIMEOUT_NS: i64 = 120_000_000_000;
 
 /// Random 128-bit id as 32 hex chars (queue entries, ops, sessions).
 pub fn new_id() -> String {

@@ -1,5 +1,9 @@
 package com.nichokas.sdat.core
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
 import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.getValue
@@ -60,6 +64,8 @@ object Live {
     private lateinit var player: Playback
     private lateinit var prefs: Preferences
     private lateinit var deviceName: () -> String
+    private var connectivity: ConnectivityManager? = null
+    private var netCallback: ConnectivityManager.NetworkCallback? = null
 
     /** Manual extra output delay in ms, persisted. */
     var extraLatencyMs: Int
@@ -84,10 +90,46 @@ object Live {
     private val hostEnqueue = ArrayDeque<Pair<String, Boolean>>()
     private var hostEnqueueJob: Job? = null
 
-    fun attach(player: Playback, prefs: Preferences, deviceName: () -> String) {
+    fun attach(context: Context, player: Playback, prefs: Preferences, deviceName: () -> String) {
+        this.connectivity = context.getSystemService(ConnectivityManager::class.java)
         this.player = player
         this.prefs = prefs
         this.deviceName = deviceName
+    }
+
+    private fun watchNetwork() {
+        val cm = connectivity ?: return
+        if (netCallback != null) return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                scope.launch { onNetworkChanged() }
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                scope.launch { onNetworkChanged() }
+            }
+        }
+        try {
+            cm.registerDefaultNetworkCallback(cb)
+            netCallback = cb
+        } catch (e: Exception) {
+            Log.w(TAG, "network callback failed: $e")
+        }
+    }
+
+    private fun unwatchNetwork() {
+        val cb = netCallback ?: return
+        netCallback = null
+        try {
+            connectivity?.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun onNetworkChanged() {
+        host?.networkChange()
+        guest?.networkChange()
+        follower?.onNetworkRestored()
     }
 
     val active get() = mode.active
@@ -112,12 +154,14 @@ object Live {
                     return@launch
                 }
                 host = h
+                watchNetwork()
                 guestControl = false
                 h.setControlObserver(ControlBridge(gen))
                 h.setPlayNextObserver(ControlBridge(gen))
                 invite = h.inviteUrl()
                 mode = LiveMode.Hosting
                 publisher = HostPublisher(h, SystemClock::uptimeMillis)
+                player.onLiveHostChange = ::hostTick
                 every(500) { hostTick() }
             } catch (e: CancellationException) {
                 throw e
@@ -137,6 +181,7 @@ object Live {
         try {
             val g = LiveGuest.join(text, deviceName(), null, Bridge(gen))
             guest = g
+            watchNetwork()
             g.setControlObserver(ControlBridge(gen))
             // The permission may have arrived before the observer was installed.
             guestControl = g.guestControl()
@@ -175,6 +220,7 @@ object Live {
 
     private fun finish(m: LiveMode) {
         generation++
+        unwatchNetwork()
         session?.cancel()
         session = null
         host?.setControlObserver(null)
@@ -184,6 +230,7 @@ object Live {
         guest?.close()
         host = null
         guest = null
+        player.onLiveHostChange = null
         publisher = null
         follower = null
         guestControl = false
@@ -217,6 +264,7 @@ object Live {
             is LiveUpdate.Joined -> {
                 hostName = u.hostName
                 reconnecting = false
+                follower?.onNetworkRestored()
                 refreshUpNext()
             }
             LiveUpdate.QueueChanged -> refreshUpNext()
@@ -225,6 +273,9 @@ object Live {
             is LiveUpdate.Ended -> return finish(mode.after(u))
         }
         mode = mode.after(u)
+        if (mode == LiveMode.Joined && (u is LiveUpdate.Joined || u == LiveUpdate.PlaybackChanged)) {
+            follower?.tick()
+        }
     }
 
     // Guest playback control
@@ -247,10 +298,22 @@ object Live {
     private fun guestCommand(cmd: LiveCommand, gen: Int) {
         if (gen != generation || host?.guestControl() != true) return
         when (cmd) {
-            LiveCommand.Play -> if (!player.playing) player.toggle()
-            LiveCommand.Pause -> if (player.playing) player.toggle()
-            LiveCommand.Next -> player.next()
-            is LiveCommand.Seek -> player.seek(maxOf(cmd.positionMs, 0) / 1000.0)
+            LiveCommand.Play -> {
+                if (!player.playing) player.toggle()
+                hostTick()
+            }
+            LiveCommand.Pause -> {
+                if (player.playing) player.toggle()
+                hostTick()
+            }
+            LiveCommand.Next -> {
+                player.next()
+                hostTick()
+            }
+            is LiveCommand.Seek -> {
+                player.seek(maxOf(cmd.positionMs, 0) / 1000.0)
+                hostTick()
+            }
             is LiveCommand.Enqueue -> {
                 cmd.trackIds.forEach { hostEnqueue.addLast(it to false) }
                 pumpHostEnqueue()
