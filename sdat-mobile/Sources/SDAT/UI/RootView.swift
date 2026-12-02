@@ -460,6 +460,7 @@ struct PlaylistPicker: View {
             Chrome.shared.flash("Added to \(new.name)")
         } catch where !(error is CancellationError) {
             // Back to the list, which has the new playlist: the form would create another one.
+            search = ""
             self.error = "Created “\(new.name)”, but the song wasn’t added. \(playlistMessage(error))"
             creating = false
         }

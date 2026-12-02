@@ -52,7 +52,7 @@ struct CollectionView: View {
     }
 
     private var tiles: [Tile] {
-        history.compactMap { tile in
+        history.compactMap { tile -> Tile? in
             guard case .playlist(let id) = tile.route else { return tile }
             guard !own.edits.deleted.contains(id) else { return nil }
             var tile = tile
@@ -185,7 +185,7 @@ struct PagedTracks: View {
         Paged(title: title, makePager: makePager, nextPage: { try await $0.nextPage() }, onLoaded: { all in
             loaded = all
             if favourites { Favs.shared.listed(all.map(\.id)) }
-        }, present: present, header: shown.isEmpty ? nil : AnyView(PlayShuffleButtons(
+        }, present: { present($0) }, header: shown.isEmpty ? nil : AnyView(PlayShuffleButtons(
             play: { player.shuffle ? player.setShuffle(false) : (); player.play(shown, from: title) },
             shuffle: { player.playShuffled(shown, from: title) }
         ))) { items, i in
