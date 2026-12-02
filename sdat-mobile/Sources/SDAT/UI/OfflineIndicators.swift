@@ -68,25 +68,6 @@ struct ServiceGlyph: View {
     }
 }
 
-/// TIDAL's four diamonds: three across, one under the middle.
-struct TidalMark: Shape {
-    func path(in rect: CGRect) -> Path {
-        let u = min(rect.width, rect.height) / 24
-        let o = CGPoint(x: rect.midX - 12 * u, y: rect.midY - 12 * u)
-        var p = Path()
-        for (x, y) in [(4.0, 8.0), (12.0, 8.0), (20.0, 8.0), (12.0, 16.0)] {
-            let c = CGPoint(x: o.x + x * u, y: o.y + y * u)
-            let r = 4 * u
-            p.move(to: CGPoint(x: c.x, y: c.y - r))
-            p.addLine(to: CGPoint(x: c.x + r, y: c.y))
-            p.addLine(to: CGPoint(x: c.x, y: c.y + r))
-            p.addLine(to: CGPoint(x: c.x - r, y: c.y))
-            p.closeSubpath()
-        }
-        return p
-    }
-}
-
 /// ListenBrainz's split hexagon, simplified to stay crisp at icon size.
 struct ListenBrainzMark: Shape {
     func path(in rect: CGRect) -> Path {
