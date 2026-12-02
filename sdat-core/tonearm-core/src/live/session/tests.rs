@@ -1,0 +1,1025 @@
+use super::*;
+use super::super::drift::Correction;
+use super::super::proto::{EndReason, RejectReason};
+use super::super::queue::{OpKind, QueueError, QueueItem};
+use super::super::{HOST_TIMEOUT_NS, PROTO_VERSION};
+
+const MS: i64 = 1_000_000;
+const S: i64 = 1_000 * MS;
+
+#[test]
+fn resync_spam_is_rate_limited() {
+    let mut h = HostSession::new("Host".into(), 0);
+    let secret = h.secret.clone();
+    h.on_message("g", Msg::Hello { proto: PROTO_VERSION, secret, name: "G".into() }, 0);
+    h.queue_op(OpKind::Replace { items: items(3) }).unwrap();
+    let snaps = |o: &[Out]| o.iter().filter(|o| matches!(o.msg, Msg::Snapshot(_))).count();
+    let mut answered = 0;
+    // 100 requests within 100 ms: only the first is answered.
+    for i in 0..100 {
+        answered += snaps(&h.on_message("g", Msg::Resync { have: u64::MAX }, S + i * MS));
+    }
+    assert_eq!(answered, 1);
+    // A retry after the guest's own gap timeout is answered.
+    assert_eq!(snaps(&h.on_message("g", Msg::Resync { have: u64::MAX }, S + GAP_TIMEOUT_NS)), 1);
+}
+
+#[test]
+fn hello_spam_from_joined_guest_is_rate_limited() {
+    let mut h = HostSession::new("Host".into(), 0);
+    let secret = h.secret.clone();
+    let hello = || Msg::Hello { proto: PROTO_VERSION, secret: secret.clone(), name: "G".into() };
+    let welcomes = |o: &[Out]| o.iter().filter(|o| matches!(o.msg, Msg::Welcome { .. })).count();
+    let mut answered = 0;
+    for i in 0..100 {
+        answered += welcomes(&h.on_message("g", hello(), i * MS));
+    }
+    assert_eq!(answered, 1);
+    assert_eq!(welcomes(&h.on_message("g", hello(), RESYNC_MIN_NS)), 1, "a reconnect after the limit is welcomed");
+}
+
+fn items(n: usize) -> Vec<QueueItem> {
+    (0..n).map(|i| QueueItem { item_id: format!("i{i}"), track_id: format!("t{i}") }).collect()
+}
+
+/// In-memory link: guest clock = host clock - `skew`, one-way delay `lat`.
+struct World {
+    host: HostSession,
+    guest: GuestSession,
+    skew: i64,
+    lat: i64,
+    events: Vec<GuestEvent>,
+}
+
+impl World {
+    fn new(skew: i64, lat: i64) -> Self {
+        let host = HostSession::new("Host".into(), 100 * S);
+        let guest = GuestSession::new(host.secret.clone(), "Guest".into(), 100 * S - skew);
+        Self { host, guest, skew, lat, events: Vec::new() }
+    }
+    /// Delivers guest messages sent at host time `t` and the replies.
+    fn send_guest(&mut self, msgs: Vec<Msg>, t: i64) {
+        for m in msgs {
+            let replies = self.host.on_message("g", m, t + self.lat);
+            self.deliver(replies, t + self.lat);
+        }
+    }
+    fn deliver(&mut self, outs: Vec<Out>, t: i64) {
+        for o in outs {
+            let (back, ev) = self.guest.on_message(o.msg, t + self.lat - self.skew);
+            self.events.extend(ev);
+            self.send_guest(back, t + self.lat);
+        }
+    }
+    fn guest_tick(&mut self, t: i64) {
+        let (m, ev) = self.guest.tick(t - self.skew);
+        self.events.extend(ev);
+        self.send_guest(m, t);
+    }
+    fn join(&mut self, t: i64) {
+        let h = self.guest.hello();
+        self.send_guest(vec![h], t);
+    }
+}
+
+#[test]
+fn dropped_snapshot_request_is_retried() {
+    use crate::live::queue::Snapshot;
+    let mut w = World::new(0, MS);
+    w.join(100 * S);
+    let resyncs = |m: &[Msg]| m.iter().filter(|m| matches!(m, Msg::Resync { have: u64::MAX })).count();
+    // An unusable snapshot makes the guest ask for a new one; the host
+    // drops that request (rate limit), so nothing comes back.
+    let t = 101 * S;
+    let (out, _) = w.guest.on_message(Msg::Snapshot(Snapshot { version: u64::MAX, items: vec![] }), t);
+    assert_eq!(resyncs(&out), 1);
+    let (out, _) = w.guest.tick(t + GAP_TIMEOUT_NS / 2);
+    assert_eq!(resyncs(&out), 0, "no retry before the timeout");
+    let (out, _) = w.guest.tick(t + GAP_TIMEOUT_NS + MS);
+    assert_eq!(resyncs(&out), 1, "retried after the timeout");
+    // A good snapshot stops the retries.
+    let good = w.host.queue.snapshot();
+    w.guest.on_message(Msg::Snapshot(good), t + GAP_TIMEOUT_NS + 2 * MS);
+    let (out, _) = w.guest.tick(t + 3 * GAP_TIMEOUT_NS);
+    assert_eq!(resyncs(&out), 0);
+}
+
+#[test]
+fn join_snapshot_and_clock_then_target_matches_host() {
+    let mut w = World::new(3_600 * S, 25 * MS);
+    w.host.queue_op(OpKind::Replace { items: items(5) }).unwrap();
+    w.host.set_playback(Some("i1".into()), Some("t1".into()), 10_000, true, 100 * S);
+    w.join(101 * S);
+    assert!(matches!(w.events[0], GuestEvent::Joined { .. }));
+    assert_eq!(w.guest.queue_items(), w.host.queue_items());
+    let mut t = 101 * S;
+    for _ in 0..10 {
+        t += 200 * MS;
+        w.guest_tick(t);
+    }
+    let off = w.guest.clock().offset().expect("calibrated");
+    assert!((off - 3_600 * S).abs() < MS, "offset {off}");
+    let target = w.guest.target(t - w.skew, 0).unwrap();
+    let host_pos = w.host.anchor().position_at(t);
+    assert!((target.position_ms - host_pos).abs() <= 1, "{} vs {host_pos}", target.position_ms);
+    assert_eq!(target.item_id.as_deref(), Some("i1"));
+    // Output latency moves the target ahead.
+    assert_eq!(w.guest.target(t - w.skew, 200).unwrap().position_ms, target.position_ms + 200);
+}
+
+#[test]
+fn rejects_wrong_secret_and_version_and_full() {
+    let mut h = HostSession::new("H".into(), 0);
+    let r = h.on_message("x", Msg::Hello { proto: 1, secret: "nope".into(), name: "x".into() }, 0);
+    assert_eq!(r[0].msg, Msg::Reject { reason: RejectReason::BadSecret, proto: PROTO_VERSION });
+    let r = h.on_message("x", Msg::Hello { proto: 2, secret: h.secret.clone(), name: "x".into() }, 0);
+    assert_eq!(r[0].msg, Msg::Reject { reason: RejectReason::IncompatibleVersion, proto: PROTO_VERSION });
+    for i in 0..MAX_GUESTS {
+        h.on_message(&format!("p{i}"), Msg::Hello { proto: 1, secret: h.secret.clone(), name: "x".into() }, 0);
+    }
+    let r = h.on_message("late", Msg::Hello { proto: 1, secret: h.secret.clone(), name: "x".into() }, 0);
+    assert_eq!(r[0].msg, Msg::Reject { reason: RejectReason::Full, proto: PROTO_VERSION });
+    // Unknown peers cannot ping or resync.
+    assert!(h.on_message("stranger", Msg::Ping { id: 0, t0: 0 }, 0).is_empty());
+}
+
+#[test]
+fn stale_or_duplicate_anchor_ignored() {
+    let mut w = World::new(0, MS);
+    w.join(0);
+    let a1 = w.host.set_playback(Some("i".into()), None, 0, true, S);
+    let a2 = w.host.set_playback(Some("j".into()), None, 0, true, 2 * S);
+    w.deliver(a2.clone(), 2 * S);
+    w.events.clear();
+    w.deliver(a1, 2 * S);
+    w.deliver(a2, 2 * S);
+    assert!(w.events.is_empty());
+    assert_eq!(w.guest.anchor().unwrap().item_id.as_deref(), Some("j"));
+}
+
+#[test]
+fn seek_spam_is_debounced() {
+    let mut h = HostSession::new("H".into(), 0);
+    assert_eq!(h.set_playback(Some("i".into()), None, 0, true, S).len(), 1);
+    assert!(h.set_playback(Some("i".into()), None, 5_000, true, S + 50 * MS).is_empty());
+    assert!(h.set_playback(Some("i".into()), None, 9_000, true, S + 100 * MS).is_empty());
+    let out = h.tick(S + 300 * MS);
+    let Msg::Anchor(a) = &out[0].msg else { panic!("{out:?}") };
+    assert_eq!(a.position_ms, 9_000, "only the last seek goes out");
+    // A track change is never delayed.
+    assert_eq!(h.set_playback(Some("k".into()), None, 0, true, S + 310 * MS).len(), 1);
+}
+
+#[test]
+fn track_change_without_item_id_is_not_debounced() {
+    let mut h = HostSession::new("H".into(), 0);
+    assert_eq!(h.set_playback(None, Some("t1".into()), 0, true, S).len(), 1);
+    assert_eq!(h.set_playback(None, Some("t2".into()), 0, true, S + MS).len(), 1);
+}
+
+#[test]
+fn ops_batch_leaving_a_gap_keeps_resync_timer() {
+    use super::super::queue::{Op, VersionedOp};
+    let mut w = World::new(0, MS);
+    w.host.queue_op(OpKind::Replace { items: items(3) }).unwrap();
+    w.join(0);
+    let v = w.guest.queue_items().len();
+    assert_eq!(v, 3);
+    let have = 1; // snapshot version after one Replace
+    let mk = |ver: u64, id: &str| VersionedOp { version: ver, op: Op { op_id: id.into(), kind: OpKind::Remove { item_id: format!("i{}", ver - 2) } } };
+    let (_, ev) = w.guest.on_message(Msg::Ops { ops: vec![mk(have + 1, "a"), mk(have + 3, "c")] }, S);
+    assert!(ev.contains(&GuestEvent::QueueChanged), "{ev:?}");
+    let (out, _) = w.guest.tick(S + GAP_TIMEOUT_NS + 10 * MS);
+    assert!(out.iter().any(|m| matches!(m, Msg::Resync { .. })), "{out:?}");
+}
+
+#[test]
+fn single_op_partial_advance_reports_change() {
+    use super::super::queue::{Op, VersionedOp};
+    let mut w = World::new(0, MS);
+    w.host.queue_op(OpKind::Replace { items: items(4) }).unwrap();
+    w.join(0);
+    let mk = |ver: u64| VersionedOp { version: ver, op: Op { op_id: format!("o{ver}"), kind: OpKind::Remove { item_id: format!("i{}", ver - 2) } } };
+    let (_, ev) = w.guest.on_message(Msg::Op(mk(4)), S);
+    assert!(!ev.contains(&GuestEvent::QueueChanged));
+    let (_, ev) = w.guest.on_message(Msg::Op(mk(2)), S);
+    assert!(ev.contains(&GuestEvent::QueueChanged), "{ev:?}");
+}
+
+#[test]
+fn oversized_catch_up_falls_back_to_snapshot() {
+    let mut w = World::new(0, MS);
+    w.join(0);
+    let big = |p: &str| (0..500).map(|i| QueueItem { item_id: format!("{p}{i:031}"), track_id: format!("{i:09}") }).collect();
+    w.host.queue_op(OpKind::Replace { items: big("a") }).unwrap();
+    w.host.queue_op(OpKind::Replace { items: big("b") }).unwrap();
+    let out = w.host.on_message("g", Msg::Resync { have: 0 }, S);
+    assert!(matches!(out[0].msg, Msg::Snapshot(_)), "{:?}", out[0].msg);
+    assert!(out.iter().all(|o| super::super::proto::encode(&o.msg).is_ok()));
+}
+
+#[test]
+fn lost_ops_recovered_by_resync() {
+    let mut w = World::new(0, MS);
+    w.host.queue_op(OpKind::Replace { items: items(3) }).unwrap();
+    w.join(0);
+    let lost = w.host.queue_op(OpKind::Remove { item_id: "i0".into() }).unwrap();
+    drop(lost);
+    let o = w.host.queue_op(OpKind::Clear).unwrap();
+    w.deliver(o, S);
+    assert_ne!(w.guest.queue_items(), w.host.queue_items());
+    w.guest_tick(S + GAP_TIMEOUT_NS + 10 * MS);
+    assert_eq!(w.guest.queue_items(), w.host.queue_items());
+}
+
+#[test]
+fn reconnect_catches_up_and_recalibrates() {
+    let mut w = World::new(0, MS);
+    w.host.queue_op(OpKind::Replace { items: items(3) }).unwrap();
+    w.join(0);
+    for i in 1..12 {
+        w.guest_tick(i * 200 * MS);
+    }
+    assert!(w.guest.clock().offset().is_some());
+    // Connection drops; host keeps going.
+    w.host.peer_disconnected("g");
+    w.host.queue_op(OpKind::Remove { item_id: "i1".into() }).unwrap();
+    w.host.set_playback(Some("i2".into()), Some("t2".into()), 0, true, 5 * S);
+    let msgs = w.guest.on_reconnect(6 * S);
+    assert!(w.guest.clock().offset().is_none(), "clock re-measured");
+    w.send_guest(msgs, 6 * S);
+    assert_eq!(w.guest.queue_items(), w.host.queue_items());
+    assert_eq!(w.guest.anchor().unwrap().item_id.as_deref(), Some("i2"));
+    assert_eq!(*w.guest.phase(), GuestPhase::Joined);
+}
+
+#[test]
+fn host_restart_new_epoch_replaces_state() {
+    let mut w = World::new(0, MS);
+    w.host.set_playback(Some("old".into()), None, 0, true, S);
+    w.join(S);
+    let secret = w.host.secret.clone();
+    w.host = HostSession::new("Host".into(), 50 * S);
+    w.host.secret = secret;
+    w.host.set_playback(Some("new".into()), None, 0, true, 51 * S);
+    let msgs = w.guest.on_reconnect(52 * S);
+    w.send_guest(msgs, 52 * S);
+    assert_eq!(w.guest.anchor().unwrap().item_id.as_deref(), Some("new"));
+}
+
+#[test]
+fn host_end_and_host_lost() {
+    let mut w = World::new(0, MS);
+    w.join(0);
+    let o = w.host.end();
+    w.deliver(o, S);
+    assert_eq!(*w.guest.phase(), GuestPhase::Ended(EndReason::HostEnded));
+    assert!(w.events.contains(&GuestEvent::Ended(EndReason::HostEnded)));
+
+    let mut w = World::new(0, MS);
+    w.join(0);
+    w.guest_tick(HOST_TIMEOUT_NS - S);
+    assert_eq!(*w.guest.phase(), GuestPhase::Joined);
+    // Heartbeats keep it alive.
+    let hb = w.host.tick(HOST_TIMEOUT_NS);
+    w.deliver(hb, HOST_TIMEOUT_NS);
+    w.guest_tick(HOST_TIMEOUT_NS + 5 * S);
+    assert_eq!(*w.guest.phase(), GuestPhase::Joined);
+    // Silence: ended once, with a clear reason.
+    let (_, ev) = w.guest.tick(3 * HOST_TIMEOUT_NS);
+    assert_eq!(ev, vec![GuestEvent::Ended(EndReason::HostLost)]);
+    let (_, ev) = w.guest.tick(4 * HOST_TIMEOUT_NS);
+    assert!(ev.is_empty());
+    assert!(w.guest.on_reconnect(4 * HOST_TIMEOUT_NS).is_empty());
+}
+
+#[test]
+fn guest_commands_need_permission() {
+    let mut w = World::new(0, MS);
+    w.join(0);
+    assert!(!w.guest.guest_control());
+    assert_eq!(w.guest.command(GuestCommand::Pause, S), None, "locked by default");
+    // A guest sending anyway is ignored and told it is locked.
+    let r = w.host.on_message("g", Msg::Command { cmd: GuestCommand::Next, next: false }, S);
+    assert_eq!(r, vec![to("g", Msg::Control { guest_control: false })]);
+    assert!(w.host.take_commands().is_empty());
+    // The host allows it: guests hear about it.
+    let o = w.host.set_guest_control(true);
+    w.deliver(o, 2 * S);
+    assert!(w.events.contains(&GuestEvent::ControlChanged(true)));
+    let m = w.guest.command(GuestCommand::Enqueue { track_ids: vec!["123".into()] }, 3 * S).unwrap();
+    w.send_guest(vec![m], 3 * S);
+    let cmds = w.host.take_commands();
+    assert_eq!(cmds, vec![HostCommand { peer: "g".into(), name: "Guest".into(), cmd: GuestCommand::Enqueue { track_ids: vec!["123".into()] }, next: false }]);
+    // Forbidding again drops what the app has not taken.
+    w.host.on_message("g", Msg::Command { cmd: GuestCommand::Play, next: false }, 4 * S);
+    let o = w.host.set_guest_control(false);
+    assert!(w.host.take_commands().is_empty());
+    w.deliver(o, 5 * S);
+    assert!(!w.guest.guest_control());
+    assert!(w.host.set_guest_control(false).is_empty(), "no change, no broadcast");
+}
+
+fn ids(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| (*s).to_owned()).collect()
+}
+
+#[test]
+fn play_next_needs_permission() {
+    let mut w = World::new(0, MS);
+    w.host.set_play_next(true);
+    w.join(0);
+    assert!(w.guest.host_supports_play_next());
+    assert_eq!(w.guest.play_next(ids(&["1"]), S), None, "locked by default");
+    let r = w.host.on_message("g", Msg::Command { cmd: GuestCommand::Enqueue { track_ids: ids(&["1"]) }, next: true }, S);
+    assert_eq!(r, vec![to("g", Msg::Control { guest_control: false })]);
+    assert!(w.host.take_commands().is_empty());
+    // Malformed play-next is dropped like a malformed enqueue.
+    w.host.set_guest_control(true);
+    w.host.on_message("g", Msg::Command { cmd: GuestCommand::Enqueue { track_ids: ids(&["x"]) }, next: true }, 2 * S);
+    assert!(w.host.take_commands().is_empty());
+}
+
+#[test]
+fn play_next_reaches_host_in_order() {
+    let mut w = World::new(0, MS);
+    w.host.set_play_next(true);
+    w.host.set_guest_control(true);
+    w.join(0);
+    for (i, t) in ["1", "2", "3"].iter().enumerate() {
+        let m = w.guest.play_next(ids(&[t]), S + i as i64 * MS).expect("sent");
+        assert_eq!(m, Msg::Command { cmd: GuestCommand::Enqueue { track_ids: ids(&[t]) }, next: true });
+        w.send_guest(vec![m], S + i as i64 * MS);
+    }
+    let cmds = w.host.take_commands();
+    assert!(cmds.iter().all(|c| c.next));
+    assert_eq!(cmds.iter().map(|c| c.cmd.clone()).collect::<Vec<_>>(), ["1", "2", "3"].map(|t| GuestCommand::Enqueue { track_ids: ids(&[t]) }));
+}
+
+/// Host with queue `q` playing entry `playing`; returns the entry ids.
+fn host_with(q: &[&str], playing: usize) -> (HostSession, Vec<String>) {
+    let mut h = HostSession::new("H".into(), 0);
+    let (_, e) = h.replace_queue(ids(q)).expect("replace");
+    h.set_playback(Some(e[playing].clone()), Some(q[playing].into()), 0, true, 0);
+    (h, e)
+}
+
+/// What a host app does: insert at the offset after `playing`, then sync.
+fn insert_next(h: &mut HostSession, q: &mut Vec<String>, playing: usize, req: &[&str]) -> Vec<String> {
+    let at = (playing + 1 + h.play_next_offset(&ids(req))).min(q.len());
+    q.splice(at..at, ids(req));
+    h.replace_queue(q.clone()).expect("replace").1
+}
+
+#[test]
+fn replace_keeps_entry_ids() {
+    let (mut h, e) = host_with(&["a", "b", "a", "c"], 2);
+    let (_, e2) = h.replace_queue(ids(&["a", "b", "x", "a", "c"])).expect("replace");
+    assert_eq!((&e2[0], &e2[1], &e2[3], &e2[4]), (&e[0], &e[1], &e[2], &e[3]));
+    assert!(!e.contains(&e2[2]), "new entry, new id");
+}
+
+#[test]
+fn play_next_offsets_keep_request_order() {
+    let (mut h, _) = host_with(&["1", "2", "3"], 0);
+    let mut q = ids(&["1", "2", "3"]);
+    for req in [&["x1", "x2"][..], &["y"], &["z"]] {
+        insert_next(&mut h, &mut q, 0, req);
+    }
+    assert_eq!(q, ids(&["1", "x1", "x2", "y", "z", "2", "3"]));
+    // Several requests applied before one sync keep their order too.
+    let a = h.play_next_offset(&ids(&["p"]));
+    let b = h.play_next_offset(&ids(&["r"]));
+    assert_eq!((a, b), (4, 5));
+}
+
+#[test]
+fn play_next_before_another_copy_of_the_same_track() {
+    // [playing, x] + Play Next x -> [playing, x(new), x(old)]; the next
+    // request still goes after the inserted x.
+    let (mut h, _) = host_with(&["p", "x"], 0);
+    let mut q = ids(&["p", "x"]);
+    insert_next(&mut h, &mut q, 0, &["x"]);
+    insert_next(&mut h, &mut q, 0, &["y"]);
+    assert_eq!(q, ids(&["p", "x", "y", "x"]));
+}
+
+#[test]
+fn multi_track_play_next_before_another_copy() {
+    let (mut h, _) = host_with(&["p", "x"], 0);
+    let mut q = ids(&["p", "x"]);
+    insert_next(&mut h, &mut q, 0, &["x", "y"]);
+    insert_next(&mut h, &mut q, 0, &["z"]);
+    assert_eq!(q, ids(&["p", "x", "y", "z", "x"]));
+}
+
+#[test]
+fn play_next_keeps_order_with_nothing_playing() {
+    let (mut h, _) = host_with(&["a", "b"], 0);
+    h.set_playback(None, None, 0, false, 0);
+    let mut q = ids(&["a", "b"]);
+    for req in [&["x"][..], &["y"]] {
+        let at = h.play_next_offset(&ids(req));
+        q.splice(at..at, ids(req));
+        h.replace_queue(q.clone()).expect("replace");
+    }
+    assert_eq!(q, ids(&["x", "y", "a", "b"]));
+}
+
+#[test]
+fn play_next_tracked_when_the_cap_hides_the_old_copy() {
+    let mut full: Vec<&str> = vec!["p", "x", "x"];
+    full.resize(super::super::MAX_QUEUE, "f");
+    let (mut h, _) = host_with(&full, 0);
+    let mut q = ids(&full);
+    insert_next(&mut h, &mut q, 0, &["x"]);
+    assert_eq!(h.play_next_offset(&ids(&["y"])), 1);
+}
+
+#[test]
+fn play_next_past_the_cap_keeps_order() {
+    let full: Vec<String> = (0..super::super::MAX_QUEUE).map(|n| format!("t{n}")).collect();
+    let refs: Vec<&str> = full.iter().map(String::as_str).collect();
+    let last = full.len() - 1;
+    let (mut h, _) = host_with(&refs, last);
+    let mut q = full.clone();
+    insert_next(&mut h, &mut q, last, &["x"]);
+    assert_eq!(h.play_next_offset(&ids(&["y"])), 1);
+}
+
+fn entries(q: &[(&str, &str)]) -> Vec<QueueItem> {
+    q.iter().map(|(i, t)| QueueItem { item_id: (*i).into(), track_id: (*t).into() }).collect()
+}
+
+/// Exact path: a host with its own entry ids, playing `playing`.
+fn exact_host(q: &[(&str, &str)], playing: &str) -> HostSession {
+    let mut h = HostSession::new("H".into(), 0);
+    h.replace_queue_entries(entries(q)).expect("replace");
+    let track = q.iter().find(|(i, _)| *i == playing).map(|(_, t)| (*t).to_owned());
+    h.set_playback(Some(playing.into()), track, 0, true, 0);
+    h
+}
+
+#[test]
+fn exact_ids_tell_a_hidden_insert_from_a_removed_one_at_the_cap() {
+    // Macroscope: 498 fillers, playing p, ordinary x; Play Next x pushes
+    // the ordinary x past the shared cap.
+    let fill: Vec<String> = (0..498).map(|n| format!("f{n}")).collect();
+    let mut q: Vec<(&str, &str)> = fill.iter().map(|f| (f.as_str(), "f")).collect();
+    q.extend([("p", "p"), ("x0", "x")]);
+    let mut h = exact_host(&q, "p");
+    assert_eq!(h.play_next_offset(&ids(&["x"])), 0);
+    let mut with_insert = q.clone();
+    with_insert.insert(499, ("n1", "x"));
+    h.replace_queue_entries(entries(&with_insert)).expect("replace");
+    assert_eq!(h.queue.queue().items.len(), super::super::MAX_QUEUE);
+    assert_eq!(h.play_next_offset(&ids(&["y"])), 1);
+    h.run.pending.clear();
+    // The host removes the inserted copy: the ordinary x is not a run entry.
+    h.replace_queue_entries(entries(&q)).expect("replace");
+    assert_eq!(h.play_next_offset(&ids(&["z"])), 0);
+}
+
+#[test]
+fn exact_ids_ignore_other_copies_and_keep_order() {
+    let q = [("a", "p"), ("b", "x"), ("c", "x")];
+    let mut h = exact_host(&q, "a");
+    // Qodo 1: an existing copy of the requested track is never the run.
+    assert_eq!(h.play_next_offset(&ids(&["x"])), 0);
+    h.replace_queue_entries(entries(&q)).expect("replace");
+    assert!(h.run.items.is_empty());
+    h.replace_queue_entries(entries(&[("a", "p"), ("n1", "x"), ("b", "x"), ("c", "x")])).expect("replace");
+    assert_eq!(h.play_next_offset(&ids(&["y"])), 1);
+    h.replace_queue_entries(entries(&[("a", "p"), ("n1", "x"), ("n2", "y"), ("b", "x"), ("c", "x")])).expect("replace");
+    assert_eq!(h.play_next_offset(&ids(&["z"])), 2);
+    h.run.pending.clear();
+    // Removing the inserted x keeps only y in the run.
+    h.replace_queue_entries(entries(&[("a", "p"), ("n2", "y"), ("b", "x"), ("c", "x")])).expect("replace");
+    assert_eq!(h.play_next_offset(&ids(&["w"])), 1);
+}
+
+#[test]
+fn exact_ids_restart_on_another_copy_of_the_playing_track() {
+    // Qodo 2: playing another copy of the same track is another entry.
+    let q = [("a", "p"), ("b", "p")];
+    let mut h = exact_host(&q, "a");
+    assert_eq!(h.play_next_offset(&ids(&["x"])), 0);
+    h.replace_queue_entries(entries(&[("a", "p"), ("n1", "x"), ("b", "p")])).expect("replace");
+    h.set_playback(Some("b".into()), Some("p".into()), 0, true, 0);
+    assert_eq!(h.play_next_offset(&ids(&["y"])), 0);
+}
+
+#[test]
+fn exact_ids_nothing_playing_and_failed_update() {
+    // Qodo 3: nothing playing inserts at the front, in order.
+    let mut h = HostSession::new("H".into(), 0);
+    h.replace_queue_entries(entries(&[("a", "a")])).expect("replace");
+    assert_eq!(h.play_next_offset(&ids(&["x"])), 0);
+    // A rejected update changes nothing.
+    let bad = h.replace_queue_entries(entries(&[("n1", "x"), ("n1", "a")])).err();
+    assert_eq!(bad, Some(QueueError::DuplicateItem("n1".into())));
+    h.replace_queue_entries(entries(&[("n1", "x"), ("a", "a")])).expect("replace");
+    assert_eq!(h.play_next_offset(&ids(&["y"])), 1);
+}
+
+#[test]
+fn direct_queue_ops_invalidate_the_app_queue() {
+    let mut h = exact_host(&[("a", "p"), ("b", "x")], "a");
+    assert_eq!(h.play_next_offset(&ids(&["y"])), 0);
+    h.replace_queue_entries(entries(&[("a", "p"), ("n1", "y"), ("b", "x")])).expect("replace");
+    h.queue_op(OpKind::Remove { item_id: "n1".into() }).expect("remove");
+    assert_eq!(h.play_next_offset(&ids(&["z"])), 0);
+}
+
+#[test]
+fn exact_partial_updates_keep_later_requests_pending() {
+    let mut h = exact_host(&[("a", "p"), ("b", "q")], "a");
+    assert_eq!(h.play_next_offset(&ids(&["x"])), 0);
+    assert_eq!(h.play_next_offset(&ids(&["y"])), 1);
+    h.replace_queue_entries(entries(&[("a", "p"), ("n1", "x"), ("b", "q")])).expect("replace");
+    h.replace_queue_entries(entries(&[("a", "p"), ("n1", "x"), ("n2", "y"), ("b", "q")])).expect("replace");
+    assert_eq!(h.play_next_offset(&ids(&["z"])), 2);
+}
+
+#[test]
+fn moved_away_play_next_does_not_rejoin_the_run() {
+    let (mut h, _) = host_with(&["p", "a", "b"], 0);
+    let mut q = ids(&["p", "a", "b"]);
+    insert_next(&mut h, &mut q, 0, &["x"]);
+    h.replace_queue(ids(&["p", "a", "b", "x"])).expect("move away");
+    h.replace_queue(ids(&["p", "x", "a", "b"])).expect("move back");
+    assert_eq!(h.play_next_offset(&ids(&["y"])), 0);
+}
+
+#[test]
+fn playing_duplicate_keeps_its_identity() {
+    let (mut h, e) = host_with(&["a", "a"], 1);
+    let (_, kept) = h.replace_queue(ids(&["a"])).expect("replace");
+    assert_eq!(kept, vec![e[1].clone()]);
+}
+
+#[test]
+fn playing_entry_outweighs_run_tie_breaks() {
+    let (mut h, e) = host_with(&["a", "b", "c", "d", "a", "b", "c", "d"], 4);
+    h.run.items = e[5..].to_vec();
+    let (_, kept) = h.replace_queue(ids(&["a", "b", "c", "d"])).expect("replace");
+    assert!(kept.contains(&e[4]));
+}
+
+#[test]
+fn exact_updates_retire_overflow() {
+    let mut h = exact_host(&[("a", "p")], "a");
+    h.run.hidden = 10;
+    h.replace_queue_entries(entries(&[("a", "p")])).expect("replace");
+    assert_eq!(h.play_next_offset(&ids(&["x"])), 0);
+}
+
+#[test]
+fn rejected_fallback_replace_keeps_the_exact_run() {
+    let mut h = exact_host(&[("a", "p"), ("b", "q")], "a");
+    assert_eq!(h.play_next_offset(&ids(&["x"])), 0);
+    h.replace_queue(vec![String::new()]).expect_err("invalid track");
+    assert_eq!(h.play_next_offset(&ids(&["y"])), 1);
+}
+
+#[test]
+fn capped_duplicate_insert_keeps_the_original_id() {
+    let mut full: Vec<String> = vec!["p".into(), "x".into()];
+    full.extend((0..super::super::MAX_QUEUE - 2).map(|n| format!("o{n}")));
+    let refs: Vec<&str> = full.iter().map(String::as_str).collect();
+    let (mut h, _) = host_with(&refs, 0);
+    let original = h.queue.queue().items[1].item_id.clone();
+    let mut q = full.clone();
+    insert_next(&mut h, &mut q, 0, &["x"]);
+    let items = &h.queue.queue().items;
+    assert_eq!(items[2].item_id, original);
+    assert_ne!(items[1].item_id, original);
+    assert_eq!(h.play_next_offset(&ids(&["y"])), 1);
+}
+
+#[test]
+fn unchanged_capped_refresh_does_not_bind_an_existing_copy() {
+    let mut full: Vec<String> = vec!["p".into(), "x".into()];
+    full.extend((0..super::super::MAX_QUEUE - 2).map(|n| format!("o{n}")));
+    let refs: Vec<&str> = full.iter().map(String::as_str).collect();
+    let (mut h, _) = host_with(&refs, 0);
+    assert_eq!(h.play_next_offset(&ids(&["x"])), 0);
+    h.replace_queue(full.clone()).expect("unchanged");
+    assert_eq!(h.play_next_offset(&ids(&["y"])), 0);
+}
+
+#[test]
+fn multi_track_play_next_at_the_cap_keeps_order() {
+    let mut full: Vec<String> = (0..497).map(|n| format!("f{n}")).collect();
+    full.extend(["p", "x", "x"].map(String::from));
+    let refs: Vec<&str> = full.iter().map(String::as_str).collect();
+    let (mut h, _) = host_with(&refs, 497);
+    let mut q = full.clone();
+    insert_next(&mut h, &mut q, 497, &["x", "y"]);
+    assert_eq!(h.play_next_offset(&ids(&["z"])), 2);
+}
+
+#[test]
+fn batch_at_the_cap_shifted_by_earlier_tracks_keeps_order() {
+    let mut full: Vec<String> = (0..495).map(|n| format!("f{n}")).collect();
+    full.extend(["p", "a", "x", "q", "r"].map(String::from));
+    let refs: Vec<&str> = full.iter().map(String::as_str).collect();
+    let (mut h, _) = host_with(&refs, 495);
+    let mut q = full.clone();
+    insert_next(&mut h, &mut q, 495, &["n", "x", "y"]);
+    assert_eq!(h.play_next_offset(&ids(&["z"])), 3);
+}
+
+#[test]
+fn pending_requests_stay_bounded() {
+    let (mut h, _) = host_with(&["p"], 0);
+    let n = MAX_APP_QUEUE + 10;
+    for k in 0..n {
+        assert_eq!(h.play_next_offset(&ids(&["x"])), k);
+    }
+    assert_eq!(h.run.pending.len(), MAX_APP_QUEUE);
+    assert_eq!(h.play_next_offset(&ids(&["y"])), n);
+}
+
+#[test]
+fn inferring_path_still_works_after_exact_updates() {
+    let mut h = exact_host(&[("a", "p"), ("b", "x")], "a");
+    let (_, e) = h.replace_queue(ids(&["p", "x"])).expect("replace");
+    assert_eq!(e, ids(&["a", "b"]));
+    assert_eq!(h.play_next_offset(&ids(&["y"])), 0);
+}
+
+#[test]
+fn pending_play_next_is_dropped_without_a_playing_entry() {
+    let (mut h, _) = host_with(&["a", "b"], 0);
+    h.set_playback(None, None, 0, false, 0);
+    assert_eq!(h.play_next_offset(&ids(&["x"])), 0);
+    h.replace_queue(ids(&["x", "a", "b"])).expect("replace");
+    h.replace_queue(ids(&["a", "b"])).expect("replace");
+    assert_eq!(h.play_next_offset(&ids(&["y"])), 0);
+}
+
+#[test]
+fn failed_replace_keeps_the_pending_play_next() {
+    let (mut h, _) = host_with(&["p", "b"], 0);
+    let mut q = ids(&["p", "b"]);
+    assert_eq!(h.play_next_offset(&ids(&["x"])), 0);
+    let failed = h.replace_queue(ids(&["p", "x", ""])).err();
+    assert!(failed.is_some());
+    q.insert(1, "x".into());
+    h.replace_queue(q.clone()).expect("replace");
+    assert_eq!(h.play_next_offset(&ids(&["y"])), 1);
+}
+
+#[test]
+fn play_next_ignores_another_copy_of_a_removed_track() {
+    // Qodo 1: [playing, inserted X, existing X] -> remove the inserted X.
+    let (mut h, _) = host_with(&["p", "x"], 0);
+    let mut q = ids(&["p", "x"]);
+    insert_next(&mut h, &mut q, 0, &["x"]);
+    assert_eq!(q, ids(&["p", "x", "x"]));
+    q.remove(1);
+    h.replace_queue(q.clone()).expect("replace");
+    assert_eq!(h.play_next_offset(&ids(&["y"])), 0, "right after the playing entry, not after the old copy");
+    // Removing through a non-refresh op is exact.
+    let (mut h, _) = host_with(&["p", "x"], 0);
+    let mut q = ids(&["p", "x"]);
+    let e = insert_next(&mut h, &mut q, 0, &["x"]);
+    h.queue_op(OpKind::Remove { item_id: e[1].clone() }).expect("remove");
+    assert_eq!(h.play_next_offset(&ids(&["y"])), 0);
+}
+
+#[test]
+fn play_next_restarts_on_another_copy_of_the_same_track() {
+    // Qodo 2: [a, x, a]: run after the first a, then the second a plays.
+    let (mut h, _) = host_with(&["a", "x", "a"], 0);
+    let mut q = ids(&["a", "x", "a"]);
+    let e = insert_next(&mut h, &mut q, 0, &["n"]);
+    assert_eq!(q, ids(&["a", "n", "x", "a"]));
+    h.set_playback(Some(e[3].clone()), Some("a".into()), 0, true, S);
+    assert_eq!(h.play_next_offset(&ids(&["m"])), 0, "fresh run");
+    // A plain refresh does not restart the run (ids survive).
+    let (mut h, _) = host_with(&["a", "b"], 0);
+    let mut q = ids(&["a", "b"]);
+    insert_next(&mut h, &mut q, 0, &["n"]);
+    h.replace_queue(q.clone()).expect("replace");
+    assert_eq!(h.play_next_offset(&ids(&["m"])), 1);
+}
+
+#[test]
+fn play_next_keeps_order_when_the_playing_entry_is_unknown() {
+    // Qodo 3: nothing playing (or playing entry past the queue cap).
+    let mut h = HostSession::new("H".into(), 0);
+    h.replace_queue(ids(&["a", "b"])).expect("replace");
+    let offs: Vec<usize> = (0..3).map(|i| h.play_next_offset(&ids(&[&i.to_string()]))).collect();
+    assert_eq!(offs, vec![0, 1, 2]);
+}
+
+#[test]
+fn play_next_keeps_the_playing_copy_of_a_repeated_track() {
+    let (mut h, _) = host_with(&["a", "b", "a", "c"], 2);
+    let mut q = ids(&["a", "b", "a", "c"]);
+    h.replace_queue(q.clone()).expect("plain refresh first");
+    insert_next(&mut h, &mut q, 2, &["x"]);
+    insert_next(&mut h, &mut q, 2, &["y"]);
+    assert_eq!(q, ids(&["a", "b", "a", "x", "y", "c"]));
+}
+
+#[test]
+fn joined_guests_learn_play_next_changes() {
+    // Qodo 5: the capability changes after the guest joined.
+    let mut w = World::new(0, MS);
+    w.host.set_guest_control(true);
+    w.join(0);
+    assert!(!w.guest.host_supports_play_next());
+    let o = w.host.set_play_next(true);
+    w.deliver(o, S);
+    assert!(w.guest.host_supports_play_next());
+    assert!(w.host.set_play_next(true).is_empty(), "no change, no broadcast");
+    let o = w.host.set_play_next(false);
+    w.deliver(o, 2 * S);
+    assert!(!w.guest.host_supports_play_next());
+    // Older guests ignore the new message.
+    assert_eq!(super::super::proto::decode(br#"{"t":"features","features":["play_next"]}"#).expect("decode"), Msg::Features { features: ids(&["play_next"]) });
+}
+
+#[test]
+fn play_next_falls_back_to_append() {
+    // A host that does not advertise the feature (older host, or an app
+    // that has not opted in): the guest sends a plain enqueue.
+    let mut w = World::new(0, MS);
+    w.host.set_guest_control(true);
+    w.join(0);
+    assert!(!w.guest.host_supports_play_next());
+    let m = w.guest.play_next(ids(&["1"]), S).expect("sent");
+    assert_eq!(m, Msg::Command { cmd: GuestCommand::Enqueue { track_ids: ids(&["1"]) }, next: false });
+    // And a host app that has not opted in never sees `next`.
+    w.host.on_message("g", Msg::Command { cmd: GuestCommand::Enqueue { track_ids: ids(&["1"]) }, next: true }, 2 * S);
+    w.host.on_message("g", Msg::Command { cmd: GuestCommand::Next, next: true }, 3 * S);
+    assert!(w.host.take_commands().iter().all(|c| !c.next));
+}
+
+#[test]
+fn late_joiner_learns_permission_from_welcome() {
+    let mut w = World::new(0, MS);
+    w.host.set_guest_control(true);
+    w.join(0);
+    assert!(w.guest.guest_control());
+    assert!(w.events.contains(&GuestEvent::ControlChanged(true)));
+}
+
+#[test]
+fn malformed_commands_rejected() {
+    let mut h = HostSession::new("H".into(), 0);
+    let secret = h.secret.clone();
+    h.on_message("g", Msg::Hello { proto: PROTO_VERSION, secret, name: "G".into() }, 0);
+    h.set_guest_control(true);
+    let bad = [
+        GuestCommand::Unknown,
+        GuestCommand::Enqueue { track_ids: vec![] },
+        GuestCommand::Enqueue { track_ids: vec!["12a".into()] },
+        GuestCommand::Enqueue { track_ids: vec!["\"\n".into()] },
+        GuestCommand::Enqueue { track_ids: vec!["1".repeat(MAX_TRACK_ID_LEN + 1)] },
+        GuestCommand::Enqueue { track_ids: vec!["1".into(); MAX_ENQUEUE + 1] },
+        GuestCommand::Seek { position_ms: -1 },
+        GuestCommand::Seek { position_ms: MAX_SEEK_MS + 1 },
+    ];
+    for (i, c) in bad.into_iter().enumerate() {
+        h.on_message("g", Msg::Command { cmd: c, next: false }, i as i64 * CMD_WINDOW_NS);
+    }
+    assert!(h.take_commands().is_empty());
+    // Strangers cannot send commands at all.
+    h.on_message("x", Msg::Command { cmd: GuestCommand::Play, next: false }, 100 * S);
+    assert!(h.take_commands().is_empty());
+    h.on_message("g", Msg::Command { cmd: GuestCommand::Enqueue { track_ids: vec!["1".into(); MAX_ENQUEUE] }, next: false }, 100 * S);
+    assert_eq!(h.take_commands().len(), 1);
+}
+
+#[test]
+fn rejoining_does_not_refill_the_budget() {
+    let mut h = HostSession::new("H".into(), 0);
+    let secret = h.secret.clone();
+    let hello = |s: &str| Msg::Hello { proto: PROTO_VERSION, secret: s.into(), name: "G".into() };
+    h.on_message("g", hello(&secret), 0);
+    h.set_guest_control(true);
+    for i in 0..CMD_BURST as i64 {
+        h.on_message("g", Msg::Command { cmd: GuestCommand::Next, next: false }, S + i * MS);
+    }
+    h.on_message("g", Msg::Bye, S + 10 * MS);
+    h.on_message("g", hello(&secret), S + RESYNC_MIN_NS + 20 * MS);
+    h.on_message("g", Msg::Command { cmd: GuestCommand::Next, next: false }, S + RESYNC_MIN_NS + 30 * MS);
+    h.peer_disconnected("g");
+    h.on_message("g", hello(&secret), S + 2 * RESYNC_MIN_NS + 40 * MS);
+    h.on_message("g", Msg::Command { cmd: GuestCommand::Next, next: false }, S + 2 * RESYNC_MIN_NS + 50 * MS);
+    assert_eq!(h.take_commands().len(), CMD_BURST);
+}
+
+#[test]
+fn guest_limits_its_own_commands() {
+    let mut w = World::new(0, MS);
+    w.host.set_guest_control(true);
+    w.join(0);
+    let sent = (0..100).filter(|i| w.guest.command(GuestCommand::Next, S + i * MS).is_some()).count();
+    assert_eq!(sent, CMD_BURST);
+    assert!(w.guest.command(GuestCommand::Next, S + CMD_WINDOW_NS).is_some());
+}
+
+#[test]
+fn command_flood_is_rate_limited() {
+    let mut h = HostSession::new("H".into(), 0);
+    let secret = h.secret.clone();
+    h.on_message("g", Msg::Hello { proto: PROTO_VERSION, secret, name: "G".into() }, 0);
+    h.set_guest_control(true);
+    for i in 0..1_000 {
+        h.on_message("g", Msg::Command { cmd: GuestCommand::Next, next: false }, S + i * MS);
+    }
+    assert_eq!(h.take_commands().len(), CMD_BURST);
+    h.on_message("g", Msg::Command { cmd: GuestCommand::Next, next: false }, S + CMD_WINDOW_NS);
+    assert_eq!(h.take_commands().len(), 1, "budget refills");
+    // Even when the app never drains, pending commands stay bounded.
+    for i in 0..1_000 {
+        h.on_message("g", Msg::Command { cmd: GuestCommand::Play, next: false }, 10 * S + i * CMD_WINDOW_NS);
+    }
+    assert_eq!(h.take_commands().len(), MAX_PENDING_CMDS);
+}
+
+#[test]
+fn paused_target_is_fixed_and_no_correction() {
+    let mut w = World::new(0, MS);
+    w.join(0);
+    for i in 1..12 {
+        w.guest_tick(i * 200 * MS);
+    }
+    let o = w.host.set_playback(Some("i".into()), None, 42_000, false, 3 * S);
+    w.deliver(o, 3 * S);
+    assert_eq!(w.guest.target(60 * S, 300).unwrap().position_ms, 42_000);
+    assert_eq!(w.guest.correction(60 * S, 0, 0), Correction::None);
+}
+
+/// Joined guest following "i"/"t" from host 0 ms at host 3 s, with the
+/// local clock 7 s behind the host. Returns local time for host time `h`.
+fn following(item: &str) -> (World, impl Fn(i64) -> i64) {
+    let mut w = World::new(7 * S, 10 * MS);
+    w.join(0);
+    for i in 1..12 {
+        w.guest_tick(i * 200 * MS);
+    }
+    let o = w.host.set_playback(Some(item.into()), Some("t".into()), 0, true, 3 * S);
+    w.deliver(o, 3 * S);
+    (w, |h| h - 7 * S)
+}
+
+#[test]
+fn host_seek_on_same_track_is_followed_despite_cooldown() {
+    use crate::live::drift::SETTLE_NS;
+    let (mut w, local) = following("i");
+    assert_eq!(w.guest.correction(local(13 * S), 0, 0), Correction::None); // settle starts
+    let t = local(13 * S) + SETTLE_NS; // host at 15_000
+    assert_eq!(w.guest.correction(t, 0, 0), Correction::Seek(15_000));
+    // One second later the host seeks to 100 s on the same entry.
+    let o = w.host.set_playback(Some("i".into()), Some("t".into()), 100_000, true, 19 * S);
+    w.deliver(o, 19 * S);
+    assert_eq!(w.guest.correction(local(19 * S), 0, 16_000), Correction::Seek(100_000));
+}
+
+#[test]
+fn same_song_next_entry_is_followed_at_once() {
+    let (mut w, local) = following("i");
+    // Host moves early to another entry of the same song, from 0.
+    let o = w.host.set_playback(Some("j".into()), Some("t".into()), 0, true, 60 * S);
+    w.deliver(o, 60 * S);
+    // The guest still plays the old entry at 57 s: seek now, no settle.
+    assert_eq!(w.guest.correction(local(60 * S), 0, 57_000), Correction::Seek(0));
+}
+
+#[test]
+fn hosts_advertise_seek() {
+    let mut w = World::new(0, 10 * MS);
+    w.join(0);
+    assert!(w.guest.host_supports_seek());
+    // An older host's Welcome has no features: seeking is unsupported.
+    w.guest.on_message(Msg::Features { features: vec![] }, S);
+    assert!(!w.guest.host_supports_seek());
+}
+
+#[test]
+fn small_host_seek_is_followed_at_once() {
+    let (mut w, local) = following("i");
+    assert_eq!(w.guest.correction(local(13 * S), 0, 10_000), Correction::None); // settle starts
+    // Host seeks 2 s ahead (below the drift tolerance) inside the settle
+    // window: the guest follows right away instead of waiting.
+    let o = w.host.set_playback(Some("i".into()), Some("t".into()), 13_000, true, 14 * S);
+    w.deliver(o, 14 * S);
+    assert_eq!(w.guest.correction(local(14 * S), 0, 11_000), Correction::Seek(13_000));
+}
+
+#[test]
+fn resume_away_from_the_paused_position_is_followed_at_once() {
+    let (mut w, local) = following("i");
+    let o = w.host.set_playback(Some("i".into()), Some("t".into()), 200_000, false, 5 * S);
+    w.deliver(o, 5 * S);
+    // The guest parked at 200 s; the host starts playing from 0.
+    let o = w.host.set_playback(Some("i".into()), Some("t".into()), 0, true, 6 * S);
+    w.deliver(o, 6 * S);
+    assert_eq!(w.guest.correction(local(6 * S + 250 * MS), 0, 200_250), Correction::Seek(250));
+}
+
+#[test]
+fn resume_at_the_paused_position_settles_as_usual() {
+    let (mut w, local) = following("i");
+    let o = w.host.set_playback(Some("i".into()), Some("t".into()), 20_000, false, 5 * S);
+    w.deliver(o, 5 * S);
+    let o = w.host.set_playback(Some("i".into()), Some("t".into()), 20_000, true, 9 * S);
+    w.deliver(o, 9 * S);
+    // A guest that is still buffering reports a fake error: no seek.
+    assert_eq!(w.guest.correction(local(10 * S), 0, 16_000), Correction::None);
+}
+
+#[test]
+fn extreme_anchor_positions_do_not_panic() {
+    let (mut w, local) = following("i");
+    let o = w.host.set_playback(Some("i".into()), Some("t".into()), i64::MIN, true, 3 * S + 1);
+    w.deliver(o, 3 * S + 1);
+    let _ = w.guest.correction(local(4 * S), 0, i64::MAX);
+}
+
+#[test]
+fn anchors_without_track_id_keep_drift_state() {
+    use crate::live::drift::SETTLE_NS;
+    let mut w = World::new(7 * S, 10 * MS);
+    w.join(0);
+    for i in 1..12 {
+        w.guest_tick(i * 200 * MS);
+    }
+    let o = w.host.set_playback(Some("i".into()), None, 0, true, 3 * S);
+    w.deliver(o, 3 * S);
+    assert_eq!(w.guest.correction(3 * S - 7 * S, 0, 0), Correction::None); // settle starts
+    for h in 4..9 {
+        let o = w.host.set_playback(Some("i".into()), None, (h - 3) * 1_000, true, h * S);
+        w.deliver(o, h * S);
+    }
+    let t = 3 * S - 7 * S + SETTLE_NS; // host at 5_000
+    assert_eq!(w.guest.correction(t, 0, 0), Correction::Seek(5_000));
+}
+
+#[test]
+fn regenerated_entry_id_without_jump_keeps_settling() {
+    let (mut w, local) = following("i");
+    assert_eq!(w.guest.correction(local(13 * S), 0, 0), Correction::None); // settle starts
+    // Queue edit: same song, new entry id, normal progress.
+    let o = w.host.set_playback(Some("k".into()), Some("t".into()), 11_000, true, 14 * S);
+    w.deliver(o, 14 * S);
+    assert_eq!(w.guest.correction(local(15 * S), 0, 0), Correction::None);
+}
+
+#[test]
+fn regular_anchor_is_not_a_host_jump() {
+    let (mut w, local) = following("i");
+    assert_eq!(w.guest.correction(local(13 * S), 0, 0), Correction::None); // settle starts
+    // Periodic anchor with normal progress: settle still applies.
+    let o = w.host.set_playback(Some("i".into()), Some("t".into()), 11_100, true, 14 * S);
+    w.deliver(o, 14 * S);
+    assert_eq!(w.guest.correction(local(15 * S), 0, 0), Correction::None);
+}
+
+#[test]
+fn drift_correction_uses_host_time() {
+    use crate::live::drift::SETTLE_NS;
+    let mut w = World::new(7 * S, 10 * MS);
+    w.join(0);
+    for i in 1..12 {
+        w.guest_tick(i * 200 * MS);
+    }
+    let o = w.host.set_playback(Some("i".into()), None, 0, true, 3 * S);
+    w.deliver(o, 3 * S);
+    let local = 13 * S - 7 * S; // host time 13 s => host at 10_000 ms
+    // The first measurement opens the settle window: nothing until it ends.
+    assert_eq!(w.guest.correction(local, 0, 5_000), Correction::None);
+    let later = local + SETTLE_NS; // host at 15_000 ms
+    assert_eq!(w.guest.correction(later, 0, 14_900), Correction::None, "small error, never a rate change");
+    assert_eq!(w.guest.correction(later, 0, 12_000), Correction::None, "within tolerance");
+    assert_eq!(w.guest.correction(later + 10 * MS, 0, 5_000), Correction::Seek(15_010));
+}
+
+#[test]
+fn worst_case_welcome_and_snapshot_fit_frame() {
+    use crate::live::queue::MAX_ID_LEN;
+    use crate::live::MAX_QUEUE;
+    let mut h = HostSession::new("\u{0}".repeat(500), 0);
+    let items: Vec<QueueItem> = (0..MAX_QUEUE)
+        .map(|i| QueueItem { item_id: format!("{i:0>MAX_ID_LEN$}"), track_id: "9".repeat(MAX_ID_LEN) })
+        .collect();
+    h.queue_op(OpKind::Replace { items }).unwrap();
+    h.set_playback(Some("x".repeat(MAX_ID_LEN)), Some("y".repeat(MAX_ID_LEN)), i64::MAX, true, 0);
+    let w = h.on_message("p", Msg::Hello { proto: PROTO_VERSION, secret: h.secret.clone(), name: "g".into() }, 0);
+    assert!(matches!(&w[0].msg, Msg::Welcome { .. }));
+    crate::live::proto::encode(&w[0].msg).unwrap();
+    for o in &h.on_message("p", Msg::Resync { have: 0 }, 0) {
+        crate::live::proto::encode(&o.msg).unwrap();
+    }
+    // Oversized or escaping ids are rejected on ingest.
+    let bad = vec![QueueItem { item_id: "a".repeat(MAX_ID_LEN + 1), track_id: "t".into() }];
+    assert_eq!(h.queue_op(OpKind::Replace { items: bad }), Err(QueueError::InvalidItem));
+    let bad = vec![QueueItem { item_id: "a\"b".into(), track_id: "t".into() }];
+    assert_eq!(h.queue_op(OpKind::Replace { items: bad }), Err(QueueError::InvalidItem));
+}
