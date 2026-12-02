@@ -7,8 +7,12 @@ use crate::player::{self, PlaybackStatus};
 use crate::settings;
 pub use tonearm_core::scrobbling::*;
 
-fn listenbrainz_configured() -> bool {
+pub fn listenbrainz_configured() -> bool {
     settings::enable_listenbrainz() && !settings::listenbrainz_token().is_empty()
+}
+
+pub fn lastfm_configured() -> bool {
+    settings::enable_lastfm() && !session_key().is_empty()
 }
 
 fn session_key() -> String {

@@ -55,6 +55,9 @@ fn toast(msg: &str) {
 
 /// Spawns a player future, toasting and logging on failure.
 fn play(fut: impl std::future::Future<Output = anyhow::Result<()>> + 'static, toast_msg: String, log_msg: &'static str) {
+    if crate::live::refuses_offline() {
+        return;
+    }
     glib::spawn_future_local(async move {
         if let Err(e) = fut.await {
             toast(&toast_msg);

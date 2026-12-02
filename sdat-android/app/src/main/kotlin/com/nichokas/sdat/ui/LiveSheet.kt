@@ -77,6 +77,7 @@ private fun LiveContent() {
             ListRow("Cancel", titleColor = colors.destructive, showDisclosure = false, onClick = Live::leave)
         }
         LiveMode.Hosting -> {
+            if (Live.peerOffline) OfflineNotice("A guest can't be reached")
             Live.invite?.let { invite ->
                 GroupedList {
                     Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) { QrCode(invite) }
@@ -96,6 +97,7 @@ private fun LiveContent() {
             Destructive("End session")
         }
         LiveMode.Joined -> {
+            if (Live.peerOffline) OfflineNotice(if (Live.reconnecting) "Reconnecting…" else "Waiting for the network…")
             GroupedList {
                 ListRow("Host", detail = Live.hostName, showTopSeparator = false)
                 Text(
@@ -104,9 +106,6 @@ private fun LiveContent() {
                     color = colors.secondaryContent,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                 )
-                if (Live.reconnecting) {
-                    ListRow("Reconnecting…", trailing = { CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) })
-                }
             }
             GroupedList(Modifier.padding(top = 24.dp)) {
                 // The stepper counts steps of 10 ms, as iOS's Stepper(step: 10).
@@ -123,6 +122,24 @@ private fun LiveContent() {
             ListRow(mode.message, showTopSeparator = false)
             ListRow("OK", titleColor = colors.accent, showDisclosure = false, onClick = Live::dismissEnded)
         }
+    }
+}
+
+@Composable
+private fun OfflineNotice(title: String) {
+    GroupedList(Modifier.padding(bottom = 24.dp)) {
+        ListRow(
+            title,
+            showTopSeparator = false,
+            titleColor = SdatTheme.colors.destructive,
+            trailing = { CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) },
+        )
+        Text(
+            "Playback controls are paused until both devices reconnect.",
+            style = SdatType.footnote,
+            color = SdatTheme.colors.secondaryContent,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+        )
     }
 }
 

@@ -6,7 +6,7 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tonearm_core::auth::{self, TokenStore};
+use tonearm_core::auth::{self, TokenStore, UserCredentials};
 use tonearm_core::config::{self, Config};
 use tonearm_core::spotify::{SpotifyPlaylist, SpotifyTrack};
 use tonearm_core::spotify_import::{import_liked_songs, LikedSongsReport, Stage};
@@ -24,7 +24,9 @@ struct SignedIn;
 
 impl TokenStore for SignedIn {
     fn has_refresh_token(&self) -> bool { true }
-    fn get_refresh_token(&self) -> String { "refresh".into() }
+    fn credentials(&self) -> Option<UserCredentials> {
+        Some(UserCredentials { user_id: self.user_id(), refresh_token: "refresh".into() })
+    }
     fn user_id(&self) -> String { "7".into() }
 }
 

@@ -271,6 +271,13 @@ typedef void (*UniffiCallbackInterfaceTokenStoreMethod1)(uint64_t, RustBuffer* _
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_TOKEN_STORE_METHOD2
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_TOKEN_STORE_METHOD2
+typedef void (*UniffiCallbackInterfaceTokenStoreMethod2)(uint64_t, RustBuffer* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_DIAG_SINK_METHOD0
 #define UNIFFI_FFIDEF_CALLBACK_INTERFACE_DIAG_SINK_METHOD0
 typedef void (*UniffiCallbackInterfaceDiagSinkMethod0)(uint64_t, RustBuffer, void* _Nonnull, 
@@ -344,6 +351,7 @@ typedef struct UniffiVTableCallbackInterfaceTokenStore {
     UniffiCallbackInterfaceClone _Nonnull uniffiClone;
     UniffiCallbackInterfaceTokenStoreMethod0 _Nonnull refreshToken;
     UniffiCallbackInterfaceTokenStoreMethod1 _Nonnull userId;
+    UniffiCallbackInterfaceTokenStoreMethod2 _Nonnull credentials;
 } UniffiVTableCallbackInterfaceTokenStore;
 
 #endif
@@ -494,6 +502,11 @@ RustBuffer uniffi_tonearm_ffi_fn_method_tokenstore_refresh_token(uint64_t ptr, R
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_TOKENSTORE_USER_ID
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_TOKENSTORE_USER_ID
 RustBuffer uniffi_tonearm_ffi_fn_method_tokenstore_user_id(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_TOKENSTORE_CREDENTIALS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_TOKENSTORE_CREDENTIALS
+RustBuffer uniffi_tonearm_ffi_fn_method_tokenstore_credentials(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_CLONE_DIAGSINK
@@ -806,6 +819,11 @@ int8_t uniffi_tonearm_ffi_fn_method_liveguest_host_supports_seek(uint64_t ptr, R
 void uniffi_tonearm_ffi_fn_method_liveguest_leave(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEGUEST_NETWORK_CHANGE
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEGUEST_NETWORK_CHANGE
+void uniffi_tonearm_ffi_fn_method_liveguest_network_change(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEGUEST_QUEUE
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEGUEST_QUEUE
 RustBuffer uniffi_tonearm_ffi_fn_method_liveguest_queue(uint64_t ptr, RustCallStatus *_Nonnull out_status
@@ -834,6 +852,11 @@ void uniffi_tonearm_ffi_fn_method_liveguest_set_control_observer(uint64_t ptr, R
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEGUEST_SET_SEEK_ONLY
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEGUEST_SET_SEEK_ONLY
 void uniffi_tonearm_ffi_fn_method_liveguest_set_seek_only(uint64_t ptr, int8_t on, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEGUEST_SET_TRACK_DURATIONS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEGUEST_SET_TRACK_DURATIONS
+void uniffi_tonearm_ffi_fn_method_liveguest_set_track_durations(uint64_t ptr, RustBuffer durations, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEGUEST_TARGET
@@ -874,6 +897,16 @@ RustBuffer uniffi_tonearm_ffi_fn_method_livehost_guests(uint64_t ptr, RustCallSt
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_INVITE_URL
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_INVITE_URL
 RustBuffer uniffi_tonearm_ffi_fn_method_livehost_invite_url(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_NETWORK_CHANGE
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_NETWORK_CHANGE
+void uniffi_tonearm_ffi_fn_method_livehost_network_change(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_PEERS_UNREACHABLE
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_PEERS_UNREACHABLE
+int8_t uniffi_tonearm_ffi_fn_method_livehost_peers_unreachable(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_PLAY_NEXT_OFFSET
@@ -1194,6 +1227,18 @@ int8_t uniffi_tonearm_ffi_fn_func_diag_verbose(RustCallStatus *_Nonnull out_stat
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_RESET_SERVICE_HEALTH
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_RESET_SERVICE_HEALTH
+void uniffi_tonearm_ffi_fn_func_reset_service_health(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_SERVICE_HEALTH
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_SERVICE_HEALTH
+RustBuffer uniffi_tonearm_ffi_fn_func_service_health(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_HANDOFF_NEW_INSTALLATION_KEY
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_HANDOFF_NEW_INSTALLATION_KEY
 RustBuffer uniffi_tonearm_ffi_fn_func_handoff_new_installation_key(RustCallStatus *_Nonnull out_status
@@ -1363,6 +1408,11 @@ uint64_t uniffi_tonearm_ffi_fn_func_set_favourite(RustBuffer kind, RustBuffer id
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_TRACK
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_TRACK
 uint64_t uniffi_tonearm_ffi_fn_func_track(RustBuffer id
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_TRACKS_BY_IDS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_TRACKS_BY_IDS
+uint64_t uniffi_tonearm_ffi_fn_func_tracks_by_ids(RustBuffer ids
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_UPDATE_PLAYLIST
@@ -1957,6 +2007,18 @@ uint16_t uniffi_tonearm_ffi_checksum_func_diag_verbose(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_RESET_SERVICE_HEALTH
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_RESET_SERVICE_HEALTH
+uint16_t uniffi_tonearm_ffi_checksum_func_reset_service_health(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_SERVICE_HEALTH
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_SERVICE_HEALTH
+uint16_t uniffi_tonearm_ffi_checksum_func_service_health(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_HANDOFF_NEW_INSTALLATION_KEY
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_HANDOFF_NEW_INSTALLATION_KEY
 uint16_t uniffi_tonearm_ffi_checksum_func_handoff_new_installation_key(void
@@ -2152,6 +2214,12 @@ uint16_t uniffi_tonearm_ffi_checksum_func_set_favourite(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_TRACK
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_TRACK
 uint16_t uniffi_tonearm_ffi_checksum_func_track(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_TRACKS_BY_IDS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_TRACKS_BY_IDS
+uint16_t uniffi_tonearm_ffi_checksum_func_tracks_by_ids(void
     
 );
 #endif
@@ -2359,6 +2427,12 @@ uint16_t uniffi_tonearm_ffi_checksum_method_tokenstore_user_id(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_TOKENSTORE_CREDENTIALS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_TOKENSTORE_CREDENTIALS
+uint16_t uniffi_tonearm_ffi_checksum_method_tokenstore_credentials(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_DIAGSINK_ON_EVENT
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_DIAGSINK_ON_EVENT
 uint16_t uniffi_tonearm_ffi_checksum_method_diagsink_on_event(void
@@ -2527,6 +2601,12 @@ uint16_t uniffi_tonearm_ffi_checksum_method_liveguest_leave(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEGUEST_NETWORK_CHANGE
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEGUEST_NETWORK_CHANGE
+uint16_t uniffi_tonearm_ffi_checksum_method_liveguest_network_change(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEGUEST_QUEUE
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEGUEST_QUEUE
 uint16_t uniffi_tonearm_ffi_checksum_method_liveguest_queue(void
@@ -2563,6 +2643,12 @@ uint16_t uniffi_tonearm_ffi_checksum_method_liveguest_set_seek_only(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEGUEST_SET_TRACK_DURATIONS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEGUEST_SET_TRACK_DURATIONS
+uint16_t uniffi_tonearm_ffi_checksum_method_liveguest_set_track_durations(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEGUEST_TARGET
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEGUEST_TARGET
 uint16_t uniffi_tonearm_ffi_checksum_method_liveguest_target(void
@@ -2590,6 +2676,18 @@ uint16_t uniffi_tonearm_ffi_checksum_method_livehost_guests(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEHOST_INVITE_URL
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEHOST_INVITE_URL
 uint16_t uniffi_tonearm_ffi_checksum_method_livehost_invite_url(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEHOST_NETWORK_CHANGE
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEHOST_NETWORK_CHANGE
+uint16_t uniffi_tonearm_ffi_checksum_method_livehost_network_change(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEHOST_PEERS_UNREACHABLE
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEHOST_PEERS_UNREACHABLE
+uint16_t uniffi_tonearm_ffi_checksum_method_livehost_peers_unreachable(void
     
 );
 #endif

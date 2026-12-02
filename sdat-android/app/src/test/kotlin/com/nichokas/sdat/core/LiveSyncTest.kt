@@ -20,6 +20,7 @@ import uniffi.tonearm_ffi.LivePath
 import uniffi.tonearm_ffi.LivePlayNextObserver
 import uniffi.tonearm_ffi.LiveQueueEntry
 import uniffi.tonearm_ffi.LiveTarget
+import uniffi.tonearm_ffi.LiveTrackDuration
 import uniffi.tonearm_ffi.LiveUpdate
 import uniffi.tonearm_ffi.Track
 
@@ -43,8 +44,10 @@ private class FakeHost : LiveHostInterface {
     }
 
     override fun end() = Unit
+    override fun networkChange() = Unit
     override fun guestControl() = false
     override fun guests() = emptyList<LiveGuestInfo>()
+    override fun peersUnreachable() = false
     override fun inviteUrl() = "sdat://join/x"
     override fun playNextOffset(trackIds: List<String>) = 0u
     override fun setControlObserver(observer: LiveControlObserver?) = Unit
@@ -75,8 +78,10 @@ private class FakeGuest : LiveGuestInterface {
     override fun hostSupportsPlayNext() = true
     override fun hostSupportsSeek() = true
     override fun leave() = Unit
+    override fun networkChange() = Unit
     override fun queue() = emptyList<LiveQueueEntry>()
     override fun queueTrackIds() = emptyList<String>()
+    override fun setTrackDurations(durations: List<LiveTrackDuration>) = Unit
     override fun sendCommand(command: LiveCommand) = true
     override fun sendPlayNext(trackIds: List<String>) = true
     override fun setControlObserver(observer: LiveControlObserver?) = Unit
@@ -88,6 +93,8 @@ private class FakeFollower : LiveFollower {
     override var isPlaying = true
     override var loading = false
     override var liveHasItem = true
+    override var liveEnded = false
+    override var liveDurationMs = 200_000L
     override var liveSeeking = false
     override var liveAdvancing = true
     override var systemPaused = false
@@ -318,6 +325,63 @@ class GuestFollowerTest {
         assertEquals(HostAt(7_000, true), follower.hostPosition())
         host(trackId = "b")
         assertNull(follower.hostPosition())
+    }
+
+    @Test fun endedCopyNearTrackEndWaitsInsteadOfReloading() {
+        player.liveHasItem = false
+        player.liveEnded = true
+        player.liveDurationMs = 200_000L
+        host(positionMs = 197_000)
+        follower.tick()
+        assertEquals(emptyList<String>(), player.calls)
+
+        // Repeat-one resets host position to 0: reloads immediately.
+        host(positionMs = 0)
+        follower.tick()
+        assertEquals(listOf("play a 0 true"), player.calls)
+
+        // Short tracks (<= 5 s) must also reload immediately on repeat-one even within RELOAD_MS of loading.
+        player.calls.clear()
+        player.liveDurationMs = 4_000L
+        clock += 4_000L
+        host(positionMs = 3_500)
+        follower.tick()
+        assertEquals(emptyList<String>(), player.calls)
+        host(positionMs = 0)
+        follower.tick()
+        assertEquals(listOf("play a 0 true"), player.calls)
+    }
+
+    @Test fun failedResolveBacksOffAndRecoversOnNetworkRestored() {
+        var resolveCalls = 0
+        var online = false
+        val f = GuestFollower(guest, player, CoroutineScope(Dispatchers.Unconfined), {
+            resolveCalls++
+            if (online) track(it) else null
+        }, { latency }, { clock }) {}
+
+        host(trackId = "b", positionMs = 4_000)
+        f.tick()
+        assertEquals(1, resolveCalls)
+        // Next tick within backoff must not hammer TIDAL.
+        clock += 250
+        f.tick()
+        assertEquals(1, resolveCalls)
+
+        // Network returns: backoff clears immediately.
+        online = true
+        f.onNetworkRestored()
+        f.tick()
+        assertEquals(2, resolveCalls)
+        assertTrue(player.calls.contains("play b 4000 true"))
+    }
+
+    @Test fun hostPauseAppliesEvenWhileBuffering() {
+        player.loading = true
+        player.isPlaying = true
+        host(positionMs = 30_000, playing = false)
+        follower.tick()
+        assertEquals(listOf("pause"), player.calls)
     }
 }
 

@@ -9,13 +9,13 @@
 pub mod state;
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gtk::gio;
 use gtk::gio::prelude::*;
-use tonearm_core::live::drift::{Correction, SEEK_MS};
+use tonearm_core::live::drift::{Correction, HOST_JUMP_MS, SEEK_MS};
 use tonearm_core::live::net::{LiveEvent, LiveGuest, LiveHost, LiveListener, NetConfig};
 use tonearm_core::live::proto::GuestCommand;
 use tonearm_core::live::session::{GuestEvent, HostCommand};
@@ -32,6 +32,9 @@ global_signal!(pub fn phase() -> State<Phase> = State::new(Phase::Idle));
 // Guest playback control: the host's toggle while hosting, the host's
 // permission while listening. Off otherwise.
 global_signal!(pub fn guest_control() -> State<bool> = State::new(false));
+// The other side is out of reach (see `state::peer_offline`): user playback
+// controls pause on both ends. Independent of `guest_control`.
+global_signal!(pub fn peer_offline() -> State<bool> = State::new(false));
 
 enum Session {
     Host(Arc<LiveHost>),
@@ -55,6 +58,18 @@ thread_local! {
     static START: RefCell<StartGate> = RefCell::new(StartGate::default());
     /// Guest: pending timer for the aligned start (see [`start_on_time`]).
     static START_TIMER: RefCell<Option<glib::SourceId>> = const { RefCell::new(None) };
+    /// Guest: track that finished naturally on EOS, with its known duration (ms).
+    static ENDED_TRACK: RefCell<Option<(String, i64)>> = const { RefCell::new(None) };
+    /// Guest: last paused seek destination issued for a track (deduplicates async seeks).
+    static LAST_PAUSED_SEEK: RefCell<Option<(String, i64)>> = const { RefCell::new(None) };
+    /// Guest: resolved upcoming tracks for offline tunnel transitions and duration dead-reckoning.
+    static TRACK_CACHE: RefCell<HashMap<String, crate::model::Track>> = RefCell::new(HashMap::new());
+    static UPCOMING_DESIRED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static UPCOMING_TRACKS: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
+    static UPCOMING_KEY: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static UPCOMING_IN_FLIGHT: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
+    static UPCOMING_GEN: Cell<u64> = const { Cell::new(0) };
+    static UPCOMING_FAILED_AT: Cell<Option<Instant>> = const { Cell::new(None) };
     /// Host: track of the last published anchor, to spot a track change.
     static LAST_TRACK: RefCell<Option<String>> = const { RefCell::new(None) };
     static HOOKED: Cell<bool> = const { Cell::new(false) };
@@ -66,6 +81,8 @@ thread_local! {
     /// Guest: enqueue chunks paced against the command budget (`true`: Play Next).
     static OUTBOX: RefCell<Outbox<(GuestCommand, bool)>> = RefCell::new(Outbox::default());
     static OUTBOX_BUSY: Cell<bool> = const { Cell::new(false) };
+    /// Host: the core's last report that a joined guest can't be reached.
+    static PEERS_UNREACHABLE: Cell<bool> = const { Cell::new(false) };
     #[cfg(test)]
     static TEST_GUEST: Cell<Option<bool>> = const { Cell::new(None) };
     #[cfg(test)]
@@ -157,6 +174,10 @@ fn on_event(ev: &LiveEvent) {
             return;
         }
         LiveEvent::Guest(GuestEvent::ControlChanged(allowed)) if guest().is_some() => guest_control().set(*allowed),
+        LiveEvent::PeersUnreachable(unreachable) if host().is_some() => {
+            PEERS_UNREACHABLE.with(|p| p.set(*unreachable));
+            refresh_peer_offline();
+        }
         _ => {}
     }
     let current = phase().get();
@@ -170,6 +191,12 @@ fn on_event(ev: &LiveEvent) {
         phase().set(next);
     }
     if guest().is_some() {
+        if matches!(ev, LiveEvent::Guest(GuestEvent::Joined { .. })) {
+            UPCOMING_FAILED_AT.with(|t| t.set(None));
+        }
+        if matches!(ev, LiveEvent::Guest(GuestEvent::Joined { .. } | GuestEvent::QueueChanged | GuestEvent::PlaybackChanged)) {
+            refresh_upcoming_metadata();
+        }
         guest_tick();
     }
 }
@@ -179,6 +206,38 @@ fn on_event(ev: &LiveEvent) {
 /// disclose the user's full name.
 fn display_name() -> String {
     glib::user_name().to_string_lossy().trim().to_string()
+}
+
+/// Keeps [`peer_offline`] in step with the session phase and the OS network.
+pub fn init() {
+    phase().on_lazy(|_| {
+        refresh_peer_offline();
+        CONTINUE
+    });
+    crate::connectivity::online().on_lazy(|_| {
+        refresh_peer_offline();
+        CONTINUE
+    });
+}
+
+fn refresh_peer_offline() {
+    let offline = state::peer_offline(&phase().get(), PEERS_UNREACHABLE.with(Cell::get), crate::connectivity::online().get());
+    if peer_offline().get() != offline {
+        peer_offline().set(offline);
+        if !offline && HOST_ENQUEUE.with(|q| !q.borrow().is_empty()) {
+            pump_host_enqueue();
+        }
+    }
+}
+
+/// `true`, with a toast, while the peer is out of reach: user playback
+/// controls wait until both devices reconnect.
+pub fn refuses_offline() -> bool {
+    if !peer_offline().get() {
+        return false;
+    }
+    player::toasts().notify(&tr("Controls are paused until both devices reconnect"));
+    true
 }
 
 // ---------------------------------------------------------------- lifecycle
@@ -275,6 +334,7 @@ fn teardown() {
     player::invalidate_play_next();
     let was_guest = matches!(SESSION.with(|s| s.borrow_mut().take()), Some(Session::Guest(_))) || phase().get().is_guest();
     CURRENT_ITEM.with(|c| c.borrow_mut().take());
+    PEERS_UNREACHABLE.with(|p| p.set(false));
     if guest_control().get() {
         guest_control().set(false);
     }
@@ -282,6 +342,15 @@ fn teardown() {
     LAST_STATUS.with(|l| l.set(None));
     START.with(RefCell::take);
     cancel_start_timer();
+    ENDED_TRACK.with(RefCell::take);
+    LAST_PAUSED_SEEK.with(RefCell::take);
+    TRACK_CACHE.with(|c| c.borrow_mut().clear());
+    UPCOMING_DESIRED.with(|d| d.borrow_mut().clear());
+    UPCOMING_TRACKS.with(|t| t.borrow_mut().clear());
+    UPCOMING_KEY.with(|k| k.borrow_mut().clear());
+    UPCOMING_IN_FLIGHT.with(|f| f.borrow_mut().clear());
+    UPCOMING_GEN.with(|g| g.set(g.get().wrapping_add(1)));
+    UPCOMING_FAILED_AT.with(|t| t.set(None));
     LAST_TRACK.with(RefCell::take);
     if was_guest {
         // A host track still loading would start after we left: the player
@@ -308,6 +377,17 @@ fn apply_guest_command(c: &HostCommand) {
     if !h.guest_control() {
         return;
     }
+    if let GuestCommand::Enqueue { track_ids } = &c.cmd {
+        log::info!("applying a Listen Together guest command peer={} cmd={:?}", c.peer, c.cmd);
+        // A Play Next takes its place in line now, like the host's own; pumping defers while peer_offline.
+        let ticket = c.next.then(player::play_next_ticket);
+        HOST_ENQUEUE.with(|q| q.borrow_mut().push_back((current_generation(), track_ids.clone(), ticket)));
+        pump_host_enqueue();
+        return;
+    }
+    if peer_offline().get() {
+        return;
+    }
     log::info!("applying a Listen Together guest command peer={} cmd={:?}", c.peer, c.cmd);
     match &c.cmd {
         GuestCommand::Play => player::play(),
@@ -317,13 +397,7 @@ fn apply_guest_command(c: &HostCommand) {
         GuestCommand::Seek { position_ms } => {
             let _ = player::seek_to_position(Duration::from_millis(u64::try_from(*position_ms).unwrap_or(0)), true);
         }
-        GuestCommand::Enqueue { track_ids } => {
-            // A Play Next takes its place in line now, like the host's own.
-            let ticket = c.next.then(player::play_next_ticket);
-            HOST_ENQUEUE.with(|q| q.borrow_mut().push_back((current_generation(), track_ids.clone(), ticket)));
-            pump_host_enqueue();
-        }
-        GuestCommand::Unknown => {}
+        GuestCommand::Enqueue { .. } | GuestCommand::Unknown => {}
     }
 }
 
@@ -335,27 +409,51 @@ pub(crate) fn guest_request_still_valid(generation: u64) -> bool {
 
 /// Host: fetches queued guest tracks one at a time, so they land in the
 /// order they were sent and a busy guest can't flood the API workers, and
-/// drops them once the session ends or control is turned off.
+/// drops them once the session ends or control is turned off. Pauses without
+/// discarding accepted tracks while a peer is temporarily unreachable.
 fn pump_host_enqueue() {
-    if HOST_ENQUEUE_BUSY.with(|b| b.replace(true)) {
+    if peer_offline().get() || HOST_ENQUEUE_BUSY.with(|b| b.replace(true)) {
         return;
     }
     glib::spawn_future_local(async {
-        while let Some((generation, ids, ticket)) = HOST_ENQUEUE.with(|q| q.borrow_mut().pop_front()) {
+        loop {
+            if peer_offline().get() {
+                break;
+            }
+            let Some((generation, ids, mut ticket)) = HOST_ENQUEUE.with(|q| q.borrow_mut().pop_front()) else {
+                break;
+            };
             let mut tracks = Vec::new();
-            for id in ids {
+            let mut deferred = false;
+            for (idx, id) in ids.iter().enumerate() {
                 if !guest_request_still_valid(generation) {
                     break;
                 }
+                if peer_offline().get() {
+                    let rest = if ticket.is_some() { ids.clone() } else { ids[idx..].to_vec() };
+                    HOST_ENQUEUE.with(|q| q.borrow_mut().push_front((generation, rest, ticket.take())));
+                    deferred = true;
+                    break;
+                }
                 let fetch_id = id.clone();
-                match crate::api::run(move || crate::service::get_track(&fetch_id)).await {
+                let res = crate::api::run(move || crate::service::get_track(&fetch_id)).await;
+                if peer_offline().get() {
+                    let rest = if ticket.is_some() { ids.clone() } else { ids[idx..].to_vec() };
+                    HOST_ENQUEUE.with(|q| q.borrow_mut().push_front((generation, rest, ticket.take())));
+                    deferred = true;
+                    break;
+                }
+                match res {
                     Ok(track) if ticket.is_some() => tracks.push(track),
                     Ok(track) if guest_request_still_valid(generation) => player::add_tracklist_to_user_queue(vec![track]),
                     Ok(_) => {}
                     Err(e) => log::warn!("failed to queue a guest track id={id} error={e}"),
                 }
             }
-            if let Some(ticket) = ticket {
+            if deferred {
+                break;
+            }
+            if let Some(ticket) = ticket.take() {
                 // Completed even when dropped, so later Play Next requests aren't held up.
                 player::complete_play_next(ticket, tracks, Some(generation));
             }
@@ -518,6 +616,19 @@ pub(crate) fn is_guest() -> bool {
     guest().is_some()
 }
 
+/// Records that the guest's local copy finished naturally on EOS so ticks do
+/// not reload the finishing song while the host is still in its last seconds.
+pub fn on_guest_eos() {
+    if let Some(id) = player::current_track_id() {
+        let dur = ms(player::playback_state_changed().get().duration);
+        ENDED_TRACK.with(|e| *e.borrow_mut() = Some((id, dur)));
+    }
+}
+
+/// Do not reload an ended guest copy while the host is still finishing the
+/// last seconds of the same song within drift tolerance.
+const END_GUARD_MS: i64 = 5_000;
+
 /// The player stopped `track` on an error; returns whether to tell the user.
 /// A guest counts it as a failed load, so the next tick does not reload the
 /// host's track (and fail again) at once.
@@ -530,6 +641,9 @@ pub fn playback_failed(track: Option<&str>) -> bool {
 
 /// UI play/pause. Guests ask the host (or are refused).
 pub fn user_play_pause() {
+    if refuses_offline() {
+        return;
+    }
     let playing = guest().and_then(|g| g.target(0)).is_some_and(|t| t.playing);
     if !run(route_play_pause(is_guest(), guest_control().get(), playing)) {
         player::play_pause();
@@ -537,18 +651,27 @@ pub fn user_play_pause() {
 }
 
 pub fn user_play() {
+    if refuses_offline() {
+        return;
+    }
     if !run(route(is_guest(), guest_control().get(), GuestCommand::Play)) {
         player::play();
     }
 }
 
 pub fn user_pause() {
+    if refuses_offline() {
+        return;
+    }
     if !run(route(is_guest(), guest_control().get(), GuestCommand::Pause)) {
         player::pause();
     }
 }
 
 pub fn user_next() {
+    if refuses_offline() {
+        return;
+    }
     if !run(route(is_guest(), guest_control().get(), GuestCommand::Next)) {
         player::next();
     }
@@ -557,6 +680,9 @@ pub fn user_next() {
 /// UI seek. Guests with control ask the host (it moves everyone at once);
 /// `true` when handled here, `false` when the caller should seek locally.
 pub fn user_seek(to: Duration) -> bool {
+    if refuses_offline() {
+        return true;
+    }
     let ms = i64::try_from(to.as_millis()).unwrap_or(i64::MAX);
     if is_guest() && guest_control().get() && !guest().is_some_and(|g| g.host_supports_seek()) {
         player::toasts().notify(&tr("The host's app is too old to seek for everyone"));
@@ -576,6 +702,9 @@ pub fn host_track() -> Option<(u64, String)> {
 /// position, not the local one (which may differ by the accepted drift).
 #[cfg(unix)]
 pub fn user_seek_by(offset_ms: i64) -> bool {
+    if refuses_offline() {
+        return true;
+    }
     if !is_guest() {
         return false;
     }
@@ -587,21 +716,24 @@ pub fn user_seek_by(offset_ms: i64) -> bool {
     user_seek(Duration::from_millis(u64::try_from(t.position_ms.saturating_add(offset_ms)).unwrap_or(0)))
 }
 
-/// Actions guests can never take (previous, stop, shuffle, repeat):
-/// `true` when refused.
+/// Actions guests can never take (previous, stop, shuffle, repeat), and
+/// nobody takes while the peer is out of reach: `true` when refused.
 pub fn guest_refuses() -> bool {
-    is_guest() && run(Route::Locked)
+    refuses_offline() || (is_guest() && run(Route::Locked))
 }
 
 /// UI "add to queue". Guests send the track ids to the host in chunks the
 /// protocol accepts; `false` means act locally.
 pub fn user_enqueue(track_ids: &[String]) -> bool {
-    send_enqueue(track_ids, false)
+    refuses_offline() || send_enqueue(track_ids, false)
 }
 
 /// UI "play next". Like [`user_enqueue`], but the host plays the tracks
 /// after the current one; a host without Play Next appends them instead.
 pub fn user_play_next(track_ids: &[String]) -> bool {
+    if refuses_offline() {
+        return true;
+    }
     if is_guest() && guest_control().get() && !guest().is_some_and(|g| g.host_supports_play_next()) {
         player::toasts().notify(&tr("The host's app is too old for Play Next, added to the end of the queue"));
     }
@@ -913,13 +1045,21 @@ pub enum StartStep {
 /// Guest: aligned start of a newly loaded host track (join or track change).
 #[derive(Debug, Default)]
 pub struct StartGate {
-    /// Track being aligned, the point aimed at, when it began, retries used.
-    active: Option<(String, Option<i64>, Instant, u32)>,
+    /// Track being aligned, the point aimed at, when it first became loaded, retries used.
+    active: Option<(String, Option<i64>, Option<Instant>, u32)>,
+}
+
+fn clamp_start_ms(pos_ms: i64, duration_ms: Option<i64>) -> i64 {
+    let pos = pos_ms.max(0);
+    match duration_ms {
+        Some(d) if d > 0 => pos.min((d - 1_000).max(0)),
+        _ => pos,
+    }
 }
 
 impl StartGate {
-    pub fn begin(&mut self, track: &str, now: Instant) {
-        self.active = Some((track.to_string(), None, now, 0));
+    pub fn begin(&mut self, track: &str) {
+        self.active = Some((track.to_string(), None, None, 0));
     }
     #[cfg(test)]
     pub fn is_active(&self) -> bool {
@@ -931,30 +1071,47 @@ impl StartGate {
         let (_, aim, ..) = self.active.as_ref()?;
         u64::try_from(aim.as_ref()?.saturating_sub(target_ms)).ok().filter(|ms| *ms > 0).map(Duration::from_millis)
     }
-    /// `target_ms`/`host_playing`: the host now; `ready`: loaded and not buffering.
-    pub fn step(&mut self, track: &str, target_ms: i64, host_playing: bool, ready: bool, now: Instant) -> StartStep {
+    /// `target_ms`/`host_playing`: the host now; `loaded`: manifest/stream
+    /// ready to seek (`!ps.loading`); `ready`: loaded and not buffering.
+    #[allow(clippy::too_many_arguments, reason = "pure state step with explicit inputs for deterministic tests")]
+    pub fn step(
+        &mut self,
+        track: &str,
+        target_ms: i64,
+        duration_ms: Option<i64>,
+        host_playing: bool,
+        loaded: bool,
+        ready: bool,
+        now: Instant,
+    ) -> StartStep {
         let Some((t, aim, since, retries)) = self.active.as_mut() else { return StartStep::Follow };
         if t != track || !host_playing {
             // Another track, or the host paused: the paused path takes over.
             self.active = None;
             return StartStep::Follow;
         }
-        if now.duration_since(*since) > START_TIMEOUT {
+        if !loaded {
+            return StartStep::Wait;
+        }
+        let started = *since.get_or_insert(now);
+        if now.duration_since(started) > START_TIMEOUT {
             self.active = None;
             return StartStep::Play;
         }
+        let Some(a) = *aim else {
+            // Seek as soon as the stream is loaded instead of filling the
+            // buffer twice (once at 0:00 and again after the seek).
+            let to = clamp_start_ms(target_ms.max(0).saturating_add(START_LEAD_MS), duration_ms);
+            return StartStep::Seek(to);
+        };
         if !ready {
             return StartStep::Wait;
         }
-        let Some(a) = *aim else {
-            let to = target_ms.max(0).saturating_add(START_LEAD_MS);
-            return StartStep::Seek(to);
-        };
         // The host seeked (forwards past the aim, or backwards before where
         // it was when we aimed): aim again from where it is now.
         let missed = target_ms > a.saturating_add(START_MISSED_MS) || target_ms < a.saturating_sub(START_LEAD_MS + START_MISSED_MS);
         if missed && *retries < START_RETRIES {
-            let to = target_ms.max(0).saturating_add(START_LEAD_MS);
+            let to = clamp_start_ms(target_ms.max(0).saturating_add(START_LEAD_MS), duration_ms);
             return StartStep::Seek(to);
         }
         if target_ms >= a || missed {
@@ -975,13 +1132,151 @@ impl StartGate {
     }
 }
 
+/// Next track ids in the host's shared queue after the playing item, for background cache fills.
+pub fn upcoming_track_ids(limit: usize) -> Vec<String> {
+    let Some(g) = guest() else { return Vec::new() };
+    let entries = g.queue();
+    let playing = g.target(0).and_then(|t| t.item_id);
+    let start = playing.as_deref().and_then(|p| entries.iter().position(|e| e.item_id == p)).map_or(1, |i| i + 1);
+    entries.into_iter().skip(start).take(limit).map(|e| e.track_id).collect()
+}
+
+fn record_durations(g: &LiveGuest, tracks: &[crate::model::Track]) {
+    let durs: Vec<(String, i64)> = tracks
+        .iter()
+        .filter_map(|t| {
+            let ms = i64::try_from(t.duration().as_millis()).ok()?;
+            (ms > 0).then(|| (t.id().to_string(), ms))
+        })
+        .collect();
+    if !durs.is_empty() {
+        g.set_track_durations(durs);
+    }
+}
+
+const UPCOMING_RETRY: Duration = Duration::from_secs(5);
+
+fn refresh_upcoming_metadata() {
+    let Some(g) = guest() else { return };
+    let entries = g.queue();
+    let playing = g.target(0).and_then(|t| t.item_id);
+    let start = playing.as_deref().and_then(|p| entries.iter().position(|e| e.item_id == p)).unwrap_or(0);
+    let window: Vec<_> = entries.into_iter().skip(start).take(12).collect();
+    let key: Vec<String> = window.iter().map(|e| e.item_id.clone()).collect();
+    let window_changed = UPCOMING_DESIRED.with(|d| {
+        let mut d = d.borrow_mut();
+        if *d == key {
+            false
+        } else {
+            d.clone_from(&key);
+            true
+        }
+    });
+    if window_changed {
+        UPCOMING_GEN.with(|g| g.set(g.get().wrapping_add(1)));
+        UPCOMING_TRACKS.with(|t| {
+            let mut t = t.borrow_mut();
+            t.clear();
+            t.extend(window.iter().map(|e| e.track_id.clone()));
+        });
+    }
+    if UPCOMING_KEY.with(|k| *k.borrow() == key) {
+        return;
+    }
+    let mut missing = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut known = Vec::new();
+    let mut any_in_flight = false;
+    TRACK_CACHE.with(|c| {
+        let c = c.borrow();
+        UPCOMING_IN_FLIGHT.with(|f| {
+            let f = f.borrow();
+            for e in &window {
+                if let Some(t) = c.get(&e.track_id) {
+                    known.push(t.clone());
+                } else if f.contains(&e.track_id) {
+                    any_in_flight = true;
+                } else if seen.insert(e.track_id.clone()) {
+                    missing.push(e.track_id.clone());
+                }
+            }
+        });
+    });
+    record_durations(&g, &known);
+    if missing.is_empty() {
+        if !any_in_flight {
+            UPCOMING_KEY.with(|k| k.borrow_mut().clone_from(&key));
+            UPCOMING_FAILED_AT.with(|t| t.set(None));
+        }
+        return;
+    }
+    if UPCOMING_FAILED_AT.with(Cell::get).is_some_and(|at| at.elapsed() < UPCOMING_RETRY) {
+        return;
+    }
+    let req_gen = UPCOMING_GEN.with(Cell::get);
+    let sent = missing.clone();
+    UPCOMING_IN_FLIGHT.with(|f| f.borrow_mut().extend(sent.iter().cloned()));
+    let generation = current_generation();
+    glib::spawn_future_local(async move {
+        let res = crate::api::run(move || crate::service::get_tracks(&missing)).await;
+        if generation != current_generation() {
+            return;
+        }
+        UPCOMING_IN_FLIGHT.with(|f| {
+            let mut f = f.borrow_mut();
+            for id in &sent {
+                f.remove(id);
+            }
+        });
+        let latest = UPCOMING_GEN.with(Cell::get) == req_gen && UPCOMING_DESIRED.with(|d| *d.borrow() == key);
+        match res {
+            Ok(fetched) => {
+                if let Some(g) = guest() {
+                    record_durations(&g, &fetched);
+                }
+                let complete = fetched.len() == sent.len();
+                TRACK_CACHE.with(|c| {
+                    let mut c = c.borrow_mut();
+                    if latest && c.len() > 200 {
+                        UPCOMING_TRACKS.with(|keep| {
+                            let keep = keep.borrow();
+                            c.retain(|id, _| keep.contains(id));
+                        });
+                    }
+                    for t in fetched {
+                        c.insert(t.id().to_string(), t);
+                    }
+                });
+                if latest {
+                    if complete && !any_in_flight {
+                        UPCOMING_KEY.with(|k| *k.borrow_mut() = key);
+                        UPCOMING_FAILED_AT.with(|t| t.set(None));
+                    } else if !complete {
+                        UPCOMING_FAILED_AT.with(|t| t.set(Some(Instant::now())));
+                    }
+                }
+            }
+            Err(_) if latest => {
+                UPCOMING_FAILED_AT.with(|t| t.set(Some(Instant::now())));
+            }
+            Err(_) => {}
+        }
+    });
+}
+
 /// Fetches the host's track with the guest's own TIDAL session, then plays it
 /// only if the same session still wants it, honouring the host's pause.
 fn load_host_track(track: String, attempt: u64) {
     let generation = current_generation();
+    let cached = TRACK_CACHE.with(|c| c.borrow().get(&track).cloned());
     glib::spawn_future_local(async move {
-        let id = track.clone();
-        let r = crate::api::run(move || crate::service::get_track(&id)).await;
+        let r = match cached {
+            Some(t) => Ok(t),
+            None => {
+                let id = track.clone();
+                crate::api::run(move || crate::service::get_track(&id)).await
+            }
+        };
         if generation != current_generation() {
             return; // session ended or changed meanwhile; teardown reset the gate
         }
@@ -996,12 +1291,20 @@ fn load_host_track(track: String, attempt: u64) {
         }
         match r {
             Ok(t) => {
+                if let Some(g) = guest() {
+                    record_durations(&g, std::slice::from_ref(&t));
+                }
+                TRACK_CACHE.with(|c| {
+                    c.borrow_mut().insert(t.id().to_string(), t.clone());
+                });
+                // Start playbin directly in Paused so cached tracks never chirp,
+                // and queue Pause so the state machine sets `pause_on_start`
+                // and lands in Paused on StreamStart.
+                player::statemachine::start_paused(t.id());
                 player::play_track(t);
-                // Always load paused: a playing host is joined by an aligned
-                // start (see `StartGate`), never from 0:00 or a stale spot.
                 player::pause();
                 if want.is_some_and(|t| t.playing) {
-                    START.with(|s| s.borrow_mut().begin(&track, Instant::now()));
+                    START.with(|s| s.borrow_mut().begin(&track));
                 }
             }
             Err(e) => {
@@ -1052,6 +1355,20 @@ fn guest_tick() {
     };
     if player::current_track_id().as_deref() != Some(track.as_str()) {
         cancel_start_timer();
+        // Our copy ended slightly ahead of the host within drift tolerance: wait for the next track.
+        if player::current_track_id().is_none()
+            && ENDED_TRACK.with(|e| {
+                e.borrow()
+                    .as_ref()
+                    .is_some_and(|(id, dur)| id == &track && *dur > 0 && t.position_ms > 0 && t.position_ms >= dur - END_GUARD_MS.min(*dur / 2))
+            })
+        {
+            return;
+        }
+        if local_playing {
+            player::pause();
+        }
+        LAST_PAUSED_SEEK.with(RefCell::take);
         let started = LOADS.with(|l| {
             let mut l = l.borrow_mut();
             l.begin_while(&track, Instant::now(), ps.loading).then(|| l.attempt())
@@ -1061,8 +1378,10 @@ fn guest_tick() {
         }
         return;
     }
+    ENDED_TRACK.with(RefCell::take);
     LOADS.with(|l| l.borrow_mut().loaded());
-    let step = START.with(|s| s.borrow_mut().step(&track, t.position_ms, t.playing, !ps.loading && !ps.buffering, Instant::now()));
+    let duration_ms = Some(ms(ps.duration)).filter(|&d| d > 0);
+    let step = START.with(|s| s.borrow_mut().step(&track, t.position_ms, duration_ms, t.playing, !ps.loading, !ps.loading && !ps.buffering, Instant::now()));
     if step != StartStep::Wait {
         cancel_start_timer();
     }
@@ -1104,9 +1423,11 @@ fn guest_tick() {
     let actual = player::position().map(ms);
     if t.playing != local_playing {
         if t.playing {
+            LAST_PAUSED_SEEK.with(RefCell::take);
             // Resuming away from the host (it seeked while paused): move
-            // first, so the old spot is never heard.
-            if actual.is_some_and(|a| paused_needs_seek(t.position_ms, a)) {
+            // first, so the old spot is never heard; ignore small jitter so
+            // phone hosts' polling delay does not flush the buffer.
+            if actual.is_some_and(|a| (t.position_ms - a).abs() > HOST_JUMP_MS) {
                 let _ = player::seek_to_position(Duration::from_millis(u64::try_from(t.position_ms.max(0)).unwrap_or(0)), true);
             }
             player::play();
@@ -1117,11 +1438,13 @@ fn guest_tick() {
     }
     let Some(actual) = actual else { return };
     if !t.playing {
-        if paused_needs_seek(t.position_ms, actual) {
-            let _ = player::seek_to_position(Duration::from_millis(u64::try_from(t.position_ms.max(0)).unwrap_or(0)), true);
+        let already_sought = LAST_PAUSED_SEEK.with(|s| s.borrow().as_ref().is_some_and(|(id, pos)| id == &track && (pos - t.position_ms).abs() <= SEEK_MS));
+        if !already_sought && paused_needs_seek(t.position_ms, actual) && player::seek_to_position(Duration::from_millis(u64::try_from(t.position_ms.max(0)).unwrap_or(0)), true) {
+            LAST_PAUSED_SEEK.with(|s| *s.borrow_mut() = Some((track, t.position_ms)));
         }
         return;
     }
+    LAST_PAUSED_SEEK.with(RefCell::take);
     match g.correction(latency, actual) {
         // Core's policy: drift up to `TOLERANCE_MS` (a few seconds) is
         // deliberately left alone, larger errors and host seeks come as
@@ -1152,60 +1475,80 @@ mod tests {
         let t0 = Instant::now();
         let at = |s: u64| t0 + Duration::from_secs(s);
         let mut g = StartGate::default();
-        assert_eq!(g.step("t", 0, true, true, t0), StartStep::Follow);
-        g.begin("t", t0);
-        // Joining an iOS host already at 42 s: never start from 0:00.
-        assert_eq!(g.step("t", 42_000, true, false, t0), StartStep::Wait);
-        assert_eq!(g.step("t", 42_500, true, true, at(1)), StartStep::Seek(45_500));
+        assert_eq!(g.step("t", 0, Some(200_000), true, true, true, t0), StartStep::Follow);
+        g.begin("t");
+        // Joining an iOS host already at 42 s: waits while loading, then seeks
+        // immediately once loaded (even while still buffering) and waits for ready.
+        assert_eq!(g.step("t", 42_000, Some(200_000), true, false, false, t0), StartStep::Wait);
+        assert_eq!(g.step("t", 42_500, Some(200_000), true, true, false, at(1)), StartStep::Seek(45_500));
         g.confirm_seek(45_500);
-        assert_eq!(g.step("t", 43_500, true, true, at(2)), StartStep::Wait);
+        assert_eq!(g.step("t", 43_500, Some(200_000), true, true, false, at(2)), StartStep::Wait);
+        assert_eq!(g.step("t", 43_500, Some(200_000), true, true, true, at(2)), StartStep::Wait);
         assert_eq!(g.due_in(43_500), Some(Duration::from_secs(2)));
         assert_eq!(g.due_in(45_400), Some(Duration::from_millis(100)));
         assert_eq!(g.due_in(45_500), None);
-        assert_eq!(g.step("t", 45_500, true, true, at(3)), StartStep::Play);
+        assert_eq!(g.step("t", 45_500, Some(200_000), true, true, true, at(3)), StartStep::Play);
         assert!(!g.is_active());
-        assert_eq!(g.step("t", 46_000, true, true, at(4)), StartStep::Follow);
+        assert_eq!(g.step("t", 46_000, Some(200_000), true, true, true, at(4)), StartStep::Follow);
+    }
+
+    #[test]
+    fn aligned_start_clamps_near_eof_and_waits_for_slow_manifest() {
+        let t0 = Instant::now();
+        let mut g = StartGate::default();
+        g.begin("t");
+        // 16 s manifest fetch before loaded: timeout starts only once loaded,
+        // so the first loaded tick still positions the guest via Seek.
+        assert_eq!(g.step("t", 90_000, Some(200_000), true, false, false, t0), StartStep::Wait);
+        assert_eq!(g.step("t", 106_000, Some(200_000), true, true, false, t0 + Duration::from_secs(16)), StartStep::Seek(109_000));
+
+        // Joining in the last 3 s of a 200 s track clamps to duration - 1 s.
+        let mut g = StartGate::default();
+        g.begin("t");
+        assert_eq!(g.step("t", 198_500, Some(200_000), true, true, false, t0), StartStep::Seek(199_000));
+        g.confirm_seek(199_000);
+        assert_eq!(g.step("t", 199_000, Some(200_000), true, true, true, t0 + Duration::from_millis(500)), StartStep::Play);
     }
 
     #[test]
     fn aligned_start_reaims_after_a_host_seek_and_times_out() {
         let t0 = Instant::now();
         let mut g = StartGate::default();
-        g.begin("t", t0);
-        assert_eq!(g.step("t", 0, true, true, t0), StartStep::Seek(START_LEAD_MS));
+        g.begin("t");
+        assert_eq!(g.step("t", 0, None, true, true, true, t0), StartStep::Seek(START_LEAD_MS));
         g.confirm_seek(START_LEAD_MS);
-        assert_eq!(g.step("t", 90_000, true, true, t0), StartStep::Seek(90_000 + START_LEAD_MS));
+        assert_eq!(g.step("t", 90_000, None, true, true, true, t0), StartStep::Seek(90_000 + START_LEAD_MS));
         g.confirm_seek(90_000 + START_LEAD_MS);
-        assert_eq!(g.step("t", 91_000, true, false, t0 + START_TIMEOUT + Duration::from_secs(1)), StartStep::Play);
+        assert_eq!(g.step("t", 91_000, None, true, true, false, t0 + START_TIMEOUT + Duration::from_secs(1)), StartStep::Play);
         // Backwards host seek re-aims too; extreme positions do not overflow.
         let mut g = StartGate::default();
-        g.begin("t", t0);
-        assert_eq!(g.step("t", 90_000, true, true, t0), StartStep::Seek(93_000));
+        g.begin("t");
+        assert_eq!(g.step("t", 90_000, None, true, true, true, t0), StartStep::Seek(93_000));
         g.confirm_seek(93_000);
-        assert_eq!(g.step("t", 10_000, true, true, t0), StartStep::Seek(13_000));
+        assert_eq!(g.step("t", 10_000, None, true, true, true, t0), StartStep::Seek(13_000));
         g.confirm_seek(13_000);
         let mut g = StartGate::default();
-        g.begin("t", t0);
-        assert_eq!(g.step("t", i64::MAX, true, true, t0), StartStep::Seek(i64::MAX));
+        g.begin("t");
+        assert_eq!(g.step("t", i64::MAX, None, true, true, true, t0), StartStep::Seek(i64::MAX));
     }
 
     #[test]
     fn aligned_start_retries_when_seek_fails() {
         let t0 = Instant::now();
         let mut g = StartGate::default();
-        g.begin("t", t0);
+        g.begin("t");
         // Pipeline refused the seek: aim is not committed and next tick retries.
-        assert_eq!(g.step("t", 40_000, true, true, t0), StartStep::Seek(43_000));
+        assert_eq!(g.step("t", 40_000, None, true, true, true, t0), StartStep::Seek(43_000));
         assert_eq!(g.due_in(40_000), None);
-        assert_eq!(g.step("t", 40_250, true, true, t0 + GUEST_TICK), StartStep::Seek(43_250));
+        assert_eq!(g.step("t", 40_250, None, true, true, true, t0 + GUEST_TICK), StartStep::Seek(43_250));
         g.confirm_seek(43_250);
-        assert_eq!(g.step("t", 41_000, true, true, t0 + Duration::from_secs(1)), StartStep::Wait);
+        assert_eq!(g.step("t", 41_000, None, true, true, true, t0 + Duration::from_secs(1)), StartStep::Wait);
 
         // Failed re-aim seek does not burn retries or commit the new aim.
-        assert_eq!(g.step("t", 90_000, true, true, t0 + Duration::from_secs(2)), StartStep::Seek(93_000));
-        assert_eq!(g.step("t", 90_250, true, true, t0 + Duration::from_secs(2) + GUEST_TICK), StartStep::Seek(93_250));
+        assert_eq!(g.step("t", 90_000, None, true, true, true, t0 + Duration::from_secs(2)), StartStep::Seek(93_000));
+        assert_eq!(g.step("t", 90_250, None, true, true, true, t0 + Duration::from_secs(2) + GUEST_TICK), StartStep::Seek(93_250));
         g.confirm_seek(93_250);
-        assert_eq!(g.step("t", 93_250, true, true, t0 + Duration::from_secs(5)), StartStep::Play);
+        assert_eq!(g.step("t", 93_250, None, true, true, true, t0 + Duration::from_secs(5)), StartStep::Play);
     }
 
     #[test]
@@ -1235,10 +1578,10 @@ mod tests {
     fn aligned_start_yields_to_pause_and_track_change() {
         let t0 = Instant::now();
         let mut g = StartGate::default();
-        g.begin("t", t0);
-        assert_eq!(g.step("u", 0, true, true, t0), StartStep::Follow);
-        g.begin("t", t0);
-        assert_eq!(g.step("t", 0, false, true, t0), StartStep::Follow);
+        g.begin("t");
+        assert_eq!(g.step("u", 0, None, true, true, true, t0), StartStep::Follow);
+        g.begin("t");
+        assert_eq!(g.step("t", 0, None, false, true, true, t0), StartStep::Follow);
     }
 
     #[test]

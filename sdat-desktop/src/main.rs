@@ -8,6 +8,7 @@
 
 mod api;
 mod cache;
+mod connectivity;
 mod diagnostics;
 mod handoff;
 mod imgutil;
@@ -98,6 +99,8 @@ fn main() -> glib::ExitCode {
     // otherwise derive it from the new app ID and miss them.
     app.set_resource_base_path(Some("/dev/dergs/Tonearm"));
     app.connect_startup(|_| {
+        connectivity::init();
+        live::init();
         ui::components::tracklist_header::init();
         ui::components::sidebar::player_view::init();
         ui::components::sidebar::lyrics::init();

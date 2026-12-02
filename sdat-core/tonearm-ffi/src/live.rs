@@ -65,6 +65,7 @@ fn to_core(c: LiveCommand) -> GuestCommand {
 #[derive(Debug, Clone, uniffi::Enum)]
 pub enum LiveUpdate {
     Guests { guests: Vec<LiveGuestInfo> },
+    PeersUnreachable { unreachable: bool },
     Joined { host_name: String },
     QueueChanged,
     PlaybackChanged,
@@ -166,6 +167,7 @@ impl LiveListener for Bridge {
                 return;
             }
             LiveEvent::Guests(g) => LiveUpdate::Guests { guests: g.into_iter().map(|g| LiveGuestInfo { peer: g.peer, name: g.name }).collect() },
+            LiveEvent::PeersUnreachable(unreachable) => LiveUpdate::PeersUnreachable { unreachable },
             LiveEvent::Reconnecting => LiveUpdate::Reconnecting,
             LiveEvent::Guest(GuestEvent::Joined { host_name }) => LiveUpdate::Joined { host_name },
             LiveEvent::Guest(GuestEvent::QueueChanged) => LiveUpdate::QueueChanged,
@@ -209,6 +211,9 @@ impl LiveHost {
     }
     pub fn guests(&self) -> Vec<LiveGuestInfo> {
         self.0.guests().into_iter().map(|g| LiveGuestInfo { peer: g.peer, name: g.name }).collect()
+    }
+    pub fn peers_unreachable(&self) -> bool {
+        self.0.peers_unreachable()
     }
     /// Replaces the shared queue (max 500); returns one entry id per track.
     pub fn set_queue(&self, track_ids: Vec<String>) -> Result<Vec<String>, FfiError> {
@@ -261,6 +266,10 @@ impl LiveHost {
     pub fn play_next_offset(&self, track_ids: Vec<String>) -> u32 {
         u32::try_from(self.0.play_next_offset(&track_ids)).unwrap_or(u32::MAX)
     }
+    /// Notifies iroh that network interfaces changed (cellular handover, tunnel exit).
+    pub fn network_change(&self) {
+        self.0.network_change();
+    }
     pub fn end(&self) {
         self.0.end();
     }
@@ -270,6 +279,12 @@ impl LiveHost {
 pub struct LiveQueueEntry {
     pub item_id: String,
     pub track_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LiveTrackDuration {
+    pub track_id: String,
+    pub duration_ms: i64,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -318,6 +333,11 @@ impl LiveGuest {
     pub fn queue_track_ids(&self) -> Vec<String> {
         self.0.queue().into_iter().map(|i| i.track_id).collect()
     }
+    /// Supplies known track durations (ms) so `target` can advance through the
+    /// shared queue while the host is unreachable (e.g. inside a tunnel).
+    pub fn set_track_durations(&self, durations: Vec<LiveTrackDuration>) {
+        self.0.set_track_durations(durations.into_iter().map(|d| (d.track_id, d.duration_ms)).collect());
+    }
     /// Where the player should be now; `None` until synced.
     pub fn target(&self, latency_ms: i64) -> Option<LiveTarget> {
         self.0.target(latency_ms).map(|t| LiveTarget { item_id: t.item_id, track_id: t.track_id, position_ms: t.position_ms, playing: t.playing })
@@ -362,6 +382,10 @@ impl LiveGuest {
     /// Asks the host to play these tracks next; `false` if it was not sent.
     pub fn send_play_next(&self, track_ids: Vec<String>) -> bool {
         self.0.send_play_next(track_ids)
+    }
+    /// Notifies iroh of a network interface change and wakes reconnect backoff.
+    pub fn network_change(&self) {
+        self.0.network_change();
     }
     pub fn leave(&self) {
         self.0.leave();

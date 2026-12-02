@@ -37,8 +37,8 @@ static DEMUXER: Mutex<Option<glib::WeakRef<gst::Element>>> = Mutex::new(None);
 
 thread_local! {
     static PENDING: Cell<bool> = const { Cell::new(false) };
-    /// The next track when the fills were last planned: a queue edit that changes it plans again.
-    static PLANNED_NEXT: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Upcoming tracks when the fills were last planned: a queue edit that changes them plans again.
+    static PLANNED_NEXT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 pub fn init() {
@@ -183,17 +183,21 @@ pub fn on_playback_state(s: &PlaybackState) {
     if !has_headroom(s) {
         return;
     }
-    // With shuffle, each peek past the end of the queue draws a new track: there is no next one to fill.
-    let wraps_shuffled = |s: GaplessSource| matches!(s, GaplessSource::BaseQueue { rewound: true }) && shuffle_state_changed().get();
-    let next = peek_gapless().filter(|e| !wraps_shuffled(e.source)).map(|e| e.track.id().to_owned());
+    let next: Vec<String> = if crate::live::is_guest() {
+        crate::live::upcoming_track_ids(3)
+    } else {
+        // With shuffle, each peek past the end of the queue draws a new track: there is no next one to fill.
+        let wraps_shuffled = |s: GaplessSource| matches!(s, GaplessSource::BaseQueue { rewound: true }) && shuffle_state_changed().get();
+        peek_gapless().filter(|e| !wraps_shuffled(e.source)).map(|e| e.track.id().to_owned()).into_iter().collect()
+    };
     if !PENDING.get() && PLANNED_NEXT.with(|n| *n.borrow() == next) {
         return;
     }
     PENDING.set(false);
-    PLANNED_NEXT.set(next.clone());
+    PLANNED_NEXT.with(|n| n.borrow_mut().clone_from(&next));
     let current = track_changed().with(|t| t.as_ref().map(|e| e.track.id().to_owned()));
-    let mut tracks: Vec<String> = next.into_iter().chain(current).collect();
-    tracks.dedup();
+    let mut seen = std::collections::HashSet::new();
+    let tracks: Vec<String> = next.into_iter().chain(current).filter(|id| seen.insert(id.clone())).collect();
     // The new plan first, so the worker begins no fill of the old one after the cancels below.
     let mut p = PLAN.lock().unwrap_or_else(PoisonError::into_inner);
     p.generation += 1;

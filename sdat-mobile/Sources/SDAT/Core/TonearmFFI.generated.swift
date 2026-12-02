@@ -2937,6 +2937,11 @@ public protocol LiveGuestProtocol: AnyObject, Sendable {
     func leave() 
     
     /**
+     * Notifies iroh of a network interface change and wakes reconnect backoff.
+     */
+    func networkChange() 
+    
+    /**
      * Shared queue in order; `item_id` matches [`LiveTarget::item_id`], so
      * repeated tracks can be told apart.
      */
@@ -2968,6 +2973,12 @@ public protocol LiveGuestProtocol: AnyObject, Sendable {
      * API compatibility.
      */
     func setSeekOnly(on: Bool) 
+    
+    /**
+     * Supplies known track durations (ms) so `target` can advance through the
+     * shared queue while the host is unreachable (e.g. inside a tunnel).
+     */
+    func setTrackDurations(durations: [LiveTrackDuration]) 
     
     /**
      * Where the player should be now; `None` until synced.
@@ -3129,6 +3140,17 @@ open func leave()  {try! rustCall() {
 }
     
     /**
+     * Notifies iroh of a network interface change and wakes reconnect backoff.
+     */
+open func networkChange()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_method_liveguest_network_change(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * Shared queue in order; `item_id` matches [`LiveTarget::item_id`], so
      * repeated tracks can be told apart.
      */
@@ -3201,6 +3223,19 @@ open func setSeekOnly(on: Bool)  {try! rustCall() {
     uniffi_tonearm_ffi_fn_method_liveguest_set_seek_only(
             self.uniffiCloneHandle(),
         FfiConverterBool.lower(on),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Supplies known track durations (ms) so `target` can advance through the
+     * shared queue while the host is unreachable (e.g. inside a tunnel).
+     */
+open func setTrackDurations(durations: [LiveTrackDuration])  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_method_liveguest_set_track_durations(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceTypeLiveTrackDuration.lower(durations),uniffiCallStatus
     )
 }
 }
@@ -3283,6 +3318,13 @@ public protocol LiveHostProtocol: AnyObject, Sendable {
      * `sdat://join/...`, for the QR code.
      */
     func inviteUrl()  -> String
+    
+    /**
+     * Notifies iroh that network interfaces changed (cellular handover, tunnel exit).
+     */
+    func networkChange() 
+    
+    func peersUnreachable()  -> Bool
     
     /**
      * Offset after the playing entry at which to insert these guest Play
@@ -3433,6 +3475,26 @@ open func inviteUrl() -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_tonearm_ffi_fn_method_livehost_invite_url(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Notifies iroh that network interfaces changed (cellular handover, tunnel exit).
+     */
+open func networkChange()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_method_livehost_network_change(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+open func peersUnreachable() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_method_livehost_peers_unreachable(
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
@@ -4453,6 +4515,11 @@ public protocol TokenStore: AnyObject, Sendable {
      */
     func userId()  -> String?
     
+    /**
+     * Both fields from the same stored session.
+     */
+    func credentials()  -> LoginTokens?
+    
 }
 /**
  * Credentials kept by the app (Keychain). Read on every request.
@@ -4534,6 +4601,18 @@ open func userId() -> String?  {
 })
 }
     
+    /**
+     * Both fields from the same stored session.
+     */
+open func credentials() -> LoginTokens?  {
+    return try!  FfiConverterOptionTypeLoginTokens.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_method_tokenstore_credentials(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
 
     
 }
@@ -4600,6 +4679,28 @@ fileprivate struct UniffiCallbackInterfaceTokenStore {
 
             
             let writeReturn = { uniffiOutReturn.pointee = FfiConverterOptionString.lower($0) }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        credentials: { (
+            uniffiHandle: UInt64,
+            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> LoginTokens? in
+                guard let uniffiObj = try? FfiConverterTypeTokenStore.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.credentials(
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterOptionTypeLoginTokens.lower($0) }
             uniffiTraitInterfaceCall(
                 callStatus: uniffiCallStatus,
                 makeCall: makeCall,
@@ -7903,6 +8004,60 @@ public func FfiConverterTypeLiveTarget_lower(_ value: LiveTarget) -> RustBuffer 
 }
 
 
+public struct LiveTrackDuration: Equatable, Hashable {
+    public var trackId: String
+    public var durationMs: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(trackId: String, durationMs: Int64) {
+        self.trackId = trackId
+        self.durationMs = durationMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveTrackDuration: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveTrackDuration: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveTrackDuration {
+        return
+            try LiveTrackDuration(
+                trackId: FfiConverterString.read(from: &buf), 
+                durationMs: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveTrackDuration, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.trackId, into: &buf)
+        FfiConverterInt64.write(value.durationMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveTrackDuration_lift(_ buf: RustBuffer) throws -> LiveTrackDuration {
+    return try FfiConverterTypeLiveTrackDuration.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveTrackDuration_lower(_ value: LiveTrackDuration) -> RustBuffer {
+    return FfiConverterTypeLiveTrackDuration.lower(value)
+}
+
+
 /**
  * Tokens to store in the Keychain after a successful login.
  */
@@ -8914,6 +9069,64 @@ public func FfiConverterTypeSearchResults_lift(_ buf: RustBuffer) throws -> Sear
 #endif
 public func FfiConverterTypeSearchResults_lower(_ value: SearchResults) -> RustBuffer {
     return FfiConverterTypeSearchResults.lower(value)
+}
+
+
+public struct ServiceHealth: Equatable, Hashable {
+    public var tidalOffline: Bool
+    public var lastfmOffline: Bool
+    public var listenbrainzOffline: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(tidalOffline: Bool, lastfmOffline: Bool, listenbrainzOffline: Bool) {
+        self.tidalOffline = tidalOffline
+        self.lastfmOffline = lastfmOffline
+        self.listenbrainzOffline = listenbrainzOffline
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ServiceHealth: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeServiceHealth: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ServiceHealth {
+        return
+            try ServiceHealth(
+                tidalOffline: FfiConverterBool.read(from: &buf), 
+                lastfmOffline: FfiConverterBool.read(from: &buf), 
+                listenbrainzOffline: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ServiceHealth, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.tidalOffline, into: &buf)
+        FfiConverterBool.write(value.lastfmOffline, into: &buf)
+        FfiConverterBool.write(value.listenbrainzOffline, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeServiceHealth_lift(_ buf: RustBuffer) throws -> ServiceHealth {
+    return try FfiConverterTypeServiceHealth.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeServiceHealth_lower(_ value: ServiceHealth) -> RustBuffer {
+    return FfiConverterTypeServiceHealth.lower(value)
 }
 
 
@@ -11304,6 +11517,8 @@ public enum LiveUpdate: Equatable, Hashable {
     
     case guests(guests: [LiveGuestInfo]
     )
+    case peersUnreachable(unreachable: Bool
+    )
     case joined(hostName: String
     )
     case queueChanged
@@ -11335,16 +11550,19 @@ public struct FfiConverterTypeLiveUpdate: FfiConverterRustBuffer {
         case 1: return .guests(guests: try FfiConverterSequenceTypeLiveGuestInfo.read(from: &buf)
         )
         
-        case 2: return .joined(hostName: try FfiConverterString.read(from: &buf)
+        case 2: return .peersUnreachable(unreachable: try FfiConverterBool.read(from: &buf)
         )
         
-        case 3: return .queueChanged
+        case 3: return .joined(hostName: try FfiConverterString.read(from: &buf)
+        )
         
-        case 4: return .playbackChanged
+        case 4: return .queueChanged
         
-        case 5: return .reconnecting
+        case 5: return .playbackChanged
         
-        case 6: return .ended(reason: try FfiConverterTypeLiveEnd.read(from: &buf)
+        case 6: return .reconnecting
+        
+        case 7: return .ended(reason: try FfiConverterTypeLiveEnd.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -11360,25 +11578,30 @@ public struct FfiConverterTypeLiveUpdate: FfiConverterRustBuffer {
             FfiConverterSequenceTypeLiveGuestInfo.write(guests, into: &buf)
             
         
-        case let .joined(hostName):
+        case let .peersUnreachable(unreachable):
             writeInt(&buf, Int32(2))
+            FfiConverterBool.write(unreachable, into: &buf)
+            
+        
+        case let .joined(hostName):
+            writeInt(&buf, Int32(3))
             FfiConverterString.write(hostName, into: &buf)
             
         
         case .queueChanged:
-            writeInt(&buf, Int32(3))
-        
-        
-        case .playbackChanged:
             writeInt(&buf, Int32(4))
         
         
-        case .reconnecting:
+        case .playbackChanged:
             writeInt(&buf, Int32(5))
         
         
-        case let .ended(reason):
+        case .reconnecting:
             writeInt(&buf, Int32(6))
+        
+        
+        case let .ended(reason):
+            writeInt(&buf, Int32(7))
             FfiConverterTypeLiveEnd.write(reason, into: &buf)
             
         }
@@ -12822,6 +13045,30 @@ fileprivate struct FfiConverterOptionTypeLiveTarget: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeLoginTokens: FfiConverterRustBuffer {
+    typealias SwiftType = LoginTokens?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLoginTokens.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLoginTokens.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeLyrics: FfiConverterRustBuffer {
     typealias SwiftType = Lyrics?
 
@@ -13539,6 +13786,31 @@ fileprivate struct FfiConverterSequenceTypeLiveQueueEntry: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeLiveTrackDuration: FfiConverterRustBuffer {
+    typealias SwiftType = [LiveTrackDuration]
+
+    public static func write(_ value: [LiveTrackDuration], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLiveTrackDuration.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LiveTrackDuration] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LiveTrackDuration]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLiveTrackDuration.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeMix: FfiConverterRustBuffer {
     typealias SwiftType = [Mix]
 
@@ -14231,6 +14503,25 @@ public func diagVerbose() -> Bool  {
 })
 }
 /**
+ * Clears stale service-offline flags when OS connectivity comes back.
+ */
+public func resetServiceHealth()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_func_reset_service_health(uniffiCallStatus
+    )
+}
+}
+/**
+ * Current reachability of external services from the core's latest HTTP attempts.
+ */
+public func serviceHealth() -> ServiceHealth  {
+    return try!  FfiConverterTypeServiceHealth_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_func_service_health(uniffiCallStatus
+    )
+})
+}
+/**
  * A new random installation key (UUID) to keep in the app's settings.
  */
 public func handoffNewInstallationKey() -> String  {
@@ -14664,6 +14955,20 @@ public func track(id: String)async throws  -> Track  {
             completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
             freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
             liftFunc: FfiConverterTypeTrack_lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+public func tracksByIds(ids: [String])async throws  -> [Track]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_func_tracks_by_ids(FfiConverterSequenceString.lower(ids)
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeTrack.lift,
             errorHandler: FfiConverterTypeFfiError_lift
         )
 }
@@ -15149,6 +15454,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_func_diag_verbose() != 55013) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_tonearm_ffi_checksum_func_reset_service_health() != 4704) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_service_health() != 46134) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_tonearm_ffi_checksum_func_handoff_new_installation_key() != 5680) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -15246,6 +15557,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_track() != 25541) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_tracks_by_ids() != 6300) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_update_playlist() != 1769) {
@@ -15350,6 +15664,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_method_tokenstore_user_id() != 31558) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_tonearm_ffi_checksum_method_tokenstore_credentials() != 36128) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_tonearm_ffi_checksum_method_diagsink_on_event() != 11663) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -15434,6 +15751,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_method_liveguest_leave() != 12374) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_tonearm_ffi_checksum_method_liveguest_network_change() != 49064) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_tonearm_ffi_checksum_method_liveguest_queue() != 19799) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -15452,6 +15772,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_method_liveguest_set_seek_only() != 26510) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_tonearm_ffi_checksum_method_liveguest_set_track_durations() != 59831) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_tonearm_ffi_checksum_method_liveguest_target() != 15389) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -15465,6 +15788,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_livehost_invite_url() != 60222) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_method_livehost_network_change() != 61116) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_method_livehost_peers_unreachable() != 44756) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_livehost_play_next_offset() != 29675) {

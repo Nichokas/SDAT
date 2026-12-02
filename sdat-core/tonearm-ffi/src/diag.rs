@@ -62,6 +62,30 @@ impl From<&core::Event> for DiagEvent {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct ServiceHealth {
+    pub tidal_offline: bool,
+    pub lastfm_offline: bool,
+    pub listenbrainz_offline: bool,
+}
+
+/// Current reachability of external services from the core's latest HTTP attempts.
+#[uniffi::export]
+pub fn service_health() -> ServiceHealth {
+    let h = core::service_health();
+    ServiceHealth {
+        tidal_offline: h.tidal_offline,
+        lastfm_offline: h.lastfm_offline,
+        listenbrainz_offline: h.listenbrainz_offline,
+    }
+}
+
+/// Clears stale service-offline flags when OS connectivity comes back.
+#[uniffi::export]
+pub fn reset_service_health() {
+    core::reset_service_health();
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum DiagNetCategory {
     Tidal,

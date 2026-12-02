@@ -3,7 +3,7 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use tonearm_core::auth::{self, TokenStore};
+use tonearm_core::auth::{self, TokenStore, UserCredentials};
 use tonearm_core::config::{self, Config};
 use tonearm_core::state;
 
@@ -24,8 +24,9 @@ impl TokenStore for SwitchableAccount {
     fn has_refresh_token(&self) -> bool {
         !self.user_id().is_empty()
     }
-    fn get_refresh_token(&self) -> String {
-        format!("refresh-{}", self.user_id())
+    fn credentials(&self) -> Option<UserCredentials> {
+        let user_id = self.user_id();
+        (!user_id.is_empty()).then(|| UserCredentials { refresh_token: format!("refresh-{user_id}"), user_id })
     }
     fn user_id(&self) -> String {
         self.0.lock().expect("account lock").clone()

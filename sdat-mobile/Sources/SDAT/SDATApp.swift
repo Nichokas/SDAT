@@ -4,6 +4,8 @@ import SwiftUI
 struct SDATApp: App {
     // First, so the diagnostics log starts before the other singletons do any work.
     @State private var diagnostics = Diagnostics.shared
+    // Watched from launch, not only during Listen Together, for the offline indicators.
+    @State private var connectivity = Connectivity.shared
     @State private var session = Session.shared
     @State private var prefs = Preferences.shared
     @State private var boot = Boot.shared

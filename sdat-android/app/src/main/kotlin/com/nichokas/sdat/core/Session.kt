@@ -34,6 +34,12 @@ class Session(context: Context) : TokenStore {
         get() = picture.value
         set(url) { picture.value = url; prefs.edit { putString(PICTURE, url) } }
 
+    override fun credentials(): LoginTokens? {
+        val session = prefs.all
+        val refresh = (session[REFRESH] as? String)?.let(Vault::decrypt) ?: return null
+        return LoginTokens(refresh, session[USER] as? String ?: "")
+    }
+
     override fun refreshToken(): String? = prefs.getString(REFRESH, null)?.let(Vault::decrypt)
 
     override fun userId(): String? = prefs.getString(USER, null)
