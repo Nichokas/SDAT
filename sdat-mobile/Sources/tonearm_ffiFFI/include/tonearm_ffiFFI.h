@@ -1401,32 +1401,38 @@ int8_t uniffi_tonearm_ffi_fn_func_should_scrobble(uint64_t listened_secs, uint32
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_LEADERBOARD
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_LEADERBOARD
-uint64_t uniffi_tonearm_ffi_fn_func_lastfm_leaderboard(RustBuffer user, RustBuffer period
+uint64_t uniffi_tonearm_ffi_fn_func_lastfm_leaderboard(uint64_t generation, RustBuffer user, RustBuffer period
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_DECADES
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_DECADES
-uint64_t uniffi_tonearm_ffi_fn_func_lastfm_stats_decades(RustBuffer user, RustBuffer period
+uint64_t uniffi_tonearm_ffi_fn_func_lastfm_stats_decades(uint64_t generation, RustBuffer user, RustBuffer period
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_DISCOVERY
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_DISCOVERY
-uint64_t uniffi_tonearm_ffi_fn_func_lastfm_stats_discovery(RustBuffer user, RustBuffer period
+uint64_t uniffi_tonearm_ffi_fn_func_lastfm_stats_discovery(uint64_t generation, RustBuffer user, RustBuffer period
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_GENERATION
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_GENERATION
+uint64_t uniffi_tonearm_ffi_fn_func_lastfm_stats_generation(RustCallStatus *_Nonnull out_status
+    
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_GENRES
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_GENRES
-uint64_t uniffi_tonearm_ffi_fn_func_lastfm_stats_genres(RustBuffer user, RustBuffer period
+uint64_t uniffi_tonearm_ffi_fn_func_lastfm_stats_genres(uint64_t generation, RustBuffer user, RustBuffer period
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_LISTENING
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_LISTENING
-uint64_t uniffi_tonearm_ffi_fn_func_lastfm_stats_listening(RustBuffer user, RustBuffer period
+uint64_t uniffi_tonearm_ffi_fn_func_lastfm_stats_listening(uint64_t generation, RustBuffer user, RustBuffer period
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_MAINSTREAM
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_MAINSTREAM
-uint64_t uniffi_tonearm_ffi_fn_func_lastfm_stats_mainstream(RustBuffer user, RustBuffer period
+uint64_t uniffi_tonearm_ffi_fn_func_lastfm_stats_mainstream(uint64_t generation, RustBuffer user, RustBuffer period
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_OPEN
@@ -1436,7 +1442,7 @@ void uniffi_tonearm_ffi_fn_func_lastfm_stats_open(RustBuffer path, RustCallStatu
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_OVERVIEW
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LASTFM_STATS_OVERVIEW
-uint64_t uniffi_tonearm_ffi_fn_func_lastfm_stats_overview(RustBuffer user, RustBuffer period
+uint64_t uniffi_tonearm_ffi_fn_func_lastfm_stats_overview(uint64_t generation, RustBuffer user, RustBuffer period
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LIBRARY_TRANSFER
@@ -2175,6 +2181,12 @@ uint16_t uniffi_tonearm_ffi_checksum_func_lastfm_stats_decades(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_STATS_DISCOVERY
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_STATS_DISCOVERY
 uint16_t uniffi_tonearm_ffi_checksum_func_lastfm_stats_discovery(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_STATS_GENERATION
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LASTFM_STATS_GENERATION
+uint16_t uniffi_tonearm_ffi_checksum_func_lastfm_stats_generation(void
     
 );
 #endif

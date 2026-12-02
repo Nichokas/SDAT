@@ -10,7 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::fetch::{AlbumInfo, ArtistInfo, Chart, ChartKind, Key, TrackInfo};
 use super::{Decade, Discovery, Genres, Listening, Mainstream, Overview, Range};
-use crate::error::CoreResult;
+use crate::error::{CoreError, CoreResult};
 use crate::scrobbling::now_unix;
 
 /// Days since 1970.
@@ -115,10 +115,12 @@ struct Calls {
 }
 
 impl Calls {
-    /// Returns what [`Self::end`] takes.
-    const fn start(&mut self) -> u64 {
+    const fn start(&mut self, generation: u64) -> bool {
+        if generation != self.forgets {
+            return false;
+        }
         self.current += 1;
-        self.forgets
+        true
     }
 
     const fn end(&mut self, started: u64) {
@@ -232,6 +234,11 @@ pub fn forget() {
     }
 }
 
+/// Capture before scheduling a stats load so it cannot start in a different account session.
+pub fn generation() -> u64 {
+    store().calls.forgets
+}
+
 /// Ends the call in [`Drop`], so a panic does not leave it stale and stop caching for good.
 struct Call(u64);
 
@@ -243,9 +250,12 @@ impl Drop for Call {
 
 /// Runs `f` as one stats call, then saves what it fetched, which helps the next launch even when `f` failed part of the
 /// way.
-pub fn call<V>(f: impl FnOnce() -> CoreResult<V>) -> CoreResult<V> {
+pub fn call<V>(generation: u64, f: impl FnOnce() -> CoreResult<V>) -> CoreResult<V> {
+    if !store().calls.start(generation) {
+        return Err(CoreError::Cancelled("account changed while loading Last.fm stats".into()));
+    }
     let v = {
-        let _call = Call(store().calls.start());
+        let _call = Call(generation);
         f()
     };
     store().save();
@@ -392,7 +402,7 @@ pub mod tests {
     /// What the next account finds: its own answers in the file, and nothing of the previous one there or in memory.
     fn assert_nothing_left_for_the_next_account(app: &App) {
         assert_eq!(get(|c| &mut c.artists, &"mira lane".to_string()), None);
-        mainstream("leo", THIS_WEEK).expect("the next account's mainstream");
+        mainstream(generation(), "leo", THIS_WEEK).expect("the next account's mainstream");
         assert!(app.saved().contains("leo"));
         assert!(!app.saved().contains("mira lane"), "{}", app.saved());
     }
@@ -400,8 +410,43 @@ pub mod tests {
     #[test]
     fn an_overview_that_outlasts_a_sign_out_leaves_nothing_for_the_next_account() {
         let app = App::new(one_artist(forget));
-        overview("maya", THIS_WEEK).expect("overview");
+        overview(generation(), "maya", THIS_WEEK).expect("overview");
         assert_nothing_left_for_the_next_account(&app);
+    }
+
+    #[test]
+    fn a_section_queued_before_sign_out_never_fetches_or_recreates_the_cache() {
+        let lastfm = one_artist(|| ());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let app = App::new({
+            let calls = Arc::clone(&calls);
+            move |method, params| {
+                calls.fetch_add(1, Relaxed);
+                lastfm(method, params)
+            }
+        });
+        let old_generation = generation();
+        overview(old_generation, "maya", LONG_AGO).expect("old account overview");
+        assert!(app.saved().contains("maya"));
+
+        let queued = Barrier::new(2);
+        std::thread::scope(|s| {
+            let worker = s.spawn(|| {
+                queued.wait();
+                mainstream(old_generation, "maya", LONG_AGO)
+            });
+            forget();
+            calls.store(0, Relaxed);
+            queued.wait();
+            assert!(matches!(worker.join().expect("stats worker"), Err(CoreError::Cancelled(_))));
+        });
+        assert_eq!(calls.load(Relaxed), 0);
+        assert!(app.left().is_empty());
+
+        mainstream(generation(), "leo", LONG_AGO).expect("new account mainstream");
+        let saved = app.saved();
+        assert!(saved.contains("leo"));
+        assert!(!saved.contains("maya"), "{saved}");
     }
 
     #[test]
@@ -412,7 +457,7 @@ pub mod tests {
             json!({})
         });
         let charts = || {
-            overview("maya", LONG_AGO).expect("overview");
+            overview(generation(), "maya", LONG_AGO).expect("overview");
             CHARTS.swap(0, Relaxed)
         };
         assert_eq!([charts(), charts()], [2, 0]);
@@ -423,7 +468,7 @@ pub mod tests {
     #[test]
     fn a_sign_out_before_the_file_is_read_deletes_it() {
         let app = App::new(one_artist(|| ()));
-        overview("maya", THIS_WEEK).expect("overview");
+        overview(generation(), "maya", THIS_WEEK).expect("overview");
         app.relaunch();
         forget();
         assert_eq!(app.left(), Vec::<std::ffi::OsString>::new());
@@ -433,7 +478,7 @@ pub mod tests {
     #[test]
     fn a_sign_out_before_open_deletes_the_file() {
         let app = App::new(one_artist(|| ()));
-        overview("maya", THIS_WEEK).expect("overview");
+        overview(generation(), "maya", THIS_WEEK).expect("overview");
         *store() = Store::new();
         forget();
         open(app.file());
@@ -451,7 +496,7 @@ pub mod tests {
             let called = Barrier::new(2);
             std::thread::scope(|s| {
                 let saving = s.spawn(|| {
-                    call(|| {
+                    call(generation(), || {
                         called.wait();
                         Ok(())
                     })
@@ -468,7 +513,7 @@ pub mod tests {
     #[test]
     fn a_sign_out_deletes_what_a_killed_save_left() {
         let app = App::new(one_artist(|| ()));
-        overview("maya", THIS_WEEK).expect("overview");
+        overview(generation(), "maya", THIS_WEEK).expect("overview");
         fs::copy(app.file(), app.file().with_extension("tmp")).expect("a save killed before its rename");
         forget();
         assert_eq!(app.left(), Vec::<std::ffi::OsString>::new());
@@ -481,15 +526,15 @@ pub mod tests {
             insert(|c| &mut c.artists, name.to_string(), None, KEEP_DAYS);
             get(|c| &mut c.artists, &name.to_string()).is_some()
         };
-        call(|| {
-            call(|| {
+        call(generation(), || {
+            call(generation(), || {
                 assert!(kept("before the sign-out"));
                 forget();
                 Ok(())
             })?;
             assert!(!kept("one of two old calls has ended"));
             // A call that the next account's sign-out makes old too.
-            call(|| {
+            call(generation(), || {
                 forget();
                 Ok(())
             })?;
@@ -499,7 +544,7 @@ pub mod tests {
         .expect("the calls");
         assert!(kept("every old call has ended"));
         let panicked = std::thread::spawn(|| {
-            call(|| -> CoreResult<()> {
+            call(generation(), || -> CoreResult<()> {
                 forget();
                 panic!("a call that panics")
             })
@@ -511,7 +556,7 @@ pub mod tests {
     #[test]
     fn an_overview_saves_the_artists_it_looked_up() {
         let app = App::new(one_artist(|| ()));
-        overview("maya", THIS_WEEK).expect("overview");
+        overview(generation(), "maya", THIS_WEEK).expect("overview");
         assert!(app.saved().contains("mira lane"), "{}", app.saved());
     }
 
@@ -537,7 +582,7 @@ pub mod tests {
             assert_eq!(fetch::album_year("Mira Lane", "Harbour Lights"), Some(1997));
             assert!(fetch::played_before("Maya", "Nova Reyes", FIRST_VERSION_RANGE.from, None, 5).expect("played before"));
             fs::remove_file(app.file()).expect("remove the file");
-            call(|| {
+            call(generation(), || {
                 insert(|c| &mut c.artist_tags, "new".into(), vec![], KEEP_DAYS);
                 Ok(())
             })
@@ -551,7 +596,7 @@ pub mod tests {
         for file in ["", "{", "[]", "null", "\u{0}", r#"{"totals": 5}"#, r#"{"a_later_cache": [1]}"#, &FIRST_VERSION[..FIRST_VERSION.len() / 2]] {
             fs::write(app.file(), file).expect("write the file");
             app.relaunch();
-            let listeners = call(|| fetch::artist("Mira Lane")).expect("artist").map(|a| a.listeners);
+            let listeners = call(generation(), || fetch::artist("Mira Lane")).expect("artist").map(|a| a.listeners);
             assert_eq!(listeners, Some(900), "{file}");
             assert!(app.saved().contains("mira lane"), "{file}");
         }
@@ -567,14 +612,14 @@ pub mod tests {
         let listeners = || get(|c| &mut c.artists, &"mira lane".to_string()).flatten().map(|a| a.listeners);
 
         fs::write(app.file(), &old).expect("write the file");
-        call(|| fetch::artist("Mira Lane")).expect("a call from before open");
+        call(generation(), || fetch::artist("Mira Lane")).expect("a call from before open");
         open(app.file());
         assert_eq!(listeners(), Some(900));
 
         fs::write(app.file(), &old).expect("write the file");
         app.relaunch();
         assert_eq!(listeners(), Some(7));
-        call(|| fetch::artist_plays("maya", "Mira Lane")).expect("a call that fetches the artist again");
+        call(generation(), || fetch::artist_plays("maya", "Mira Lane")).expect("a call that fetches the artist again");
         assert_eq!(listeners(), Some(900));
         app.relaunch();
         assert_eq!(listeners(), Some(900));
@@ -592,7 +637,7 @@ pub mod tests {
         // A day goes by.
         store().caches().artist_tags.0.values_mut().for_each(|(expires, _)| *expires -= 1);
         assert_eq!(tags("kept"), None);
-        call(|| fetch::artist("Mira Lane")).expect("a call that saves");
+        call(generation(), || fetch::artist("Mira Lane")).expect("a call that saves");
         assert!(app.saved().contains("mira lane") && !app.saved().contains("kept"), "{}", app.saved());
     }
 
@@ -633,9 +678,9 @@ pub mod tests {
                 _ => json!({}),
             }
         });
-        let board = leaderboard("maya", LONG_AGO).expect("leaderboard");
+        let board = leaderboard(generation(), "maya", LONG_AGO).expect("leaderboard");
         assert_eq!(board.entries.iter().map(|e| (e.name.as_str(), e.scrobbles)).collect::<Vec<_>>(), [("noor", 9), ("maya", 5)]);
-        assert_eq!(leaderboard("maya", LONG_AGO).expect("leaderboard"), board);
+        assert_eq!(leaderboard(generation(), "maya", LONG_AGO).expect("leaderboard"), board);
         assert_eq!(FRIEND_CHARTS.load(Relaxed), 2);
         assert!(app.saved().contains("Mira Lane") && app.saved().contains("Low Tide"), "{}", app.saved());
         assert!(!app.saved().contains("Saint Ivory") && !app.saved().contains("Glass Hours"), "{}", app.saved());

@@ -59,6 +59,7 @@ class Session(context: Context) : TokenStore {
         SpotifyImporter.clear()
         AccountTransfer.clear()
         ArtistCache.clear()
+        Stats.reset()
         sessionChanged()
         Boot.start(app)
         signedIn = true
@@ -81,6 +82,7 @@ class Session(context: Context) : TokenStore {
         AccountTransfer.clear()
         ArtistCache.clear()
         Recents.clear()
+        Stats.reset()
         sessionChanged()
         signedIn = false
     }

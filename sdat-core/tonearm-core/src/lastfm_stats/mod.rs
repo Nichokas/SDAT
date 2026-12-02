@@ -20,7 +20,7 @@ use crate::error::{CoreError, CoreResult as Result};
 use crate::scrobbling::now_unix;
 use compute::Habits;
 use fetch::{Chart, ChartEntry, ChartKind, join, par_map};
-pub use store::{forget, open};
+pub use store::{forget, generation, open};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeriodKind {
@@ -287,8 +287,8 @@ fn with_images(chart: &Chart, known: &BTreeMap<fetch::Key, String>, lookup: impl
 }
 
 /// The overview of `period`: totals, the period chart and the top lists, in about two rounds of requests.
-pub fn overview(user: &str, period: Period) -> Result<Overview> {
-    store::call(|| {
+pub fn overview(generation: u64, user: &str, period: Period) -> Result<Overview> {
+    store::call(generation, || {
         let now = now_unix();
         let range = range_of(period, now)?;
         let previous_range = range_of(period.previous(), now)?;
@@ -421,8 +421,8 @@ fn top5_plays(artists: &Chart) -> u32 {
 }
 
 /// The busiest hours and the listening time, the first cards below the overview.
-pub fn listening(user: &str, period: Period) -> Result<Listening> {
-    store::call(|| {
+pub fn listening(generation: u64, user: &str, period: Period) -> Result<Listening> {
+    store::call(generation, || {
         let now = now_unix();
         let range = range_of(period, now)?;
         let previous_range = range_of(period.previous(), now)?;
@@ -449,8 +449,8 @@ pub fn listening(user: &str, period: Period) -> Result<Listening> {
     })
 }
 
-pub fn genres(user: &str, period: Period) -> Result<Genres> {
-    store::call(|| {
+pub fn genres(generation: u64, user: &str, period: Period) -> Result<Genres> {
+    store::call(generation, || {
         let now = now_unix();
         cached(|c| &mut c.genres, user, range_of(period, now)?, || {
             let ranges = period::genre_periods(period).into_iter().map(|p| range_of(p, now)).collect::<Result<Vec<_>>>()?;
@@ -465,8 +465,8 @@ pub fn genres(user: &str, period: Period) -> Result<Genres> {
 }
 
 /// What was new to the user and the fingerprint, which counts the plays of those new artists.
-pub fn discovery(user: &str, period: Period) -> Result<Discovery> {
-    store::call(|| {
+pub fn discovery(generation: u64, user: &str, period: Period) -> Result<Discovery> {
+    store::call(generation, || {
         let now = now_unix();
         let range = range_of(period, now)?;
         let previous = period.previous();
@@ -508,8 +508,8 @@ pub fn discovery(user: &str, period: Period) -> Result<Discovery> {
 }
 
 /// Oldest first, only decades with scrobbles.
-pub fn decades(user: &str, period: Period) -> Result<Vec<Decade>> {
-    store::call(|| {
+pub fn decades(generation: u64, user: &str, period: Period) -> Result<Vec<Decade>> {
+    store::call(generation, || {
         let now = now_unix();
         let range = range_of(period, now)?;
         let this_year = chrono::DateTime::from_timestamp(now + i64::from(period.utc_offset_secs), 0).map_or(2000, |d| d.year());
@@ -526,8 +526,8 @@ pub fn decades(user: &str, period: Period) -> Result<Vec<Decade>> {
     })
 }
 
-pub fn mainstream(user: &str, period: Period) -> Result<Mainstream> {
-    store::call(|| {
+pub fn mainstream(generation: u64, user: &str, period: Period) -> Result<Mainstream> {
+    store::call(generation, || {
         let now = now_unix();
         let range = range_of(period, now)?;
         let previous_range = range_of(period.previous(), now)?;
@@ -619,8 +619,8 @@ fn matches(user: &str, you: &FriendStats, entries: &[FriendStats], range: Range)
 }
 
 /// The user and up to 50 friends, ranked by scrobbles in `period`. Not cached: who is listening now changes.
-pub fn leaderboard(user: &str, period: Period) -> Result<Leaderboard> {
-    store::call(|| {
+pub fn leaderboard(generation: u64, user: &str, period: Period) -> Result<Leaderboard> {
+    store::call(generation, || {
         let now = now_unix();
         let range = range_of(period, now)?;
         let previous = range_of(period.previous(), now)?;
