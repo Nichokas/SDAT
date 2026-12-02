@@ -83,7 +83,9 @@ fun RootView(session: Session, playback: Playback, prefs: Preferences, secrets: 
     LaunchedEffect(mixes) { playback.resumeInfinite(mixes) }
     // The stats take a while to load, so they start with the app rather than when their tab opens.
     val statsName = statsUser(secrets.lastFmUser)
-    LaunchedEffect(statsName) { statsName?.let { Stats.period(it).load() } }
+    LaunchedEffect(statsName) {
+        if (session.signedIn) statsUser(secrets.lastFmUser)?.let { Stats.period(it).load() }
+    }
     Box(Modifier.fillMaxSize().background(colors.frame)) {
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f)) {
