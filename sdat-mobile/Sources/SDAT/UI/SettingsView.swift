@@ -32,7 +32,7 @@ struct SettingsView: View {
                 Toggle("Preload next tracks", isOn: $prefs.preloadNext)
                 Picker("Normalize volume", selection: Binding(
                     get: { prefs.volumeNormalization },
-                    set: { prefs.volumeNormalization = $0; player.normalize() }
+                    set: { player.setVolumeNormalization($0) }
                 )) {
                     ForEach(VolumeNormalization.allCases) { Text($0.label).tag($0) }
                 }

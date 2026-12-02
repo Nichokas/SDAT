@@ -41,8 +41,6 @@ final class Player: LivePlaybackPort {
     private(set) var loaded: Source? {
         didSet {
             if let q = loaded?.stream.actualQuality, q != shownQuality { shownQuality = q }
-            loadedInAlbum = inAlbum
-            normalize()
         }
     }
     var origin: Origin { loaded?.origin ?? .network }
@@ -430,6 +428,7 @@ final class Player: LivePlaybackPort {
         queue = []; original = []; userQueue = []; index = nil; current = nil
         loading = false
         position = 0; duration = 0; loaded = nil; artwork = nil; sourceTitle = nil; error = nil
+        applyLoudness()
         needsStart = false
         reportPlaying(false)
     }
@@ -504,8 +503,19 @@ final class Player: LivePlaybackPort {
         invalidatePreload()
     }
 
+    func setVolumeNormalization(_ mode: VolumeNormalization) {
+        Preferences.shared.volumeNormalization = mode
+        normalize()
+    }
+
+    /// Call after every write of `loaded`, with `queue`, `index` and `current` already set.
+    private func applyLoudness() {
+        loadedInAlbum = inAlbum
+        normalize()
+    }
+
     /// The player's volume carries only the loaded stream's normalization; the user's volume is the system's.
-    func normalize() {
+    private func normalize() {
         avPlayer.volume = loaded.map {
             Float(normalizedVolume(trackGain: $0.stream.trackGain, albumGain: $0.stream.albumGain,
                                    mode: Preferences.shared.volumeNormalization, inAlbum: loadedInAlbum))
@@ -659,6 +669,7 @@ final class Player: LivePlaybackPort {
     private func adopt(_ track: Track, loaded s: Source?) {
         current = track
         loaded = s
+        applyLoudness()
         position = 0
         duration = Double(track.durationSecs)
         listened = 0
@@ -707,6 +718,7 @@ final class Player: LivePlaybackPort {
                 let s = try await online ? Self.online(track.id) : Self.source(track.id)
                 guard !Task.isCancelled, starts == mine, current?.id == track.id, let url = URL(string: s.stream.url) else { return }
                 loaded = s
+                applyLoudness()
                 let shouldAlign = liveEngine.shouldAlign(autoplay: playbackRequested)
                 let item = Self.makeItem(url)
                 avPlayer.insert(item, after: nil)
@@ -1251,6 +1263,7 @@ final class Player: LivePlaybackPort {
         loading = false
         position = resumeAt
         loaded = nil
+        applyLoudness()
         reportPlaying(false)
     }
 
