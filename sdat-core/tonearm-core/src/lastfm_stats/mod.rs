@@ -225,7 +225,7 @@ fn range_of(period: Period, now: i64) -> Result<Range> {
 }
 
 fn cached<V: Clone>(memo: &Memo<(String, Range), V>, user: &str, range: Range, f: impl FnOnce() -> Result<V>) -> Result<V> {
-    fetch::call(|| memo.get_or_try_closed((user.to_lowercase(), range), range, f))
+    memo.get_or_try_closed((user.to_lowercase(), range), range, f)
 }
 
 fn top(chart: &Chart, n: usize) -> &[ChartEntry] {
@@ -306,51 +306,53 @@ fn with_images(chart: &Chart, known: &BTreeMap<fetch::Key, String>, lookup: impl
 
 /// The overview of `period`: totals, the period chart and the top lists, in about two rounds of requests.
 pub fn overview(user: &str, period: Period) -> Result<Overview> {
-    let now = now_unix();
-    let range = range_of(period, now)?;
-    let previous_range = range_of(period.previous(), now)?;
-    let mut overview = cached(&OVERVIEWS, user, range, || {
-        let (recent, previous_total, charts, previous_charts) = thread::scope(|s| {
-            let previous_total = s.spawn(|| fetch::total(user, previous_range));
-            let charts = ChartKind::ALL.map(|k| s.spawn(move || fetch::chart(user, k, range)));
-            let previous_charts = ChartKind::ALL.map(|k| s.spawn(move || fetch::chart(user, k, previous_range)));
-            let recent = fetch::recent(user, so_far(range, now), 1, fetch::RECENT_PAGE);
-            (recent, join(previous_total), charts.map(join), previous_charts.map(join))
-        });
-        let recent = recent?;
-        let [artists, albums, tracks] = charts;
-        let (artists, albums, tracks) = (artists?, albums?, tracks?);
-        let [previous_artists, previous_albums, previous_tracks] = previous_charts;
-        let count = |c: &Chart, p: Result<Arc<Chart>>| -> Result<Count> { Ok(Count { value: len(c), previous: len(p?.as_ref()) }) };
-        let (album_images, track_images) = scrobble_images(&recent.scrobbles);
-        let (buckets, top_albums, top_tracks) = thread::scope(|s| {
-            let buckets = s.spawn(|| bars(user, period, now, recent.total, Some(&recent.scrobbles)));
-            let top_albums = s.spawn(|| with_images(&albums, &album_images, |e| Ok(fetch::album(&e.artist, &e.name)?.and_then(|a| a.image))));
-            let top_tracks = with_images(&tracks, &track_images, |e| Ok(fetch::track(&e.artist, &e.name)?.and_then(|t| t.image)));
-            (join(buckets), join(top_albums), top_tracks)
-        });
-        Ok(Overview {
-            range,
-            previous_range,
-            scrobbles: Count { value: recent.total, previous: previous_total? },
-            artists: count(&artists, previous_artists)?,
-            albums: count(&albums, previous_albums)?,
-            tracks: count(&tracks, previous_tracks)?,
-            buckets: buckets?,
-            top_artists: top(&artists, TOP_ITEMS).iter().map(|e| item(e, None, None)).collect(),
-            top_albums,
-            top_tracks,
-        })
-    })?;
-    // Outside the cache: all-time plays grow with every scrobble, even for a period that is over.
-    let n = overview.top_artists.len().min(ALL_TIME_ARTISTS);
-    let infos = par_map(&overview.top_artists[..n], |a| optional(fetch::artist_plays(user, &a.name)));
-    for (a, info) in overview.top_artists.iter_mut().zip(infos) {
-        if let Some((info, plays)) = info {
-            (a.image_url, a.all_time_plays) = (info.image, Some(plays));
+    fetch::call(|| {
+        let now = now_unix();
+        let range = range_of(period, now)?;
+        let previous_range = range_of(period.previous(), now)?;
+        let mut overview = cached(&OVERVIEWS, user, range, || {
+            let (recent, previous_total, charts, previous_charts) = thread::scope(|s| {
+                let previous_total = s.spawn(|| fetch::total(user, previous_range));
+                let charts = ChartKind::ALL.map(|k| s.spawn(move || fetch::chart(user, k, range)));
+                let previous_charts = ChartKind::ALL.map(|k| s.spawn(move || fetch::chart(user, k, previous_range)));
+                let recent = fetch::recent(user, so_far(range, now), 1, fetch::RECENT_PAGE);
+                (recent, join(previous_total), charts.map(join), previous_charts.map(join))
+            });
+            let recent = recent?;
+            let [artists, albums, tracks] = charts;
+            let (artists, albums, tracks) = (artists?, albums?, tracks?);
+            let [previous_artists, previous_albums, previous_tracks] = previous_charts;
+            let count = |c: &Chart, p: Result<Arc<Chart>>| -> Result<Count> { Ok(Count { value: len(c), previous: len(p?.as_ref()) }) };
+            let (album_images, track_images) = scrobble_images(&recent.scrobbles);
+            let (buckets, top_albums, top_tracks) = thread::scope(|s| {
+                let buckets = s.spawn(|| bars(user, period, now, recent.total, Some(&recent.scrobbles)));
+                let top_albums = s.spawn(|| with_images(&albums, &album_images, |e| Ok(fetch::album(&e.artist, &e.name)?.and_then(|a| a.image))));
+                let top_tracks = with_images(&tracks, &track_images, |e| Ok(fetch::track(&e.artist, &e.name)?.and_then(|t| t.image)));
+                (join(buckets), join(top_albums), top_tracks)
+            });
+            Ok(Overview {
+                range,
+                previous_range,
+                scrobbles: Count { value: recent.total, previous: previous_total? },
+                artists: count(&artists, previous_artists)?,
+                albums: count(&albums, previous_albums)?,
+                tracks: count(&tracks, previous_tracks)?,
+                buckets: buckets?,
+                top_artists: top(&artists, TOP_ITEMS).iter().map(|e| item(e, None, None)).collect(),
+                top_albums,
+                top_tracks,
+            })
+        })?;
+        // Outside the cache: all-time plays grow with every scrobble, even for a period that is over.
+        let n = overview.top_artists.len().min(ALL_TIME_ARTISTS);
+        let infos = par_map(&overview.top_artists[..n], |a| optional(fetch::artist_plays(user, &a.name)));
+        for (a, info) in overview.top_artists.iter_mut().zip(infos) {
+            if let Some((info, plays)) = info {
+                (a.image_url, a.all_time_plays) = (info.image, Some(plays));
+            }
         }
-    }
-    Ok(overview)
+        Ok(overview)
+    })
 }
 
 /// Scrobbles per local hour from all of the range's scrobbles, or from 10 pages spread across them, with whether
@@ -438,114 +440,124 @@ fn top5_plays(artists: &Chart) -> u32 {
 
 /// The busiest hours and the listening time, the first cards below the overview.
 pub fn listening(user: &str, period: Period) -> Result<Listening> {
-    let now = now_unix();
-    let range = range_of(period, now)?;
-    let previous_range = range_of(period.previous(), now)?;
-    cached(&LISTENING, user, range, || {
-        let (clock, tracks, previous_scrobbles) = thread::scope(|s| {
-            let tracks = s.spawn(|| fetch::chart(user, ChartKind::Track, range));
-            let previous_scrobbles = s.spawn(|| fetch::total(user, previous_range));
-            (clock(user, so_far(range, now), period.utc_offset_secs), join(tracks), join(previous_scrobbles))
-        });
-        let (hours, hours_sampled, scrobbles) = clock?;
-        let duration = mean_duration(tracks?.as_ref())?;
-        // This period's mean, as the spec asks, unless it has no plays to take one from.
-        let previous_duration = match duration {
-            Some(d) => Some(d),
-            None => mean_duration(fetch::chart(user, ChartKind::Track, previous_range)?.as_ref())?,
-        };
-        Ok(Listening {
-            hours,
-            hours_sampled,
-            listening_secs: compute::listening_secs(scrobbles, duration),
-            previous_listening_secs: compute::listening_secs(previous_scrobbles?, previous_duration),
+    fetch::call(|| {
+        let now = now_unix();
+        let range = range_of(period, now)?;
+        let previous_range = range_of(period.previous(), now)?;
+        cached(&LISTENING, user, range, || {
+            let (clock, tracks, previous_scrobbles) = thread::scope(|s| {
+                let tracks = s.spawn(|| fetch::chart(user, ChartKind::Track, range));
+                let previous_scrobbles = s.spawn(|| fetch::total(user, previous_range));
+                (clock(user, so_far(range, now), period.utc_offset_secs), join(tracks), join(previous_scrobbles))
+            });
+            let (hours, hours_sampled, scrobbles) = clock?;
+            let duration = mean_duration(tracks?.as_ref())?;
+            // This period's mean, as the spec asks, unless it has no plays to take one from.
+            let previous_duration = match duration {
+                Some(d) => Some(d),
+                None => mean_duration(fetch::chart(user, ChartKind::Track, previous_range)?.as_ref())?,
+            };
+            Ok(Listening {
+                hours,
+                hours_sampled,
+                listening_secs: compute::listening_secs(scrobbles, duration),
+                previous_listening_secs: compute::listening_secs(previous_scrobbles?, previous_duration),
+            })
         })
     })
 }
 
 pub fn genres(user: &str, period: Period) -> Result<Genres> {
-    let now = now_unix();
-    cached(&GENRES, user, range_of(period, now)?, || {
-        let ranges = period::genre_periods(period).into_iter().map(|p| range_of(p, now)).collect::<Result<Vec<_>>>()?;
-        let charts = par_map(&ranges, |r| fetch::chart(user, ChartKind::Artist, *r)).into_iter().collect::<Result<Vec<_>>>()?;
-        let artists = charts
-            .iter()
-            .map(|c| par_map(top(c, GENRE_ARTISTS), |a| Ok((a.plays, fetch::artist_tags(&a.name)?))).into_iter().collect())
-            .collect::<Result<Vec<_>>>()?;
-        Ok(Genres { points: ranges.iter().map(|r| r.from).collect(), series: compute::genres(&artists) })
+    fetch::call(|| {
+        let now = now_unix();
+        cached(&GENRES, user, range_of(period, now)?, || {
+            let ranges = period::genre_periods(period).into_iter().map(|p| range_of(p, now)).collect::<Result<Vec<_>>>()?;
+            let charts = par_map(&ranges, |r| fetch::chart(user, ChartKind::Artist, *r)).into_iter().collect::<Result<Vec<_>>>()?;
+            let artists = charts
+                .iter()
+                .map(|c| par_map(top(c, GENRE_ARTISTS), |a| Ok((a.plays, fetch::artist_tags(&a.name)?))).into_iter().collect())
+                .collect::<Result<Vec<_>>>()?;
+            Ok(Genres { points: ranges.iter().map(|r| r.from).collect(), series: compute::genres(&artists) })
+        })
     })
 }
 
 /// What was new to the user and the fingerprint, which counts the plays of those new artists.
 pub fn discovery(user: &str, period: Period) -> Result<Discovery> {
-    let now = now_unix();
-    let range = range_of(period, now)?;
-    let previous = period.previous();
-    let previous_range = range_of(previous, now)?;
-    cached(&DISCOVERY, user, range, || {
-        let (scrobbles, previous_scrobbles, charts, previous_artists, previous_tracks) = thread::scope(|s| {
-            // The whole range, which is not cached while it runs; cut off at now it would look closed.
-            let scrobbles = s.spawn(|| fetch::total(user, range));
-            let previous_scrobbles = s.spawn(|| fetch::total(user, previous_range));
-            let charts = ChartKind::ALL.map(|k| s.spawn(move || fetch::chart(user, k, range)));
-            let previous_artists = s.spawn(|| fetch::chart(user, ChartKind::Artist, previous_range));
-            let previous_tracks = fetch::chart(user, ChartKind::Track, previous_range);
-            (join(scrobbles), join(previous_scrobbles), charts.map(join), join(previous_artists), previous_tracks)
-        });
-        let (scrobbles, previous_scrobbles) = (scrobbles?, previous_scrobbles?);
-        let [artists, albums, tracks] = charts;
-        let (artists, albums, tracks) = (artists?, albums?, tracks?);
-        let (previous_artists, previous_tracks) = (previous_artists?, previous_tracks?);
-        let (buckets, previous_buckets, lookups) = thread::scope(|s| {
-            let buckets = s.spawn(|| bars(user, period, now, scrobbles, None));
-            let previous_buckets = s.spawn(|| bars(user, previous, now, previous_scrobbles, None));
-            let lookups = discoveries(user, range, now, [&artists, &albums, &tracks])
-                .and_then(|d| Ok((d, previous_new_artist_plays(user, previous_range, &previous_artists, now)?)));
-            (join(buckets), join(previous_buckets), lookups)
-        });
-        let ((discoveries, new_artist_plays), previous_new) = lookups?;
-        let started = |b: Vec<Bucket>| b.into_iter().filter(|b| b.from <= now).map(|b| b.scrobbles).collect();
-        let this = Habits { buckets: started(buckets?), scrobbles, new_artist_plays, top5_artist_plays: top5_plays(&artists), unique_tracks: len(&tracks) };
-        let before = Habits {
-            buckets: started(previous_buckets?),
-            scrobbles: previous_scrobbles,
-            new_artist_plays: previous_new,
-            top5_artist_plays: top5_plays(&previous_artists),
-            unique_tracks: len(&previous_tracks),
-        };
-        Ok(Discovery { discoveries, fingerprint: compute::fingerprint(&this, &before) })
+    fetch::call(|| {
+        let now = now_unix();
+        let range = range_of(period, now)?;
+        let previous = period.previous();
+        let previous_range = range_of(previous, now)?;
+        cached(&DISCOVERY, user, range, || {
+            let (scrobbles, previous_scrobbles, charts, previous_artists, previous_tracks) = thread::scope(|s| {
+                // The whole range, which is not cached while it runs; cut off at now it would look closed.
+                let scrobbles = s.spawn(|| fetch::total(user, range));
+                let previous_scrobbles = s.spawn(|| fetch::total(user, previous_range));
+                let charts = ChartKind::ALL.map(|k| s.spawn(move || fetch::chart(user, k, range)));
+                let previous_artists = s.spawn(|| fetch::chart(user, ChartKind::Artist, previous_range));
+                let previous_tracks = fetch::chart(user, ChartKind::Track, previous_range);
+                (join(scrobbles), join(previous_scrobbles), charts.map(join), join(previous_artists), previous_tracks)
+            });
+            let (scrobbles, previous_scrobbles) = (scrobbles?, previous_scrobbles?);
+            let [artists, albums, tracks] = charts;
+            let (artists, albums, tracks) = (artists?, albums?, tracks?);
+            let (previous_artists, previous_tracks) = (previous_artists?, previous_tracks?);
+            let (buckets, previous_buckets, lookups) = thread::scope(|s| {
+                let buckets = s.spawn(|| bars(user, period, now, scrobbles, None));
+                let previous_buckets = s.spawn(|| bars(user, previous, now, previous_scrobbles, None));
+                let lookups = discoveries(user, range, now, [&artists, &albums, &tracks])
+                    .and_then(|d| Ok((d, previous_new_artist_plays(user, previous_range, &previous_artists, now)?)));
+                (join(buckets), join(previous_buckets), lookups)
+            });
+            let ((discoveries, new_artist_plays), previous_new) = lookups?;
+            let started = |b: Vec<Bucket>| b.into_iter().filter(|b| b.from <= now).map(|b| b.scrobbles).collect();
+            let this = Habits { buckets: started(buckets?), scrobbles, new_artist_plays, top5_artist_plays: top5_plays(&artists), unique_tracks: len(&tracks) };
+            let before = Habits {
+                buckets: started(previous_buckets?),
+                scrobbles: previous_scrobbles,
+                new_artist_plays: previous_new,
+                top5_artist_plays: top5_plays(&previous_artists),
+                unique_tracks: len(&previous_tracks),
+            };
+            Ok(Discovery { discoveries, fingerprint: compute::fingerprint(&this, &before) })
+        })
     })
 }
 
 /// Oldest first, only decades with scrobbles.
 pub fn decades(user: &str, period: Period) -> Result<Vec<Decade>> {
-    let now = now_unix();
-    let range = range_of(period, now)?;
-    let this_year = chrono::DateTime::from_timestamp(now + i64::from(period.utc_offset_secs), 0).map_or(2000, |d| d.year());
-    cached(&DECADES, user, range, || {
-        let albums = fetch::chart(user, ChartKind::Album, range)?;
-        let albums = top(&albums, DECADE_ALBUMS);
-        let years = par_map(albums, |a| match fetch::album_year(&a.artist, &a.name) {
-            Some(year) => Ok(Some(year)),
-            None => Ok(fetch::album(&a.artist, &a.name)?.and_then(|i| i.tags.iter().find_map(|t| compute::decade_of_tag(&t.to_lowercase(), this_year)))),
-        });
-        let years = years.into_iter().collect::<Result<Vec<_>>>()?;
-        Ok(compute::decades(&albums.iter().zip(years).collect::<Vec<_>>()))
+    fetch::call(|| {
+        let now = now_unix();
+        let range = range_of(period, now)?;
+        let this_year = chrono::DateTime::from_timestamp(now + i64::from(period.utc_offset_secs), 0).map_or(2000, |d| d.year());
+        cached(&DECADES, user, range, || {
+            let albums = fetch::chart(user, ChartKind::Album, range)?;
+            let albums = top(&albums, DECADE_ALBUMS);
+            let years = par_map(albums, |a| match fetch::album_year(&a.artist, &a.name) {
+                Some(year) => Ok(Some(year)),
+                None => Ok(fetch::album(&a.artist, &a.name)?.and_then(|i| i.tags.iter().find_map(|t| compute::decade_of_tag(&t.to_lowercase(), this_year)))),
+            });
+            let years = years.into_iter().collect::<Result<Vec<_>>>()?;
+            Ok(compute::decades(&albums.iter().zip(years).collect::<Vec<_>>()))
+        })
     })
 }
 
 pub fn mainstream(user: &str, period: Period) -> Result<Mainstream> {
-    let now = now_unix();
-    let range = range_of(period, now)?;
-    let previous_range = range_of(period.previous(), now)?;
-    cached(&MAINSTREAMS, user, range, || {
-        let (artists, previous_artists) = thread::scope(|s| {
-            let previous = s.spawn(|| fetch::chart(user, ChartKind::Artist, previous_range));
-            (fetch::chart(user, ChartKind::Artist, range), join(previous))
-        });
-        let (score, most_obscure_artist) = mainstream_of(artists?.as_ref())?;
-        let (previous, _) = mainstream_of(previous_artists?.as_ref())?;
-        Ok(Mainstream { score: score.unwrap_or(0.0), previous, most_obscure_artist })
+    fetch::call(|| {
+        let now = now_unix();
+        let range = range_of(period, now)?;
+        let previous_range = range_of(period.previous(), now)?;
+        cached(&MAINSTREAMS, user, range, || {
+            let (artists, previous_artists) = thread::scope(|s| {
+                let previous = s.spawn(|| fetch::chart(user, ChartKind::Artist, previous_range));
+                (fetch::chart(user, ChartKind::Artist, range), join(previous))
+            });
+            let (score, most_obscure_artist) = mainstream_of(artists?.as_ref())?;
+            let (previous, _) = mainstream_of(previous_artists?.as_ref())?;
+            Ok(Mainstream { score: score.unwrap_or(0.0), previous, most_obscure_artist })
+        })
     })
 }
 

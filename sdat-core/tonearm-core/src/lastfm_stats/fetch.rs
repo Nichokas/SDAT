@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, PoisonError};
 
@@ -493,11 +493,19 @@ fn file() -> MutexGuard<'static, File> {
     FILE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn delete(path: &PathBuf) {
-    if let Err(e) = fs::remove_file(path)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        log::info!("Last.fm stats: could not delete the cache: {e}");
+/// Where [`save`] writes before it renames.
+fn temporary(path: &Path) -> PathBuf {
+    path.with_extension("tmp")
+}
+
+/// Deletes the cache file and what a save that never got to its rename left.
+fn delete(path: &Path) {
+    for path in [path, &temporary(path)] {
+        if let Err(e) = fs::remove_file(path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log::info!("Last.fm stats: could not delete the cache: {e}");
+        }
     }
 }
 
@@ -559,7 +567,7 @@ pub fn save() {
     if !UNSAVED.swap(false, Relaxed) {
         return;
     }
-    let tmp = path.with_extension("tmp");
+    let tmp = temporary(path);
     let written = serde_json::to_vec(&Saved::take()).map_err(std::io::Error::from).and_then(|bytes| {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
@@ -576,6 +584,10 @@ pub fn save() {
 // ---------------- calls ----------------
 
 fn get(method: &str, params: &[(&str, String)]) -> Result<Value> {
+    #[cfg(test)]
+    if let Some(answer) = tests::fake_answer(method, params) {
+        return Ok(answer);
+    }
     limited(|| lastfm_call(method, params, false, false))
 }
 
@@ -651,9 +663,11 @@ pub fn artist_plays(user: &str, name: &str) -> Result<Option<(ArtistInfo, u32)>>
 
 /// [`compute::played_before`] for `user` and `artist` in a period from `from`, with the all-time plays fetched. Cached by
 /// the other inputs: with `since` known a later all-time count gives the same answer, and without it the count has only
-/// gained plays after the period.
+/// gained plays after the period. Only a late scrobble from before `from` can change it, so it is cached as an answer
+/// about that time.
 pub fn played_before(user: &str, artist: &str, from: i64, since: Option<u32>, plays: u32) -> Result<bool> {
-    PLAYED_BEFORE.get_or_try((user.to_lowercase(), artist.to_lowercase(), from, since, plays), || {
+    let before = Range { from: HISTORY_START, to: from };
+    PLAYED_BEFORE.get_or_try_closed((user.to_lowercase(), artist.to_lowercase(), from, since, plays), before, || {
         Ok(artist_plays(user, artist)?.is_some_and(|(_, all_time)| compute::played_before(all_time, since, plays)))
     })
 }
@@ -719,10 +733,125 @@ pub fn album_year(artist: &str, name: &str) -> Option<i32> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::OnceLock;
+
+    use serde_json::json;
+
     use super::*;
+    use crate::lastfm_stats::{Period, PeriodKind, mainstream, overview};
+
+    type Fake = Arc<dyn Fn(&str, &[(&str, String)]) -> Value + Send + Sync>;
+    static FAKE: Mutex<Option<Fake>> = Mutex::new(None);
+
+    /// The running test's Last.fm, instead of the real one.
+    pub fn fake_answer(method: &str, params: &[(&str, String)]) -> Option<Value> {
+        let fake = FAKE.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
+        Some(fake(method, params))
+    }
+
+    /// One test at a time: the caches and the calls that stop them caching are the process's.
+    fn alone() -> MutexGuard<'static, ()> {
+        static ALONE: Mutex<()> = Mutex::new(());
+        ALONE.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A signed-in app with a fake Last.fm and a cache file.
+    struct App {
+        file: &'static PathBuf,
+        _alone: MutexGuard<'static, ()>,
+    }
+
+    impl App {
+        fn new(lastfm: impl Fn(&str, &[(&str, String)]) -> Value + Send + Sync + 'static) -> Self {
+            static CACHE: OnceLock<PathBuf> = OnceLock::new();
+            let alone = alone();
+            let file = CACHE.get_or_init(|| {
+                let path = std::env::temp_dir().join(format!("tonearm-lastfm-stats-{}", std::process::id())).join("lastfm-stats.json");
+                open(path.clone()).expect("the first open").join().expect("read the cache");
+                path
+            });
+            *FAKE.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(lastfm));
+            Self { file, _alone: alone }
+        }
+
+        fn saved(&self) -> String {
+            fs::read_to_string(self.file).expect("the cache file")
+        }
+    }
+
+    impl Drop for App {
+        fn drop(&mut self) {
+            *FAKE.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            forget();
+            if let Some(dir) = self.file.parent() {
+                let _ = fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    fn artist_info(plays: u32) -> Value {
+        json!({"artist": {"name": "Mira Lane", "stats": {"listeners": "900", "userplaycount": plays.to_string()}}})
+    }
+
+    /// A user whose only artist is Mira Lane; `on_artist` runs while their plays of it are looked up.
+    fn one_artist(on_artist: impl Fn() + Send + Sync + 'static) -> impl Fn(&str, &[(&str, String)]) -> Value + Send + Sync + 'static {
+        move |method, params| {
+            let maya = params.iter().any(|(_, v)| v == "maya");
+            match method {
+                "user.getWeeklyArtistChart" if maya => json!({"weeklyartistchart": {"artist": [{"name": "Mira Lane", "playcount": "5"}]}}),
+                "artist.getInfo" => {
+                    on_artist();
+                    artist_info(40)
+                }
+                _ => json!({}),
+            }
+        }
+    }
+
+    const THIS_WEEK: Period = Period { kind: PeriodKind::Week, offset: 0, utc_offset_secs: 0 };
+
+    #[test]
+    fn an_overview_that_outlasts_a_sign_out_leaves_nothing_for_the_next_account() {
+        let app = App::new(one_artist(forget));
+        overview("maya", THIS_WEEK).expect("overview");
+        mainstream("leo", THIS_WEEK).expect("the next account's mainstream");
+        assert!(app.saved().contains("leo"));
+        assert!(!app.saved().contains("mira lane"), "{}", app.saved());
+    }
+
+    #[test]
+    fn an_overview_saves_the_artists_it_looked_up() {
+        let app = App::new(one_artist(|| ()));
+        overview("maya", THIS_WEEK).expect("overview");
+        assert!(app.saved().contains("mira lane"), "{}", app.saved());
+    }
+
+    #[test]
+    fn a_late_scrobble_changes_a_recent_periods_played_before_the_next_day() {
+        static ALL_TIME: AtomicUsize = AtomicUsize::new(5);
+        let _app = App::new(|_, _| artist_info(ALL_TIME.load(Relaxed) as u32));
+        let played_before = |days_ago: i64| played_before("maya", "Mira Lane", now_unix() / 86_400 * 86_400 - days_ago * 86_400, Some(5), 5).expect("played before");
+        assert_eq!([played_before(3), played_before(40)], [false, false]);
+        ALL_TIME.store(6, Relaxed);
+        // A day goes by.
+        PLAYED_BEFORE.map().values_mut().for_each(|(expires, _)| *expires -= 1);
+        assert_eq!([played_before(3), played_before(40)], [true, false]);
+    }
+
+    #[test]
+    fn a_sign_out_deletes_what_a_killed_save_left() {
+        let app = App::new(one_artist(|| ()));
+        overview("maya", THIS_WEEK).expect("overview");
+        let dir = app.file.parent().expect("the cache directory");
+        fs::copy(app.file, app.file.with_extension("tmp")).expect("a save killed before its rename");
+        forget();
+        let left: Vec<_> = fs::read_dir(dir).expect("list the cache directory").map(|f| f.expect("an entry").file_name()).collect();
+        assert_eq!(left, Vec::<std::ffi::OsString>::new());
+    }
 
     #[test]
     fn a_cached_answer_lasts_until_it_expires_and_restoring_keeps_newer_answers() {
+        let _alone = alone();
         let memo: Memo<String, u32> = Memo::new();
         let today = today();
         memo.restore(vec![("expired".into(), today, 1), ("kept".into(), today + 1, 2), ("fetched".into(), today + 1, 3)]);
