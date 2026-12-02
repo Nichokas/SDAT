@@ -2,7 +2,7 @@ use super::*;
 use super::super::drift::Correction;
 use super::super::proto::{EndReason, RejectReason};
 use super::super::queue::{OpKind, QueueError, QueueItem};
-use super::super::{HOST_TIMEOUT_NS, PROTO_VERSION};
+use super::super::{HEARTBEAT_NS, HOST_TIMEOUT_NS, PROTO_VERSION};
 
 const MS: i64 = 1_000_000;
 const S: i64 = 1_000 * MS;
@@ -1022,4 +1022,182 @@ fn worst_case_welcome_and_snapshot_fit_frame() {
     assert_eq!(h.queue_op(OpKind::Replace { items: bad }), Err(QueueError::InvalidItem));
     let bad = vec![QueueItem { item_id: "a\"b".into(), track_id: "t".into() }];
     assert_eq!(h.queue_op(OpKind::Replace { items: bad }), Err(QueueError::InvalidItem));
+}
+
+#[test]
+fn rate_limited_reconnecting_hello_retries_and_joins() {
+    let mut h = HostSession::new("Host".into(), 0);
+    let mut g = GuestSession::new(h.secret.clone(), "Guest".into(), 0);
+    // First connection's Hello reached the host, but its Welcome was lost.
+    let w1 = h.on_message("g", g.hello(), 0);
+    assert!(matches!(w1.as_slice(), [Out { msg: Msg::Welcome { .. }, .. }]));
+    assert_eq!(*g.phase(), GuestPhase::Joining);
+
+    // Guest reconnects within RESYNC_MIN_NS while the old connection is still open:
+    // host drops the Hello silently.
+    let t_reconn = 100 * MS;
+    let msgs = g.on_reconnect(t_reconn);
+    for m in msgs {
+        assert!(h.on_message("g", m, t_reconn).is_empty(), "rate-limited Hello is dropped");
+    }
+    assert_eq!(*g.phase(), GuestPhase::Joining);
+
+    // Even if heartbeats arrive while Joining, they are ignored and do not prevent retry.
+    let (out, ev) = g.on_message(Msg::Heartbeat { host_mono_ns: t_reconn + 200 * MS }, t_reconn + 200 * MS);
+    assert!(out.is_empty() && ev.is_empty());
+
+    // No retry before HELLO_RETRY_NS.
+    let (out, ev) = g.tick(t_reconn + HELLO_RETRY_NS - MS);
+    assert!(out.is_empty() && ev.is_empty());
+
+    // At HELLO_RETRY_NS (> RESYNC_MIN_NS) the guest retries Hello and gets welcomed.
+    let (mut out, ev) = g.tick(t_reconn + HELLO_RETRY_NS);
+    assert!(ev.is_empty());
+    assert_eq!(out.len(), 1);
+    let retry = out.pop().expect("retry hello");
+    assert!(matches!(retry, Msg::Hello { .. }));
+
+    let mut replies = h.on_message("g", retry, t_reconn + HELLO_RETRY_NS);
+    assert_eq!(replies.len(), 1);
+    let welcome = replies.pop().expect("welcome").msg;
+    assert!(matches!(welcome, Msg::Welcome { .. }));
+
+    let (_, ev) = g.on_message(welcome, t_reconn + HELLO_RETRY_NS + MS);
+    assert_eq!(*g.phase(), GuestPhase::Joined);
+    assert!(matches!(ev.first(), Some(GuestEvent::Joined { host_name }) if host_name == "Host"));
+
+    // After Welcome, normal ping burst begins on the next tick.
+    let (out, _) = g.tick(t_reconn + HELLO_RETRY_NS + 2 * MS);
+    assert!(out.iter().any(|m| matches!(m, Msg::Ping { .. })), "{out:?}");
+}
+
+#[test]
+fn pre_join_heartbeats_do_not_prevent_host_timeout() {
+    let mut g = GuestSession::new("sec".into(), "Guest".into(), 0);
+    let mut retries = 0;
+    let mut t = 0;
+    while t < HOST_TIMEOUT_NS {
+        t += 500 * MS;
+        if t % HEARTBEAT_NS == 0 {
+            let (out, ev) = g.on_message(Msg::Heartbeat { host_mono_ns: t }, t);
+            assert!(out.is_empty() && ev.is_empty());
+        }
+        let (out, ev) = g.tick(t);
+        assert!(ev.is_empty(), "must not time out before HOST_TIMEOUT_NS at {t}");
+        retries += out.iter().filter(|m| matches!(m, Msg::Hello { .. })).count();
+    }
+    assert!(retries > 0, "guest retried Hello while Joining");
+    assert_eq!(*g.phase(), GuestPhase::Joining);
+
+    // One more tick past HOST_TIMEOUT_NS ends cleanly despite the heartbeats.
+    let (out, ev) = g.tick(HOST_TIMEOUT_NS + MS);
+    assert!(out.is_empty());
+    assert_eq!(ev, vec![GuestEvent::Ended(EndReason::HostLost)]);
+    assert_eq!(*g.phase(), GuestPhase::Ended(EndReason::HostLost));
+    assert!(g.tick(HOST_TIMEOUT_NS + 2 * HELLO_RETRY_NS).0.is_empty());
+}
+
+#[test]
+fn joined_guest_rate_limited_reconnect_retries_hello_without_burning_ping_burst() {
+    let mut w = World::new(0, MS);
+    w.host.queue_op(OpKind::Replace { items: items(2) }).expect("replace");
+    w.join(10 * S);
+    assert_eq!(*w.guest.phase(), GuestPhase::Joined);
+    w.events.clear();
+
+    // Guest reconnects within RESYNC_MIN_NS while the old connection is still in host.guests.
+    let t_reconn = 10 * S + 100 * MS;
+    let msgs = w.guest.on_reconnect(t_reconn);
+    for m in msgs {
+        assert!(w.host.on_message("g", m, t_reconn).is_empty(), "rate-limited");
+    }
+
+    // Before HELLO_RETRY_NS, ticks neither retry Hello nor burn the ping burst.
+    for i in 1..=6 {
+        let (out, ev) = w.guest.tick(t_reconn + i * BURST_INTERVAL_NS);
+        assert!(out.is_empty() && ev.is_empty(), "unexpected output before Welcome: {out:?}");
+    }
+    // Stray heartbeats do not prevent timeout or clear the retry wait.
+    let (out, ev) = w.guest.on_message(Msg::Heartbeat { host_mono_ns: t_reconn + 500 * MS }, t_reconn + 500 * MS);
+    assert!(out.is_empty() && ev.is_empty());
+
+    // At HELLO_RETRY_NS, Hello is retried, host sends Welcome, Joined is emitted to exit Reconnecting, and ping burst runs.
+    w.guest_tick(t_reconn + HELLO_RETRY_NS);
+    assert_eq!(*w.guest.phase(), GuestPhase::Joined);
+    assert!(matches!(w.events.first(), Some(GuestEvent::Joined { host_name }) if host_name == "Host"));
+
+    for i in 1..=BURST_PINGS as i64 {
+        w.guest_tick(t_reconn + HELLO_RETRY_NS + i * BURST_INTERVAL_NS);
+    }
+    assert!(w.guest.clock().offset().is_some(), "full ping burst recalibrated the clock");
+}
+
+#[test]
+fn bye_and_immediate_hello_is_rate_limited() {
+    let mut h = HostSession::new("Host".into(), 0);
+    let hello = Msg::Hello { proto: PROTO_VERSION, secret: h.secret.clone(), name: "G".into() };
+    let first = h.on_message("g", hello.clone(), S);
+    assert!(matches!(first.as_slice(), [Out { msg: Msg::Welcome { .. }, .. }]));
+
+    // Bye followed immediately by Hello within RESYNC_MIN_NS must not produce another snapshot.
+    h.on_message("g", Msg::Bye, S + 10 * MS);
+    assert!(h.on_message("g", hello.clone(), S + 20 * MS).is_empty());
+
+    // Once RESYNC_MIN_NS passes, Hello is welcomed again.
+    let after = h.on_message("g", hello, S + RESYNC_MIN_NS);
+    assert!(matches!(after.as_slice(), [Out { msg: Msg::Welcome { .. }, .. }]));
+}
+
+#[test]
+fn reconnect_welcome_emits_joined_once() {
+    let mut w = World::new(0, MS);
+    w.join(S);
+    w.events.clear();
+
+    let msgs = w.guest.on_reconnect(2 * S);
+    w.send_guest(msgs, 2 * S);
+    assert_eq!(w.events.iter().filter(|e| matches!(e, GuestEvent::Joined { .. })).count(), 1);
+
+    // An unsolicited duplicate Welcome while already Joined does not emit Joined again.
+    w.events.clear();
+    let dup = w.host.on_message("g", w.guest.hello(), 4 * S);
+    w.deliver(dup, 4 * S);
+    assert!(!w.events.iter().any(|e| matches!(e, GuestEvent::Joined { .. })));
+}
+
+#[test]
+fn ops_batch_with_trailing_duplicate_preserves_remaining_gap() {
+    let mut w = World::new(0, MS);
+    w.host.queue_op(OpKind::Replace { items: items(1) }).expect("v1");
+    w.join(S);
+    assert_eq!(w.guest.queue_items().len(), 1);
+
+    // Produce versions 2, 3, 4, 5 on the host.
+    let op2 = match &w.host.queue_op(OpKind::Insert { after: Some("i0".into()), items: vec![QueueItem { item_id: "i2".into(), track_id: "t2".into() }] }).expect("v2")[0].msg {
+        Msg::Op(op) => op.clone(),
+        other => panic!("expected op, got {other:?}"),
+    };
+    let op3 = match &w.host.queue_op(OpKind::Insert { after: Some("i2".into()), items: vec![QueueItem { item_id: "i3".into(), track_id: "t3".into() }] }).expect("v3")[0].msg {
+        Msg::Op(op) => op.clone(),
+        other => panic!("expected op, got {other:?}"),
+    };
+    let _op4 = w.host.queue_op(OpKind::Insert { after: Some("i3".into()), items: vec![QueueItem { item_id: "i4".into(), track_id: "t4".into() }] }).expect("v4");
+    let op5 = match &w.host.queue_op(OpKind::Insert { after: Some("i4".into()), items: vec![QueueItem { item_id: "i5".into(), track_id: "t5".into() }] }).expect("v5")[0].msg {
+        Msg::Op(op) => op.clone(),
+        other => panic!("expected op, got {other:?}"),
+    };
+
+    // Buffer 3 and 5 with 2 and 4 missing.
+    let _ = w.guest.on_message(Msg::Op(op3.clone()), 2 * S);
+    let _ = w.guest.on_message(Msg::Op(op5), 2 * S + MS);
+
+    // Receive Ops [2, 3]: op2 applies 2 and drains 3 (returning Gap because 5 is still buffered);
+    // trailing duplicate op3 returns Ignored, which must NOT clear the gap for missing version 4.
+    let (_, ev) = w.guest.on_message(Msg::Ops { ops: vec![op2, op3] }, 3 * S);
+    assert!(ev.contains(&GuestEvent::QueueChanged));
+    assert_eq!(w.guest.queue_items().len(), 3);
+
+    // After GAP_TIMEOUT_NS the guest must still request Resync { have: 3 } for missing version 4.
+    let (out, _) = w.guest.tick(3 * S + GAP_TIMEOUT_NS + MS);
+    assert!(out.contains(&Msg::Resync { have: 3 }), "expected resync for remaining gap, got {out:?}");
 }

@@ -102,6 +102,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         override fun toggle() = this@Playback.toggle()
         override fun load(track: Track, atMs: Long, playing: Boolean) = loadLiveTrack(track, atMs, playing)
         override fun followingChanged() = syncPreload()
+        override fun prepareLiveJoin() = stop()
     }, scope, SystemClock::uptimeMillis)
     private var request: Job? = null
     private val pendingWait = AdvanceWait()
@@ -936,18 +937,26 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         player.play()
     }
 
-    /** Signing out: nothing is restored afterwards. */
+    /** Stops playback, cancels pending loads and waits, and clears the queue (sign-out and Listen Together join). */
     fun stop() {
         restore.cancel()
         restoring = false
+        pendingMixes = null
+        entry++
         request?.cancel()
+        request = null
         pendingWait.cancel()
         resumedBase = null
-        // Mixes still on their way are this account's, not the next one's.
+        // Mixes still on their way belong to the previous queue, not the next session.
         mixesJob?.cancel()
+        mixesJob = null
         liveEngine.cancelLive()
+        liveEngine.clearLoadPosition()
         dropPreload()
         dropReplay()
+        ticker?.cancel()
+        ticker = null
+        listen = null
         player.pause()
         player.stop()
         player.clearMediaItems()
@@ -956,10 +965,13 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         duration = 0.0
         queue.clear()
         replaceInfinite(null)
+        shownQuality = null
         error = null
         origin = Origin.NETWORK
         fetching = false
-        listen = null
+        buffering = false
+        refetched = null
+        liveEngine.syncPlaying()
         persist()
     }
 

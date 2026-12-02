@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::fetch::{AlbumInfo, ArtistInfo, Chart, ChartKind, Key, TrackInfo};
+use super::fetch::{AlbumInfo, ArtistInfo, Chart, ChartKind, ChartSummary, Key, TrackInfo};
 use super::{Decade, Discovery, Genres, Listening, Mainstream, Overview, Range};
 use crate::error::{CoreError, CoreResult};
 #[cfg(not(test))]
@@ -75,7 +75,6 @@ impl<'de, K: Ord + Deserialize<'de>, V: Deserialize<'de>> Deserialize<'de> for M
 }
 
 type User = String;
-type Charts = Memo<(User, ChartKind, Range), Arc<Chart>>;
 /// A whole result of a period that is over.
 type Card<V> = Memo<(User, Range), V>;
 /// The user, the artist, a period's start, the artist's plays from then to now when a capped chart has them, and its
@@ -87,7 +86,8 @@ type PeriodArtist = (User, String, i64, Option<u32>, u32);
 #[serde(default)]
 pub struct StoredCaches {
     pub totals: Memo<(User, Range), u32>,
-    pub charts: Charts,
+    pub charts: Memo<(User, ChartKind, Range), Arc<Chart>>,
+    pub friend_charts: Memo<(User, ChartKind, Range), ChartSummary>,
     pub artists: Memo<String, Option<ArtistInfo>>,
     pub artist_tags: Memo<String, Vec<String>>,
     pub tracks: Memo<Key, Option<TrackInfo>>,
@@ -98,8 +98,6 @@ pub struct StoredCaches {
 
 #[derive(Default)]
 pub struct MemoryCaches {
-    /// One leaderboard of a period that is over can fetch up to 3 MB of these.
-    pub friend_charts: Charts,
     pub overviews: Card<Overview>,
     pub listening: Card<Listening>,
     pub genres: Card<Genres>,
@@ -148,13 +146,13 @@ impl Caches {
     fn remove_expired(&mut self, day: Day) {
         self.stored.totals.remove_expired(day);
         self.stored.charts.remove_expired(day);
+        self.stored.friend_charts.remove_expired(day);
         self.stored.artists.remove_expired(day);
         self.stored.artist_tags.remove_expired(day);
         self.stored.tracks.remove_expired(day);
         self.stored.albums.remove_expired(day);
         self.stored.album_years.remove_expired(day);
         self.stored.played_before.remove_expired(day);
-        self.memory.friend_charts.remove_expired(day);
         self.memory.overviews.remove_expired(day);
         self.memory.listening.remove_expired(day);
         self.memory.genres.remove_expired(day);
@@ -689,14 +687,6 @@ pub mod tests {
     }
 
     #[test]
-    fn a_friend_chart_alone_does_not_create_a_cache_file() {
-        let app = App::new(|_, _| json!({}));
-        let chart = || call(generation(), || fetch::friend_chart("noor", ChartKind::Artist, FIRST_VERSION_RANGE)).expect("friend chart");
-        assert!(Arc::ptr_eq(&chart(), &chart()));
-        assert!(!app.file().exists(), "a memory-only chart created the cache file");
-    }
-
-    #[test]
     fn rebuilding_a_finished_card_keeps_the_cache_file() {
         let app = App::new(one_artist(|| ()));
         let card = mainstream(generation(), "maya", LONG_AGO).expect("mainstream");
@@ -714,7 +704,7 @@ pub mod tests {
         let app = App::new(one_artist(|| ()));
         let result = call(generation(), || {
             fetch::artist("Mira Lane")?;
-            fetch::friend_chart("noor", ChartKind::Artist, FIRST_VERSION_RANGE)?;
+            insert(Field::Memory(|c| &mut c.decades), ("maya".into(), FIRST_VERSION_RANGE), vec![], KEEP_DAYS);
             Err::<(), _>(CoreError::Other("later lookup failed".into()))
         });
         assert!(matches!(result, Err(CoreError::Other(message)) if message == "later lookup failed"));
@@ -804,19 +794,24 @@ pub mod tests {
     }
 
     #[test]
-    fn a_stats_call_releases_an_expired_friend_chart_without_a_cache_file() {
+    fn a_stats_call_releases_expired_answers_without_a_cache_file() {
         let app = App::closed(|_, _| json!({}));
-        let key = ("noor".into(), ChartKind::Track, FIRST_VERSION_RANGE);
         let chart = Arc::new(Chart { entries: vec![ChartEntry { name: "Glass Hours".into(), artist: "Saint Ivory".into(), plays: 9 }] });
         let weak = Arc::downgrade(&chart);
-        insert(Field::Memory(|c| &mut c.friend_charts), key, chart, 1);
+        insert(Field::Stored(|c| &mut c.friend_charts), ("noor".into(), ChartKind::Track, FIRST_VERSION_RANGE), chart.summary(), 1);
+        insert(Field::Stored(|c| &mut c.charts), ("maya".into(), ChartKind::Track, FIRST_VERSION_RANGE), chart, 1);
+        insert(Field::Memory(|c| &mut c.decades), ("maya".into(), FIRST_VERSION_RANGE), vec![], 1);
         insert(Field::Stored(|c| &mut c.artist_tags), "saint ivory".into(), vec!["pop".into()], KEEP_DAYS);
         // A day goes by.
-        store().caches().memory.friend_charts.0.values_mut().for_each(|(expires, _, _)| *expires -= 1);
+        store().caches().stored.friend_charts.0.values_mut().for_each(|(expires, _, _)| *expires -= 1);
+        store().caches().stored.charts.0.values_mut().for_each(|(expires, _, _)| *expires -= 1);
+        store().caches().memory.decades.0.values_mut().for_each(|(expires, _, _)| *expires -= 1);
 
         mainstream(generation(), "maya", LONG_AGO).expect("an unrelated stats call");
 
-        assert_eq!(weak.strong_count(), 0, "expired friend chart owners");
+        assert_eq!(weak.strong_count(), 0, "expired chart owners");
+        assert_eq!(store().caches().stored.friend_charts.0.len(), 0);
+        assert_eq!(store().caches().memory.decades.0.len(), 0);
         assert_eq!(get(&Field::Stored(|c| &mut c.artist_tags), &"saint ivory".into()), Some(vec!["pop".into()]));
         assert!(app.left().is_empty());
     }
@@ -843,34 +838,51 @@ pub mod tests {
     }
 
     #[test]
-    fn friends_charts_are_kept_for_the_launch_but_not_in_the_file() {
+    fn a_past_leaderboard_needs_no_friends_charts_after_a_relaunch() {
         static FRIEND_CHARTS: AtomicUsize = AtomicUsize::new(0);
         let app = App::new(|method, params| {
             let is = |user: &str| params.iter().any(|(_, v)| v == user);
             match method {
-                "user.getFriends" => json!({"friends": {"user": [{"name": "noor"}]}}),
+                "user.getFriends" => json!({"friends": {"user": [{"name": "noor"}, {"name": "theo"}]}}),
                 "user.getInfo" => json!({"user": {"name": "maya"}}),
+                "user.getRecentTracks" if is("theo") => json!({"recenttracks": {"@attr": {"total": "1500"}}}),
                 "user.getWeeklyArtistChart" if is("maya") => json!({"weeklyartistchart": {"artist": [{"name": "Mira Lane", "playcount": "5"}]}}),
                 "user.getWeeklyTrackChart" if is("maya") => json!({"weeklytrackchart": {"track": [{"name": "Low Tide", "artist": {"#text": "Mira Lane"}, "playcount": "3"}]}}),
-                "user.getWeeklyArtistChart" | "user.getWeeklyTrackChart" => {
+                "user.getWeeklyArtistChart" if is("theo") => {
                     FRIEND_CHARTS.fetch_add(1, Relaxed);
-                    json!({"weeklyartistchart": {"artist": [{"name": "Saint Ivory", "playcount": "9"}]}, "weeklytrackchart": {"track": [{"name": "Glass Hours", "artist": {"#text": "Saint Ivory"}, "playcount": "9"}]}})
+                    let artists: Vec<_> = (0..fetch::CHART_CAP).map(|i| json!({"name": format!("Artist {i}"), "playcount": (fetch::CHART_CAP - i).to_string()})).collect();
+                    json!({"weeklyartistchart": {"artist": artists}})
+                }
+                "user.getWeeklyArtistChart" => {
+                    FRIEND_CHARTS.fetch_add(1, Relaxed);
+                    json!({"weeklyartistchart": {"artist": [{"name": "Mira Lane", "playcount": "9"}, {"name": "Saint Ivory", "playcount": "2"}]}})
+                }
+                "user.getWeeklyTrackChart" => {
+                    FRIEND_CHARTS.fetch_add(1, Relaxed);
+                    let track = |name: &str, plays: &str| json!({"name": name, "artist": {"#text": "Mira Lane"}, "playcount": plays});
+                    json!({"weeklytrackchart": {"track": [track("Glass Hours", "4"), track("Low Tide", "4"), track("Paper Lanterns", "1")]}})
                 }
                 _ => json!({}),
             }
         });
         let board = leaderboard(generation(), "maya", LONG_AGO).expect("leaderboard");
-        assert_eq!(board.entries.iter().map(|e| (e.name.as_str(), e.scrobbles)).collect::<Vec<_>>(), [("noor", 9), ("maya", 5)]);
-        assert_eq!(leaderboard(generation(), "maya", LONG_AGO).expect("leaderboard"), board);
-        assert_eq!(FRIEND_CHARTS.load(Relaxed), 2);
-        assert!(app.saved().contains("Mira Lane") && app.saved().contains("Low Tide"), "{}", app.saved());
-        assert!(!app.saved().contains("Saint Ivory") && !app.saved().contains("Glass Hours"), "{}", app.saved());
-
-        let original = format!("{}\n", app.saved());
-        fs::write(app.file(), &original).expect("mark the cache file");
-        app.relaunch();
-        assert_eq!(leaderboard(generation(), "maya", LONG_AGO).expect("refill the friend charts"), board);
+        assert_eq!(board.entries.iter().map(|e| (e.name.as_str(), e.scrobbles, e.artists)).collect::<Vec<_>>(), [("theo", 1500, 1000), ("noor", 11, 2), ("maya", 5, 1)]);
+        let matches: Vec<_> = board.matches.iter().map(|m| (m.friend.as_str(), m.name.as_str())).collect();
+        assert_eq!(matches, [("noor", "Mira Lane"), ("theo", "Low Tide"), ("noor", "Low Tide")]);
         assert_eq!(FRIEND_CHARTS.load(Relaxed), 4);
-        assert_eq!(app.saved(), original, "refilling the friend charts rewrote the cache file");
+        assert!(!app.saved().contains("Saint Ivory") && !app.saved().contains("Paper Lanterns"), "{}", app.saved());
+
+        // Once from the first launch's file and once from the file saved over it.
+        for _ in 0..2 {
+            app.relaunch();
+            assert_eq!(leaderboard(generation(), "maya", LONG_AGO).expect("leaderboard"), board);
+            assert_eq!(FRIEND_CHARTS.load(Relaxed), 4);
+            fs::remove_file(app.file()).expect("remove the file");
+            call(generation(), || {
+                insert(Stored(|c| &mut c.artist_tags), "new".into(), vec![], KEEP_DAYS);
+                Ok(())
+            })
+            .expect("a call that saves");
+        }
     }
 }

@@ -99,3 +99,7 @@ pub const GAP_TIMEOUT_NS: i64 = 2_000_000_000;
 /// Minimum time between two answered `Resync`s from one guest. Below
 /// [`GAP_TIMEOUT_NS`], so an honest guest's retry is always answered.
 pub const RESYNC_MIN_NS: i64 = 500_000_000;
+/// How long a guest waits for `Welcome` before retrying `Hello`. Above
+/// [`RESYNC_MIN_NS`], so a reconnect whose first `Hello` was rate-limited
+/// while the old connection was still open recovers on the next try.
+pub const HELLO_RETRY_NS: i64 = 2 * RESYNC_MIN_NS;

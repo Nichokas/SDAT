@@ -237,11 +237,11 @@ fn route_from(peers: &Peers, outs: Vec<super::session::Out>, own: Option<(&str, 
         match o.to {
             To::All => p.values().for_each(|(_, tx)| tx.send(o.msg.clone())),
             To::Peer(id) => {
-                if let Some((_, tx)) = p.get(&id) {
-                    tx.send(o.msg);
-                } else if let Some((own_id, tx)) = own
+                if let Some((own_id, tx)) = own
                     && own_id == id
                 {
+                    tx.send(o.msg);
+                } else if let Some((_, tx)) = p.get(&id) {
                     tx.send(o.msg);
                 }
             }
@@ -401,12 +401,54 @@ impl LiveHost {
     }
 }
 
+/// Per-connection host state: a connection joins `peers` only when its own
+/// `Hello` produces a `Welcome`, never because an older connection for the
+/// same peer is still open.
+#[derive(Debug)]
+struct GuestConn {
+    peer: String,
+    token: u64,
+    tx: Outbox,
+    registered: bool,
+}
+
+impl GuestConn {
+    fn on_message(&mut self, state: &Mutex<HostSession>, peers: &Peers, m: Msg, now: i64) -> Vec<HostCommand> {
+        if !self.registered && !matches!(m, Msg::Hello { .. }) {
+            return Vec::new();
+        }
+        // Snapshot (Welcome), registration and routing happen under the
+        // state lock, and every other sender routes under it too, so no
+        // queue or playback update can fall between them.
+        let mut s = state.lock().unwrap_or_else(PoisonError::into_inner);
+        let outs = s.on_message(&self.peer, m, now);
+        // Broadcasts reach a connection only once its Hello is accepted.
+        if !self.registered && outs.iter().any(|o| matches!(o.msg, Msg::Welcome { .. })) {
+            self.registered = true;
+            peers.lock().unwrap_or_else(PoisonError::into_inner).insert(self.peer.clone(), (self.token, self.tx.clone()));
+        }
+        route_from(peers, outs, (!self.registered).then_some((self.peer.as_str(), &self.tx)));
+        s.take_commands()
+    }
+
+    /// Removes the peer from `peers` and `state` if this connection still
+    /// owns the entry. Returns whether the guest list may have changed.
+    fn disconnect(self, state: &Mutex<HostSession>, peers: &Peers) -> bool {
+        let mut s = state.lock().unwrap_or_else(PoisonError::into_inner);
+        if !self.registered || !unregister(peers, &self.peer, self.token) {
+            return false;
+        }
+        s.peer_disconnected(&self.peer);
+        true
+    }
+}
+
 async fn serve_guest(conn: Connection, state: Arc<Mutex<HostSession>>, peers: Peers, reported: Reported, listener: Arc<dyn LiveListener>) {
     let peer = conn.remote_id().to_string();
     let Ok(Ok((mut send, mut recv))) = tokio::time::timeout(HELLO_TIMEOUT, conn.accept_bi()).await else { return };
     let (tx, mut rx) = Outbox::new();
-    let token = next_token();
-    let mut registered = false;
+    let kicked = Arc::clone(&tx.kicked);
+    let mut guest = GuestConn { peer, token: next_token(), tx, registered: false };
     let writer = tokio::spawn(async move {
         while let Some(m) = rx.recv().await {
             let end = matches!(m, Msg::End { .. } | Msg::Reject { .. });
@@ -424,7 +466,7 @@ async fn serve_guest(conn: Connection, state: Arc<Mutex<HostSession>>, peers: Pe
         // Until its Hello is accepted a connection must speak within
         // HELLO_TIMEOUT, so idle or uninvited peers cannot pile up.
         let read = async {
-            if registered {
+            if guest.registered {
                 Some(read_msg(&mut recv).await)
             } else {
                 tokio::time::timeout(HELLO_TIMEOUT, read_msg(&mut recv)).await.ok()
@@ -432,44 +474,27 @@ async fn serve_guest(conn: Connection, state: Arc<Mutex<HostSession>>, peers: Pe
         };
         let m = tokio::select! {
             m = read => m,
-            () = tx.kicked.wait() => break,
+            () = kicked.wait() => break,
         };
         let Some(Ok(m)) = m else { break };
-        let now = mono_now_ns();
-        // Snapshot (Welcome), registration and routing happen under the
-        // state lock, and every other sender routes under it too, so no
-        // queue or playback update can fall between them.
-        let cmds = {
-            let mut s = state.lock().unwrap_or_else(PoisonError::into_inner);
-            let outs = s.on_message(&peer, m, now);
-            // Broadcasts reach a connection only once its Hello is accepted.
-            if !registered && s.guests().iter().any(|g| g.peer == peer) {
-                registered = true;
-                peers.lock().unwrap_or_else(PoisonError::into_inner).insert(peer.clone(), (token, tx.clone()));
-            }
-            route_from(&peers, outs, Some((&peer, &tx)));
-            s.take_commands()
-        };
+        let was_registered = guest.registered;
+        let cmds = guest.on_message(&state, &peers, m, mono_now_ns());
         for c in cmds {
             listener.on_event(LiveEvent::Command(c));
         }
-        report_guests(&reported, &state, &*listener);
+        if was_registered || guest.registered {
+            report_guests(&reported, &state, &*listener);
+        }
     }
-    if tx.kicked.is_set() {
+    if kicked.is_set() {
         conn.close(1u32.into(), b"too slow");
     }
-    drop(tx);
     // A newer connection from the same guest may own the entry by now.
     // Both removals happen under the state lock (order state -> peers), so
     // a reconnect's Hello cannot slip in between them.
-    {
-        let mut s = state.lock().unwrap_or_else(PoisonError::into_inner);
-        if !registered || !unregister(&peers, &peer, token) {
-            drop(s);
-            writer.abort();
-            return;
-        }
-        s.peer_disconnected(&peer);
+    if !guest.disconnect(&state, &peers) {
+        writer.abort();
+        return;
     }
     report_guests(&reported, &state, &*listener);
     writer.abort();
@@ -899,6 +924,100 @@ mod tests {
         // Same count, same peer, new name.
         step("b", hello("B2"), 10);
         assert_eq!(names(), [vec!["A"], vec!["B"], vec!["B2"]]);
+    }
+
+    #[test]
+    fn rate_limited_hello_does_not_register_connection() {
+        use super::super::HEARTBEAT_NS;
+        use super::super::session::{HELLO_RETRY_NS, RESYNC_MIN_NS};
+        let state = Mutex::new(HostSession::new("Host".into(), 0));
+        let secret = state.lock().expect("state").secret.clone();
+        let hello = || Msg::Hello { proto: PROTO_VERSION, secret: secret.clone(), name: "Guest".into() };
+        let peers: Peers = Arc::default();
+
+        let t0 = HEARTBEAT_NS;
+        let (tx1, mut rx1) = Outbox::new();
+        let mut conn1 = GuestConn { peer: "g".into(), token: 1, tx: tx1, registered: false };
+        conn1.on_message(&state, &peers, hello(), t0);
+        assert!(conn1.registered);
+        assert!(matches!(rx1.try_recv(), Ok(Msg::Welcome { .. })));
+
+        // Reconnect arrives within RESYNC_MIN_NS while conn1 is still open:
+        // host drops Hello silently, so conn2 must NOT register or steal peers["g"].
+        let (tx2, mut rx2) = Outbox::new();
+        let mut conn2 = GuestConn { peer: "g".into(), token: 2, tx: tx2, registered: false };
+        conn2.on_message(&state, &peers, hello(), t0 + RESYNC_MIN_NS / 5);
+        assert!(!conn2.registered);
+        assert_eq!(peers.lock().expect("peers").get("g").map(|(t, _)| *t), Some(1));
+        assert!(matches!(rx2.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+
+        // Broadcasts reach conn1 only, never unregistered conn2.
+        let hb = state.lock().expect("state").tick(t0 + RESYNC_MIN_NS / 2);
+        route(&peers, hb);
+        assert!(matches!(rx1.try_recv(), Ok(Msg::Heartbeat { .. })));
+        assert!(matches!(rx2.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+
+        // Non-Hello messages from unregistered conn2 are ignored (no Pong to conn1,
+        // no Resync bumping last_resync_ns right before the Hello retry).
+        conn2.on_message(&state, &peers, Msg::Resync { have: 0 }, t0 + HELLO_RETRY_NS - 2);
+        conn2.on_message(&state, &peers, Msg::Ping { id: 1, t0: 0 }, t0 + HELLO_RETRY_NS - 1);
+        assert!(matches!(rx1.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+        assert!(matches!(rx2.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+
+        // Once conn2 retries Hello after HELLO_RETRY_NS, it receives Welcome and takes over.
+        conn2.on_message(&state, &peers, hello(), t0 + HELLO_RETRY_NS);
+        assert!(conn2.registered);
+        assert_eq!(peers.lock().expect("peers").get("g").map(|(t, _)| *t), Some(2));
+        assert!(matches!(rx2.try_recv(), Ok(Msg::Welcome { .. })));
+
+        // conn1 later closing does not drop the guest now owned by conn2.
+        assert!(!conn1.disconnect(&state, &peers));
+        assert_eq!(state.lock().expect("state").guests().len(), 1);
+        assert_eq!(peers.lock().expect("peers").get("g").map(|(t, _)| *t), Some(2));
+    }
+
+    #[test]
+    fn rejected_reconnect_and_old_disconnect_preserve_correct_owner() {
+        use super::super::session::RESYNC_MIN_NS;
+        let state = Mutex::new(HostSession::new("Host".into(), 0));
+        let secret = state.lock().expect("state").secret.clone();
+        let hello = |s: &str| Msg::Hello { proto: PROTO_VERSION, secret: s.into(), name: "Guest".into() };
+        let peers: Peers = Arc::default();
+
+        let (tx1, mut rx1) = Outbox::new();
+        let mut conn1 = GuestConn { peer: "g".into(), token: 1, tx: tx1, registered: false };
+        conn1.on_message(&state, &peers, hello(&secret), 0);
+        assert!(matches!(rx1.try_recv(), Ok(Msg::Welcome { .. })));
+
+        // A second connection with a bad secret gets Reject itself without affecting conn1.
+        let (tx_bad, mut rx_bad) = Outbox::new();
+        let mut bad = GuestConn { peer: "g".into(), token: 2, tx: tx_bad, registered: false };
+        bad.on_message(&state, &peers, hello("wrong"), RESYNC_MIN_NS);
+        assert!(!bad.registered);
+        assert!(matches!(rx_bad.try_recv(), Ok(Msg::Reject { reason: RejectReason::BadSecret, .. })));
+        assert!(matches!(rx1.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+        assert!(!bad.disconnect(&state, &peers));
+        assert_eq!(state.lock().expect("state").guests().len(), 1);
+
+        // Refresh conn1's rate limit so conn2's first Hello is dropped, then disconnect conn1.
+        conn1.on_message(&state, &peers, hello(&secret), RESYNC_MIN_NS);
+        assert!(matches!(rx1.try_recv(), Ok(Msg::Welcome { .. })));
+
+        let (tx2, mut rx2) = Outbox::new();
+        let mut conn2 = GuestConn { peer: "g".into(), token: 3, tx: tx2, registered: false };
+        conn2.on_message(&state, &peers, hello(&secret), RESYNC_MIN_NS + 10);
+        assert!(!conn2.registered);
+        assert!(conn1.disconnect(&state, &peers));
+        assert!(state.lock().expect("state").guests().is_empty());
+
+        // The snapshot rate limit outlives disconnect, so an immediate retry is still dropped
+        // and the next retry after RESYNC_MIN_NS succeeds.
+        conn2.on_message(&state, &peers, hello(&secret), RESYNC_MIN_NS + 20);
+        assert!(!conn2.registered);
+        conn2.on_message(&state, &peers, hello(&secret), 2 * RESYNC_MIN_NS);
+        assert!(conn2.registered);
+        assert!(matches!(rx2.try_recv(), Ok(Msg::Welcome { .. })));
+        assert_eq!(state.lock().expect("state").guests().len(), 1);
     }
 
     /// Real iroh connection between two endpoints on this machine. Needs

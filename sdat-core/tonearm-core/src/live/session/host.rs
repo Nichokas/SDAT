@@ -457,11 +457,16 @@ impl HostSession {
         true
     }
 
+    /// Records a snapshot/resync response time while bounding the map for departed peers.
+    fn record_resync(&mut self, peer: &str, now_ns: i64) {
+        if self.last_resync_ns.len() > 4 * MAX_GUESTS {
+            self.last_resync_ns.retain(|_, t| now_ns - *t < RESYNC_MIN_NS);
+        }
+        self.last_resync_ns.insert(peer.to_owned(), now_ns);
+    }
+
     pub fn on_message(&mut self, peer: &str, msg: Msg, now_ns: i64) -> Vec<Out> {
         match msg {
-            // A joined guest repeating Hello gets the same per-guest limit as
-            // Resync, so it cannot make the host clone full snapshots in a loop.
-            Msg::Hello { .. } if self.guests.contains_key(peer) && self.last_resync_ns.get(peer).is_some_and(|t| now_ns - t < RESYNC_MIN_NS) => Vec::new(),
             Msg::Hello { proto, secret, name } => {
                 if proto != PROTO_VERSION {
                     return vec![to(peer, Msg::Reject { reason: RejectReason::IncompatibleVersion, proto: PROTO_VERSION })];
@@ -469,11 +474,16 @@ impl HostSession {
                 if secret != self.secret {
                     return vec![to(peer, Msg::Reject { reason: RejectReason::BadSecret, proto: PROTO_VERSION })];
                 }
+                // Rate-limit repeated Hellos across reconnects and Bye/Hello cycles too,
+                // so a peer cannot force full snapshot clones in a tight loop.
+                if self.last_resync_ns.get(peer).is_some_and(|t| now_ns - t < RESYNC_MIN_NS) {
+                    return Vec::new();
+                }
                 if !self.guests.contains_key(peer) && self.guests.len() >= MAX_GUESTS {
                     return vec![to(peer, Msg::Reject { reason: RejectReason::Full, proto: PROTO_VERSION })];
                 }
                 let name: String = name.chars().take(40).collect();
-                self.last_resync_ns.insert(peer.to_owned(), now_ns);
+                self.record_resync(peer, now_ns);
                 self.guests.insert(peer.to_owned(), GuestInfo { peer: peer.to_owned(), name });
                 let mut anchor = self.anchor.clone();
                 anchor.position_ms = anchor.position_at(now_ns);
@@ -497,7 +507,7 @@ impl HostSession {
             // for full snapshots in a loop cannot make the host buffer them.
             Msg::Resync { .. } if self.last_resync_ns.get(peer).is_some_and(|t| now_ns - t < RESYNC_MIN_NS) => Vec::new(),
             Msg::Resync { have } => {
-                self.last_resync_ns.insert(peer.to_owned(), now_ns);
+                self.record_resync(peer, now_ns);
                 match self.queue.ops_since(have).filter(|ops| fits_frame(ops)) {
                 Some(ops) => {
                     let mut v = vec![to(peer, Msg::Ops { ops })];
@@ -525,7 +535,6 @@ impl HostSession {
             }
             Msg::Bye => {
                 self.guests.remove(peer);
-                self.last_resync_ns.remove(peer);
                 Vec::new()
             }
             // Guests cannot send host messages.
@@ -535,7 +544,6 @@ impl HostSession {
 
     pub fn peer_disconnected(&mut self, peer: &str) {
         self.guests.remove(peer);
-        self.last_resync_ns.remove(peer);
     }
 
     /// Host player state changed (play, pause, seek, new track). Coalesced

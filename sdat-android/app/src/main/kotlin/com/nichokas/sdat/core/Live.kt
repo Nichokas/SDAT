@@ -148,6 +148,7 @@ object Live {
             follower = f
             player.liveEngine.liveFollowing = true
             player.liveEngine.liveTarget = f::hostPosition
+            player.liveEngine.prepareLiveJoin()
             every(250) { if (mode == LiveMode.Joined) f.tick() }
         } catch (_: FfiException) {
             mode = LiveMode.Ended("This invitation isn't valid.")

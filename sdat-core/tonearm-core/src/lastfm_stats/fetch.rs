@@ -9,7 +9,7 @@ use chrono::Datelike;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::store::Field::{Memory, Stored};
+use super::store::Field::Stored;
 use super::store::{self, KEEP_DAYS};
 use super::{Range, compute};
 use crate::error::{CoreError, CoreResult as Result};
@@ -82,6 +82,25 @@ impl Chart {
     pub fn plays(&self) -> BTreeMap<Key, u32> {
         self.entries.iter().map(|e| (e.key(), e.plays)).collect()
     }
+
+    pub fn summary(&self) -> ChartSummary {
+        let most = self.entries.first().map_or(0, |e| e.plays);
+        ChartSummary {
+            entries: self.entries.len() as u32,
+            plays: (!self.is_capped()).then(|| self.entries.iter().map(|e| e.plays).sum()),
+            top: self.entries.iter().take_while(|e| e.plays == most).cloned().collect(),
+        }
+    }
+}
+
+/// What the leaderboard uses of a chart. A whole chart of every friend would take megabytes on disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChartSummary {
+    pub entries: u32,
+    /// `None` when Last.fm cut the chart off.
+    pub plays: Option<u32>,
+    /// The most played entry and those tied with it.
+    pub top: Vec<ChartEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -292,9 +311,8 @@ pub fn chart(user: &str, kind: ChartKind, range: Range) -> Result<Arc<Chart>> {
     store::get_or_try_closed(Stored(|c| &mut c.charts), (user.to_lowercase(), kind, range), range, || Ok(Arc::new(fresh_chart(user, kind, range)?)))
 }
 
-/// Cached for this launch only.
-pub fn friend_chart(friend: &str, kind: ChartKind, range: Range) -> Result<Arc<Chart>> {
-    store::get_or_try_closed(Memory(|c| &mut c.friend_charts), (friend.to_lowercase(), kind, range), range, || Ok(Arc::new(fresh_chart(friend, kind, range)?)))
+pub fn friend_chart(friend: &str, kind: ChartKind, range: Range) -> Result<ChartSummary> {
+    store::get_or_try_closed(Stored(|c| &mut c.friend_charts), (friend.to_lowercase(), kind, range), range, || Ok(fresh_chart(friend, kind, range)?.summary()))
 }
 
 /// Not cached, for a range that ends now and would never be asked for again.

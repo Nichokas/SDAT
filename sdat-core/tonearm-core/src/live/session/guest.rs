@@ -5,7 +5,7 @@ use super::super::drift::{Correction, DriftController, HOST_JUMP_MS};
 use super::super::proto::{Anchor, EndReason, FEATURE_PLAY_NEXT, FEATURE_SEEK, GuestCommand, Msg, RejectReason};
 use super::super::queue::{GuestApply, GuestQueue, QueueItem};
 use super::super::{HOST_TIMEOUT_NS, PROTO_VERSION};
-use super::{BURST_INTERVAL_NS, BURST_PINGS, CMD_BURST, CMD_WINDOW_NS, GAP_TIMEOUT_NS, PING_INTERVAL_NS, valid_command};
+use super::{BURST_INTERVAL_NS, BURST_PINGS, CMD_BURST, CMD_WINDOW_NS, GAP_TIMEOUT_NS, HELLO_RETRY_NS, PING_INTERVAL_NS, valid_command};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum GuestPhase {
@@ -47,6 +47,9 @@ pub struct GuestSession {
     anchor: Option<Anchor>,
     drift: DriftController,
     last_heard_ns: i64,
+    /// When `Hello` was last sent while awaiting `Welcome`; `tick` retries it
+    /// after [`HELLO_RETRY_NS`].
+    hello_sent_ns: Option<i64>,
     next_ping_id: u64,
     pings_sent: u64,
     last_ping_ns: i64,
@@ -79,6 +82,7 @@ impl GuestSession {
             anchor: None,
             drift: DriftController::new(),
             last_heard_ns: now_ns,
+            hello_sent_ns: Some(now_ns),
             next_ping_id: 0,
             pings_sent: 0,
             last_ping_ns: i64::MIN / 2,
@@ -175,6 +179,7 @@ impl GuestSession {
         self.pings_sent = 0;
         self.outstanding.clear();
         self.last_heard_ns = now_ns;
+        self.hello_sent_ns = Some(now_ns);
         let mut v = vec![self.hello()];
         if self.queue.has_snapshot() {
             v.push(Msg::Resync { have: self.queue.queue().version });
@@ -187,6 +192,7 @@ impl GuestSession {
             return Vec::new();
         }
         self.phase = GuestPhase::Ended(r);
+        self.hello_sent_ns = None;
         vec![GuestEvent::Ended(r)]
     }
 
@@ -260,22 +266,31 @@ impl GuestSession {
     pub fn on_message(&mut self, msg: Msg, now_ns: i64) -> (Vec<Msg>, Vec<GuestEvent>) {
         let mut out = Vec::new();
         let mut ev = Vec::new();
-        if matches!(self.phase, GuestPhase::Ended(_) | GuestPhase::Rejected(_)) {
+        // Ignore pre-Welcome messages before refreshing `last_heard_ns`, so
+        // heartbeats cannot keep a connection waiting on `Hello` alive.
+        let allowed = match self.phase {
+            GuestPhase::Joining => matches!(msg, Msg::Welcome { .. } | Msg::Reject { .. }),
+            GuestPhase::Joined if self.hello_sent_ns.is_some() => {
+                matches!(msg, Msg::Welcome { .. } | Msg::Reject { .. } | Msg::End { .. })
+            }
+            GuestPhase::Joined => true,
+            GuestPhase::Ended(_) | GuestPhase::Rejected(_) => false,
+        };
+        if !allowed {
             return (out, ev);
         }
         self.last_heard_ns = now_ns;
-        if self.phase == GuestPhase::Joining && !matches!(msg, Msg::Welcome { .. } | Msg::Reject { .. }) {
-            return (out, ev); // state arrives with the Welcome
-        }
         match msg {
             Msg::Welcome { proto, host_name, snapshot, anchor, guest_control, features, .. } => {
                 if proto != PROTO_VERSION {
                     self.phase = GuestPhase::Rejected(RejectReason::IncompatibleVersion);
+                    self.hello_sent_ns = None;
                     ev.push(GuestEvent::Rejected(RejectReason::IncompatibleVersion));
                     return (out, ev);
                 }
-                let first = self.phase == GuestPhase::Joining;
+                let joining = self.phase == GuestPhase::Joining || self.hello_sent_ns.is_some();
                 self.phase = GuestPhase::Joined;
+                self.hello_sent_ns = None;
                 self.host_name.clone_from(&host_name);
                 // A different host epoch means the host restarted: start over.
                 if self.anchor.as_ref().is_some_and(|a| a.epoch != anchor.epoch) {
@@ -291,12 +306,13 @@ impl GuestSession {
                 self.set_control(guest_control, &mut ev);
                 self.host_play_next = features.iter().any(|f| f == FEATURE_PLAY_NEXT);
                 self.host_seek = features.iter().any(|f| f == FEATURE_SEEK);
-                if first {
+                if joining {
                     ev.insert(0, GuestEvent::Joined { host_name });
                 }
             }
             Msg::Reject { reason, .. } => {
                 self.phase = GuestPhase::Rejected(reason);
+                self.hello_sent_ns = None;
                 ev.push(GuestEvent::Rejected(reason));
             }
             Msg::Pong { id, t0, t1, t2 } => {
@@ -324,8 +340,15 @@ impl GuestSession {
                     }
                 }
                 self.resync_sent_ns = None;
-                let changed = self.queue.queue().version != before;
-                let r = if changed && matches!(last, GuestApply::Ignored) { GuestApply::Changed } else { last };
+                let r = if last == GuestApply::NeedSnapshot {
+                    GuestApply::NeedSnapshot
+                } else if self.queue.has_pending() {
+                    GuestApply::Gap { have: self.queue.queue().version }
+                } else if self.queue.queue().version != before {
+                    GuestApply::Changed
+                } else {
+                    last
+                };
                 self.queue_result(r, before, now_ns, &mut out, &mut ev);
             }
             Msg::Snapshot(s) => {
@@ -346,7 +369,7 @@ impl GuestSession {
         (out, ev)
     }
 
-    /// Call about every 100-250 ms. Sends pings and resyncs, detects a lost host.
+    /// Call about every 100-250 ms. Retries `Hello`, sends pings and resyncs, detects a lost host.
     pub fn tick(&mut self, now_ns: i64) -> (Vec<Msg>, Vec<GuestEvent>) {
         let mut out = Vec::new();
         let mut ev = Vec::new();
@@ -356,6 +379,13 @@ impl GuestSession {
         }
         if now_ns - self.last_heard_ns > HOST_TIMEOUT_NS {
             ev.extend(self.ended(EndReason::HostLost));
+            return (out, ev);
+        }
+        if let Some(sent_ns) = self.hello_sent_ns {
+            if now_ns - sent_ns >= HELLO_RETRY_NS {
+                self.hello_sent_ns = Some(now_ns);
+                out.push(self.hello());
+            }
             return (out, ev);
         }
         if self.phase == GuestPhase::Joined {
