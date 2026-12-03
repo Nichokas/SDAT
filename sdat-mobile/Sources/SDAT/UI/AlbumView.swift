@@ -105,6 +105,7 @@ struct PlaylistView: View {
     @State private var editing = false
     @State private var confirmDelete = false
     @State private var deleting = false
+    @State private var lastMosaic: [String] = []
 
     init(id: String) {
         self.id = id
@@ -123,8 +124,7 @@ struct PlaylistView: View {
                     subtitle: mine?.owned == true ? "My playlist" : [pl.creator, pl.isMix ? "Mix" : "Playlist"].compactMap { $0 }.joined(separator: " · "),
                     subtitleRoute: nil,
                     cover: pl.coverUrlLarge ?? pl.coverUrl,
-                    // A sort must not change the cover.
-                    mosaic: songs.sort == nil ? mosaicCovers : [],
+                    mosaic: mosaic,
                     tracks: songs.order.shown,
                     loadingMore: songs.loading || !songs.started,
                     footer: [Fmt.summary(count: pl.trackCount, secs: pl.durationSecs), Fmt.updated(pl.updatedAt)].compactMap { $0 }.joined(separator: "\n"),
@@ -153,7 +153,7 @@ struct PlaylistView: View {
         .toolbar {
             if let pl, !pl.isMix, !reordering {
                 SortMenu(order: songs.sort, standard: nil, pick: sort)
-                    // A list loaded before the moves are sent would not have them.
+                    // Another list would not know that moves are being sent, and let songs be removed meanwhile.
                     .disabled(songs.saving)
             }
         }
@@ -195,6 +195,11 @@ struct PlaylistView: View {
         }
     }
 
+    /// From the playlist's own order: a sort must not change the artwork.
+    private var mosaic: [String] {
+        songs.sort == nil && !songs.order.shown.isEmpty ? mosaicCovers : lastMosaic
+    }
+
     private var mosaicCovers: [String] {
         // Stops at the fourth cover: this runs on every page of a playlist still loading.
         var c: [String] = []
@@ -214,6 +219,7 @@ struct PlaylistView: View {
 
     private func sort(_ order: TrackOrder?) {
         Preferences.shared.playlistTrackSort = order
+        lastMosaic = mosaic
         songs = PlaylistSongs(id: id, sort: order)
         loadAttempt += 1
     }
