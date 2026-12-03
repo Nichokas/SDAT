@@ -18,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -207,7 +208,8 @@ private fun <K : Enum<K>> CollectionSortButton(prefs: Preferences, sorting: Coll
 fun CollectionTracksView(prefs: Preferences, open: (TrackOrder?) -> FavouriteTracksPager = ::favouriteTracks) {
     val order = songSorting.request(prefs.sort(songSorting))?.let { TrackOrder(it.by, it.direction) }
     val songs = rememberRetained(Favs.revision, order) { FavouriteSongs(open(order)) }
-    var genre by rememberRetained { mutableStateOf<GenreCount?>(null) }
+    // Without its own key it would share the songs' slot.
+    var genre by key("genre") { rememberRetained { mutableStateOf<GenreCount?>(null) } }
     val items = songs.loader.list.items
     val shown = remember(items, genre) { items.ofGenre(genre) }
     val list = rememberLazyListState()

@@ -69,7 +69,7 @@ enum class Accent(val key: String, val label: String) {
 }
 
 /** User preferences. Secrets never go here; see [Secrets]. */
-class Preferences(context: Context) {
+class Preferences(context: Context, private val cacheLimitDefault: () -> ULong = ::audioCacheLimitDefault) {
     private val d = context.getSharedPreferences("preferences", Context.MODE_PRIVATE)
 
     private val quality = mutableStateOf(Quality.HI_FI)
@@ -148,7 +148,7 @@ class Preferences(context: Context) {
         autoplayOn.value = d.getBoolean("autoplay", true)
         normalization.value = d.getString("volumeNormalization", null).let { key -> VolumeNormalization.entries.firstOrNull { it.key == key } }
             ?: VolumeNormalization.AUTO
-        cacheLimit.longValue = d.getLong("audioCacheLimit", audioCacheLimitDefault().toLong())
+        cacheLimit.longValue = d.getLong("audioCacheLimit", cacheLimitDefault().toLong())
         lastFm.value = d.getBoolean("scrobbleLastFm", false)
         listenBrainz.value = d.getBoolean("scrobbleListenBrainz", false)
         liveDelay.intValue = d.getInt("liveExtraLatencyMsV2", 0)

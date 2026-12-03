@@ -3,12 +3,16 @@ package com.nichokas.sdat.ui
 import com.nichokas.sdat.core.OwnPlaylists
 import com.nichokas.sdat.core.PageLoad
 import com.nichokas.sdat.core.Sort
+import com.nichokas.sdat.core.TIMED_OUT
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.job
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,6 +27,7 @@ import uniffi.tonearm_ffi.TrackOrder
 import uniffi.tonearm_ffi.TrackPager
 import uniffi.tonearm_ffi.TrackSort
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class PlaylistModelTest {
     private val byTitle = Sort(TrackSort.TITLE, SortDirection.ASCENDING)
     private val byAlbum = Sort(TrackSort.ALBUM, SortDirection.DESCENDING)
@@ -36,8 +41,9 @@ class PlaylistModelTest {
         override suspend fun nextPage() = CompletableDeferred<List<Track>?>().also { answers += it }.await()
     }
 
-    private inner class Page(scope: CoroutineScope) {
+    private inner class Page(val scope: TestScope) {
         val pagers = mutableListOf<Pager>()
+        val flashes = mutableListOf<String>()
         val moves = mutableListOf<CompletableDeferred<Unit>>()
         val model = PlaylistModel(
             "p",
@@ -47,6 +53,7 @@ class PlaylistModelTest {
             open = { order -> Pager(order).also { pagers += it } },
             sendMove = { CompletableDeferred<Unit>().also { moves += it }.await() },
             loadOwn = {},
+            flash = { flashes += it },
         )
 
         val rows get() = model.mover.songs.shown.map { it.id }
@@ -69,7 +76,7 @@ class PlaylistModelTest {
         }
     }
 
-    private fun test(body: suspend Page.() -> Unit) = runBlocking {
+    private fun test(body: suspend Page.() -> Unit) = runTest {
         val page = Page(this)
         page.body()
         page.model.close()
@@ -168,6 +175,70 @@ class PlaylistModelTest {
         moves[1].complete(Unit)
         settle()
         assertEquals(listOf("a", "b", "c"), rows)
+    }
+
+    @Test fun aRefusedMoveLoadsTheOwnOrderAgainBeforeTheNextOne() = test {
+        open("b", "a")
+        answer(0, 1, null)
+        model.mover.move(0, 1)
+        settle()
+        moves[0].completeExceptionally(IOException())
+        settle()
+        assertEquals(1, flashes.size)
+        assertFalse(model.canReorder)
+        assertNull(pagers[1].order)
+        answer(1, 0, songs("b", "a"))
+        answer(1, 1, null)
+        assertTrue(model.canReorder)
+        assertEquals(listOf("b", "a"), rows)
+    }
+
+    @Test fun aMoveRefusedBehindASortedListLeavesItAlone() = test {
+        open("b", "a")
+        answer(0, 1, null)
+        model.mover.move(0, 1)
+        settle()
+        sort(byTitle)
+        answer(1, 0, songs("a", "b"))
+        moves[0].completeExceptionally(IOException())
+        settle()
+        assertEquals(1, flashes.size)
+        assertEquals(listOf("a", "b"), rows)
+        assertEquals("coming back loads the own order anyway", 2, pagers.size)
+    }
+
+    @Test fun aSortWhileTheOwnOrderLoadsAgainKeepsTheSortedList() = test {
+        open("b", "a")
+        answer(0, 1, null)
+        model.mover.move(0, 1)
+        settle()
+        moves[0].completeExceptionally(IOException())
+        settle()
+        sort(byTitle)
+        answer(2, 0, songs("a", "b"))
+        answer(1, 0, songs("b", "a"))
+        answer(1, 1, null)
+        assertEquals(listOf("a", "b"), rows)
+        assertFalse(model.canReorder)
+    }
+
+    @Test fun movesThatTakeTooLongFailTheOwnOrderUntilRetry() = test {
+        open("b", "a")
+        answer(0, 1, null)
+        model.mover.move(0, 1)
+        settle()
+        sort(byTitle)
+        sort(null)
+        scope.advanceTimeBy(13_000)
+        assertEquals("never the order before the moves", 2, pagers.size)
+        assertEquals(TIMED_OUT, page.paginationError)
+        moves[0].complete(Unit)
+        settle()
+        model.retryMore()
+        settle()
+        answer(2, 0, songs("a", "b"))
+        assertEquals(listOf("a", "b"), rows)
+        assertNull(page.paginationError)
     }
 
     @Test fun theOwnOrderWaitsForTheMovesStillBeingSent() = test {

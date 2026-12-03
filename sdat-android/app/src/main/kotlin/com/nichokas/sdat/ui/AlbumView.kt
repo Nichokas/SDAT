@@ -150,6 +150,7 @@ internal class PlaylistModel(
     private val open: (TrackOrder?) -> TrackPager = { playlistTracks(id, it) },
     private val sendMove: suspend (SongMove) -> Unit = { moveInPlaylist(id, it.trackId, it.itemId, it.before) },
     private val loadOwn: suspend () -> Unit = { OwnPlaylists.load() },
+    private val flash: (String) -> Unit = Chrome::flash,
 ) : AutoCloseable {
     private val session = OwnPlaylists.session
     private val moves = songMoves.getOrPut(id) { Mutex() }
@@ -224,7 +225,7 @@ internal class PlaylistModel(
         return open(sort?.let { TrackOrder(it.by, it.direction) }).also { pager = it }
     }
 
-    private fun newMover() = SongMover(moveScope, ::send, ::reload, Chrome::flash, moves)
+    private fun newMover() = SongMover(moveScope, ::send, ::reload, flash, moves)
 
     fun retryMore() {
         if (job?.isActive == true || (state as? PageLoad.Ready)?.value?.paginationError == null) return
@@ -342,8 +343,8 @@ fun PlaylistView(id: String) {
             listState = list,
             sortButton = {
                 if (!pl.isMix) {
-                    val own = MenuAction("Playlist order", "checkmark".takeIf { model.sort == null }, onClick = { sortBy(null) })
-                    SortButton(songChoices, model.sort, first = listOf(own), onSort = sortBy)
+                    val playlistOrder = MenuAction("Playlist order", "checkmark".takeIf { model.sort == null }, onClick = { sortBy(null) })
+                    SortButton(songChoices, model.sort, first = listOf(playlistOrder), onSort = sortBy)
                 }
             },
         )

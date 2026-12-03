@@ -129,6 +129,20 @@ class FavouriteSongsTest {
         assertEquals(listOf("pop", "rock"), songs.genres.map { it.id })
     }
 
+    @Test fun anEmptyPageIsNotTheEnd() = runBlocking {
+        val pager = Pager()
+        val songs = FavouriteSongs(pager, this)
+        songs.loader.more()
+        settle()
+        pager.answers[0].complete(page())
+        settle()
+        assertFalse(songs.loader.list.done)
+        pager.answers[1].complete(page(song("1", "rock")))
+        settle()
+        assertEquals(listOf("1"), songs.ids)
+        assertFalse(songs.loader.list.done)
+    }
+
     @Test fun onceClosedNothingMoreLoadsOrArrives() = runBlocking {
         val pager = Pager()
         val songs = FavouriteSongs(pager, this)

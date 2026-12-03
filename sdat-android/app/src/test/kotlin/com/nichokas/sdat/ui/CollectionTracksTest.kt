@@ -68,7 +68,7 @@ class CollectionTracksTest {
         override fun addToQueue(tracks: List<Track>) = Unit
     }
 
-    private val prefs = Preferences(RuntimeEnvironment.getApplication())
+    private val prefs = Preferences(RuntimeEnvironment.getApplication(), cacheLimitDefault = { 0u })
     private val pagers = mutableListOf<Pager>()
     private val player = Player()
 
@@ -81,7 +81,7 @@ class CollectionTracksTest {
     }
 
     private fun answer(pager: Int, call: Int, songs: List<Pair<String, String>>?, genres: List<String> = emptyList()) {
-        compose.waitForIdle()
+        compose.waitUntil { pagers.getOrNull(pager)?.answers?.getOrNull(call) != null }
         val page = songs?.map { (id, genre) -> FavouriteTrack(Track(id, "Song $id", "", 180u, false, true, emptyList(), null), listOf(genre)) }
         pagers[pager].answers[call].complete(page?.let { FavouriteTracksPage(it, genres.map { g -> GenreCount(g, g, 1u) }) })
         compose.waitForIdle()
@@ -174,6 +174,18 @@ class CollectionTracksTest {
         assertEquals("the rows on screen ask for no more pages", 1, pagers[1].answers.size)
     }
 
+    @Test fun aNewSortKeepsTheGenre() {
+        show()
+        answer(0, 0, listOf("1" to "Rock", "2" to "Pop"), listOf("Pop", "Rock"))
+        compose.onNodeWithText("Rock").performClick()
+        sort("Title")
+        answer(1, 0, listOf("2" to "Pop", "1" to "Rock"), listOf("Pop", "Rock"))
+        compose.onNodeWithText("Rock").assertIsSelected()
+        compose.onNodeWithText("Song 1").assertIsDisplayed()
+        compose.onNodeWithText("Song 2").assertDoesNotExist()
+        answer(1, 1, null)
+    }
+
     @Test fun signingOutLeavesNothingForTheNextAccount() {
         show()
         answer(0, 0, listOf("1" to "Rock"), listOf("Rock"))
@@ -186,6 +198,7 @@ class CollectionTracksTest {
         assertEquals("the old list asks for nothing more", 2, pagers[0].answers.size)
 
         signedIn = true
+        compose.waitForIdle()
         answer(1, 0, listOf("3" to "Pop"), listOf("Pop"))
         compose.onNodeWithText("Song 3").assertIsDisplayed()
         for (gone in listOf("Song 1", "Song 2", "Rock")) compose.onNodeWithText(gone).assertDoesNotExist()

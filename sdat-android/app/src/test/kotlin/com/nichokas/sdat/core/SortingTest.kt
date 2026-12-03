@@ -20,6 +20,8 @@ import uniffi.tonearm_ffi.TrackSort
 class SortingTest {
     private val context = RuntimeEnvironment.getApplication()
 
+    private fun preferences() = Preferences(context, cacheLimitDefault = { 0u })
+
     private fun songs(by: TrackSort) = songChoices.single { it.by == by }
 
     @Test fun eachListOffersItsOwnChoices() {
@@ -50,7 +52,7 @@ class SortingTest {
     }
 
     @Test fun newestFirstIsNeverAskedFor() {
-        val prefs = Preferences(context)
+        val prefs = preferences()
         assertNull(songSorting.request(prefs.sort(songSorting)))
         assertNull(albumSorting.request(prefs.sort(albumSorting)))
         assertNull(artistSorting.request(prefs.sort(artistSorting)))
@@ -61,11 +63,11 @@ class SortingTest {
     }
 
     @Test fun everyListKeepsItsSortOnThisDevice() {
-        val prefs = Preferences(context)
+        val prefs = preferences()
         prefs.setSort(albumSorting, Sort(AlbumSort.RELEASE_DATE, ASCENDING))
         prefs.setSort(playlistSorting, Sort(PlaylistSort.LAST_MODIFIED_AT, DESCENDING))
         prefs.setSort(songSorting, Sort(TrackSort.ARTIST, DESCENDING))
-        for (p in listOf(prefs, Preferences(context))) {
+        for (p in listOf(prefs, preferences())) {
             assertEquals(Sort(AlbumSort.RELEASE_DATE, ASCENDING), p.sort(albumSorting))
             assertEquals(Sort(PlaylistSort.LAST_MODIFIED_AT, DESCENDING), p.sort(playlistSorting))
             assertEquals(Sort(TrackSort.ARTIST, DESCENDING), p.sort(songSorting))
