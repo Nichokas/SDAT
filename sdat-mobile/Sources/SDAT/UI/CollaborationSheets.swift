@@ -8,7 +8,7 @@ struct CollectionPlaylistsPage: View {
     @State private var joined = 0
 
     var body: some View {
-        PagedPlaylists(title: "Playlists", makePager: { collectionPlaylists() }, withCreated: true)
+        SortedList(saved: \.playlistSort) { order in PagedPlaylists(title: "Playlists", makePager: { collectionPlaylists(order: order) }, withCreated: true) }
             .id("\(Favs.shared.revision)-\(joined)")
             .toolbar {
                 Button { showJoin = true } label: { Image(systemName: "person.2") }
