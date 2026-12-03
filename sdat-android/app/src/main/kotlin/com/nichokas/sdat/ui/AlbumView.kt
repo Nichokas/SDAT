@@ -130,7 +130,7 @@ private data class PlaylistPage(
 )
 
 // A page that closed before its last moves were sent and opens again must not load the order before them.
-private val songMoves = Mutex()
+private val songMoves = mutableMapOf<String, Mutex>()
 
 /**
  * A playlist page's data. Its pages keep streaming in while another page is pushed over it, and stop once it is
@@ -139,13 +139,14 @@ private val songMoves = Mutex()
 private class PlaylistModel(private val id: String) : AutoCloseable {
     private val scope = MainScope()
     private val session = OwnPlaylists.session
+    private val moves = songMoves.getOrPut(id) { Mutex() }
     private var job: Job? = null
     private var pager: TrackPager? = null
     private var tracksFetched = 0
     private var closed = false
 
     /** Its moves outlive the page: leaving it right after a drag must not lose the drag. */
-    val mover = SongMover(Chrome.actionScope, ::send, ::reload, Chrome::flash, songMoves)
+    val mover = SongMover(Chrome.actionScope, ::send, ::reload, Chrome::flash, moves)
     var state by mutableStateOf<PageLoad<PlaylistPage>>(PageLoad.Loading)
         private set
 
@@ -156,7 +157,10 @@ private class PlaylistModel(private val id: String) : AutoCloseable {
         // Kept out of the job: the ownership lookup has no deadline and must not hold off a Retry.
         scope.launch { OwnPlaylists.load() }
         job = scope.launch {
-            withTimeoutOrNull(PLAYLIST_DEADLINE_MS) { songMoves.withLock { } }
+            if (withTimeoutOrNull(PLAYLIST_DEADLINE_MS) { moves.withLock { } } == null) {
+                state = PageLoad.Failed(TIMED_OUT)
+                return@launch
+            }
             val currentPager = playlistTracks(id)
             pager = currentPager
             when (val first = loadPlaylist(id, currentPager)) {

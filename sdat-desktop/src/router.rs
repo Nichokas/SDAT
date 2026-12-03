@@ -325,8 +325,19 @@ pub fn remove(path: &str) {
         shown
     });
     notify_history();
-    let leaving = LOADING.with_borrow(|loading| loading.as_ref().is_some_and(|l| l != path));
-    if !shown || leaving {
+    let loading = LOADING.with_borrow(Clone::clone);
+    if !shown {
+        if loading.as_deref() == Some(path) {
+            GENERATION.with(|g| g.set(g.get() + 1));
+            match current() {
+                Some(c) if c.view.is_some() => complete(c),
+                Some(c) => navigate_inner(c.path, true),
+                None => navigate("my-collection"),
+            }
+        }
+        return;
+    }
+    if loading.is_some_and(|l| l != path) {
         return;
     }
     if HISTORY.with(|h| h.borrow().entries.is_empty()) {
@@ -451,6 +462,17 @@ mod edit_tests {
             remove("playlist/gone");
             pump();
             assert_eq!(history(), ["playlist/a", "playlist/b"]);
+        });
+    }
+
+    #[test]
+    fn removing_a_page_being_loaded_stays_on_the_one_shown() {
+        with_history(&["playlist/a", "playlist/b"], |pump| {
+            navigate("playlist/gone");
+            remove("playlist/gone");
+            pump();
+            assert_eq!(history(), ["playlist/a", "playlist/b"]);
+            assert!(LOADING.with_borrow(Option::is_none));
         });
     }
 

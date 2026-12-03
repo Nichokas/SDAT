@@ -260,8 +260,8 @@ fun <T> LazyListScope.paged(
             }
         }
         !list.done -> item(key = "paged-more") {
-            // A new search replaces the loader while this row stays composed.
-            LaunchedEffect(loader) { loader.more() }
+            // A new search replaces the loader while this row stays composed, and a page can have no row to show.
+            LaunchedEffect(loader, list.items.size.takeIf { rows.isEmpty() }) { loader.more() }
             Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(Modifier.width(24.dp), color = SdatTheme.colors.secondaryContent, strokeWidth = 2.dp)
             }
