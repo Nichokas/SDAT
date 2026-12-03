@@ -330,6 +330,7 @@ mod tests {
                 crate::state::signed_in_changed().set(self.0);
             }
         }
+        let _session = crate::secrets::session_for_test();
         let _restore = RestoreSignedIn(crate::state::signed_in_changed().get());
 
         let run_case = |key: &str, on_first_page: Box<dyn Fn(&glib::MainContext) + Send + Sync>| {

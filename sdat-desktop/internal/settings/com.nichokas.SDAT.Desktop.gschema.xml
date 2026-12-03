@@ -52,11 +52,6 @@
 			<summary>Sort order</summary>
 			<description>The order the playlists of the collection were last sorted in, empty for the default one</description>
 		</key>
-		<key name="sort-playlist-tracks" type="s">
-			<default>''</default>
-			<summary>Sort order</summary>
-			<description>The order the tracks of a playlist were last sorted in, empty for the default one</description>
-		</key>
     	<key name="window-height" type="i">
     		<default>920</default>
     		<summary>Window Height</summary>

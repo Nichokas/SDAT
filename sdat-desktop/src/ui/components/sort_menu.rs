@@ -92,29 +92,32 @@ impl Choice for PlaylistSort {
 
 /// A list the user can sort.
 pub struct List<K: 'static> {
-    /// The setting that remembers its order on this device.
-    setting: &'static str,
+    /// The setting that remembers its order on this device, if it is remembered.
+    setting: Option<&'static str>,
     /// `None` is the order the user arranges.
     default: Option<Order<K>>,
 }
 
-const fn newest<K: Copy>(by: K) -> Option<Order<K>> {
-    Some(Order { by, direction: SortDirection::Descending })
+const fn newest<K: Copy>(by: K) -> Order<K> {
+    Order { by, direction: SortDirection::Descending }
 }
 
-pub static TRACKS: List<TrackSort> = List { setting: "sort-tracks", default: newest(TrackSort::AddedAt) };
-pub static ALBUMS: List<AlbumSort> = List { setting: "sort-albums", default: newest(AlbumSort::AddedAt) };
-pub static ARTISTS: List<ArtistSort> = List { setting: "sort-artists", default: newest(ArtistSort::AddedAt) };
-pub static PLAYLISTS: List<PlaylistSort> = List { setting: "sort-playlists", default: newest(PlaylistSort::AddedAt) };
-pub static PLAYLIST_TRACKS: List<TrackSort> = List { setting: "sort-playlist-tracks", default: None };
+pub static TRACKS: List<TrackSort> = List { setting: Some("sort-tracks"), default: Some(newest(TrackSort::AddedAt)) };
+pub static ALBUMS: List<AlbumSort> = List { setting: Some("sort-albums"), default: Some(newest(AlbumSort::AddedAt)) };
+pub static ARTISTS: List<ArtistSort> = List { setting: Some("sort-artists"), default: Some(newest(ArtistSort::AddedAt)) };
+pub static PLAYLISTS: List<PlaylistSort> = List { setting: Some("sort-playlists"), default: Some(newest(PlaylistSort::AddedAt)) };
+/// Every playlist opens in its own order, the only one its tracks can be moved in.
+pub static PLAYLIST_TRACKS: List<TrackSort> = List { setting: None, default: None };
 
 impl<K: Choice> List<K> {
-    pub fn saved(&self) -> Option<Order<K>> {
-        self.parse(&settings::sort_order(self.setting))
+    fn saved(&self) -> Option<Order<K>> {
+        self.setting.map_or(self.default, |setting| self.parse(&settings::sort_order(setting)))
     }
 
     fn save(&self, order: Option<Order<K>>) {
-        settings::set_sort_order(self.setting, &text(order));
+        if let (Some(setting), Some(order)) = (self.setting, order) {
+            settings::set_sort_order(setting, &order.to_string());
+        }
     }
 
     fn parse(&self, saved: &str) -> Option<Order<K>> {
@@ -125,10 +128,6 @@ impl<K: Choice> List<K> {
     fn choices(&self) -> impl Iterator<Item = Option<K>> {
         self.default.is_none().then_some(None).into_iter().chain(K::ALL.iter().copied().map(Some))
     }
-}
-
-fn text<K: Choice>(order: Option<Order<K>>) -> String {
-    order.map(|order| order.to_string()).unwrap_or_default()
 }
 
 /// The order `choice` leads to. A field picked again turns round.
@@ -194,9 +193,9 @@ pub struct Sorted<K: 'static, P> {
 }
 
 impl<K: Choice, P: Clone + 'static> Sorted<K, P> {
-    /// Loads the list in `order`. Returns the control and the place of the list too.
-    pub async fn open(list: &'static List<K>, order: Option<Order<K>>, load: Load<K, P>) -> anyhow::Result<(Rc<Self>, gtk::MenuButton, adw::Bin)> {
-        Self::open_with(list, order, load, Box::new(|order| list.save(order))).await
+    /// Loads the list in the order remembered. Returns the control and the place of the list too.
+    pub async fn open(list: &'static List<K>, load: Load<K, P>) -> anyhow::Result<(Rc<Self>, gtk::MenuButton, adw::Bin)> {
+        Self::open_with(list, list.saved(), load, Box::new(|order| list.save(order))).await
     }
 
     async fn open_with(
@@ -326,5 +325,169 @@ fn own_order() -> String {
 }
 
 fn field<K: Choice>(choice: Option<K>) -> &'static str {
-    choice.map(SortKey::field).unwrap_or_default()
+    choice.map_or_default(SortKey::field)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::components::tracklist::run_gtk_test;
+    use std::cell::Cell;
+    use std::collections::VecDeque;
+
+    const fn order<K>(by: K, direction: SortDirection) -> Order<K> {
+        Order { by, direction }
+    }
+
+    const ASC: SortDirection = SortDirection::Ascending;
+    const DESC: SortDirection = SortDirection::Descending;
+
+    #[test]
+    fn a_field_picked_again_turns_round() {
+        let title = next(Some(order(TrackSort::AddedAt, DESC)), Some(TrackSort::Title));
+        assert_eq!(title, Some(order(TrackSort::Title, ASC)));
+        let reversed = next(title, Some(TrackSort::Title));
+        assert_eq!(reversed, Some(order(TrackSort::Title, DESC)));
+        assert_eq!(next(reversed, Some(TrackSort::Title)), title);
+        assert_eq!(next(reversed, Some(TrackSort::Artist)), Some(order(TrackSort::Artist, ASC)), "another field starts over");
+        assert_eq!(next(title, Some(TrackSort::AddedAt)), Some(order(TrackSort::AddedAt, DESC)));
+        assert_eq!(next(None, Some(AlbumSort::ReleaseDate)), Some(order(AlbumSort::ReleaseDate, DESC)));
+        assert_eq!(next(None, Some(PlaylistSort::LastModifiedAt)), Some(order(PlaylistSort::LastModifiedAt, DESC)));
+        assert_eq!(next(title, None), None, "the playlist's own order has no direction");
+    }
+
+    #[test]
+    fn an_order_is_remembered_by_the_collections_only() {
+        for &by in TrackSort::ALL {
+            for direction in [ASC, DESC] {
+                let order = Order { by, direction };
+                assert_eq!(TRACKS.parse(&order.to_string()), Some(order));
+            }
+        }
+        assert_eq!(ALBUMS.parse("-releaseDate"), Some(order(AlbumSort::ReleaseDate, DESC)));
+        for unknown in ["", "-", "duration"] {
+            assert_eq!(ARTISTS.parse(unknown), Some(order(ArtistSort::AddedAt, DESC)), "{unknown:?}");
+        }
+        assert_eq!(PLAYLISTS.parse(""), Some(Order::default()));
+        assert_eq!(PLAYLIST_TRACKS.setting, None);
+        assert_eq!(PLAYLIST_TRACKS.saved(), None);
+    }
+
+    #[test]
+    fn only_a_playlist_has_an_own_order() {
+        assert_eq!(PLAYLIST_TRACKS.choices().next(), Some(None));
+        assert!(TRACKS.choices().all(|choice| choice.is_some()));
+        assert_eq!(TRACKS.choices().count(), 5);
+    }
+
+    type Shown = (gtk::Widget, &'static str);
+    type Asked = (Option<Order<TrackSort>>, async_channel::Sender<anyhow::Result<Shown>>);
+
+    /// A list whose loads are answered by hand.
+    struct Page {
+        sorted: Rc<Sorted<TrackSort, &'static str>>,
+        button: gtk::MenuButton,
+        place: adw::Bin,
+        asked: Rc<RefCell<VecDeque<Asked>>>,
+        saved: Rc<RefCell<Vec<Option<Order<TrackSort>>>>>,
+    }
+
+    fn settle() {
+        let ctx = glib::MainContext::default();
+        while ctx.iteration(false) {}
+    }
+
+    fn answer(text: &'static str) -> Shown {
+        (gtk::Label::new(Some(text)).upcast(), text)
+    }
+
+    impl Page {
+        fn open() -> Self {
+            let requests = Rc::new(RefCell::new(VecDeque::new()));
+            let saved = Rc::new(RefCell::new(Vec::new()));
+            let (asks, remember, first) = (Rc::clone(&requests), Rc::clone(&saved), Cell::new(true));
+            let load: Load<TrackSort, &'static str> = Box::new(move |order| {
+                let (send, recv) = async_channel::bounded(1);
+                if first.replace(false) {
+                    send.try_send(Ok(answer("first"))).expect("room");
+                }
+                asks.borrow_mut().push_back((order, send));
+                Box::pin(async move { recv.recv().await.expect("an answer") })
+            });
+            let opening = Sorted::open_with(&PLAYLIST_TRACKS, None, load, Box::new(move |order| remember.borrow_mut().push(order)));
+            let (sorted, button, place) = glib::MainContext::default().block_on(opening).expect("opens");
+            requests.borrow_mut().clear();
+            Page { sorted, button, place, asked: requests, saved }
+        }
+
+        fn pick(&self, field: &str) {
+            WidgetExt::activate_action(&self.button, "sort.by", Some(&field.to_variant())).expect("the menu's action");
+        }
+
+        fn answer(&self, load: usize, result: anyhow::Result<Shown>) {
+            self.asked.borrow()[load].1.try_send(result).expect("room");
+            settle();
+        }
+
+        fn text(&self) -> Option<String> {
+            Some(self.place.child()?.downcast::<gtk::Label>().ok()?.label().into())
+        }
+    }
+
+    #[test]
+    fn a_late_answer_of_an_old_order_is_dropped() {
+        run_gtk_test(|| {
+            let _session = secrets::session_for_test();
+            let page = Page::open();
+            assert!(page.sorted.is_default());
+            page.pick("title");
+            page.pick("title");
+            let title = |direction| Some(order(TrackSort::Title, direction));
+            assert_eq!(page.asked.borrow().iter().map(|(order, _)| *order).collect::<Vec<_>>(), [title(ASC), title(DESC)]);
+            assert_eq!(page.text(), None, "the old rows are gone while the new ones load");
+            assert!(!page.sorted.is_default(), "songs cannot be moved while another order loads");
+
+            page.answer(1, Ok(answer("descending")));
+            page.answer(0, Ok(answer("ascending")));
+            assert_eq!(page.text().as_deref(), Some("descending"));
+            assert_eq!((page.sorted.shown(), page.sorted.order()), ("descending", title(DESC)));
+            assert_eq!(*page.saved.borrow(), [title(DESC)]);
+            assert!(!page.sorted.is_default());
+
+            page.pick("");
+            page.answer(2, Ok(answer("own")));
+            assert!(page.sorted.is_default());
+            page.pick("");
+            assert_eq!(page.asked.borrow().len(), 3, "the own order picked again changes nothing");
+        });
+    }
+
+    #[test]
+    fn an_order_that_does_not_load_gives_the_old_one_back() {
+        run_gtk_test(|| {
+            let _session = secrets::session_for_test();
+            let page = Page::open();
+            page.pick("title");
+            page.answer(0, Err(anyhow::anyhow!("offline")));
+            assert_eq!(page.text().as_deref(), Some("first"));
+            assert!(page.sorted.is_default());
+            assert!(page.saved.borrow().is_empty());
+            page.pick("title");
+            assert_eq!(page.asked.borrow()[1].0, Some(order(TrackSort::Title, ASC)), "a failed order does not turn round");
+        });
+    }
+
+    #[test]
+    fn an_answer_for_a_past_account_is_dropped() {
+        run_gtk_test(|| {
+            let _session = secrets::session_for_test();
+            let page = Page::open();
+            page.pick("title");
+            secrets::bump_session_for_test();
+            page.answer(0, Ok(answer("the last account's")));
+            assert_eq!(page.text(), None);
+            assert_eq!(page.sorted.shown(), "first");
+            assert!(page.saved.borrow().is_empty());
+        });
+    }
 }

@@ -49,24 +49,29 @@ struct Favourites {
     songs: Vec<FavouriteTrack>,
     complete: bool,
     genre: Option<Genre>,
+    chips: Vec<Genre>,
     /// The list as cached, shown until all songs are loaded.
     cached: Option<Vec<Track>>,
 }
 
 impl Favourites {
     fn new(order: Order<TrackSort>, genre: Option<Genre>, cached: Option<Vec<Track>>) -> Self {
-        Favourites { order, songs: Vec::new(), complete: false, genre, cached }
+        Favourites { order, songs: Vec::new(), complete: false, chips: genre.iter().cloned().collect(), genre, cached }
     }
 
     /// Takes the songs that follow the first `start` ones, which may be here already.
     fn arrived(&mut self, start: usize, songs: Vec<FavouriteTrack>, more: bool) {
         self.songs.extend(songs.into_iter().skip(self.songs.len() - start));
         self.complete |= !more;
+        self.count_genres();
     }
 
     /// Picks a genre, or no genre if it is the one picked.
     fn toggle(&mut self, genre: &Genre) {
         self.genre = (self.genre_id() != Some(&genre.id)).then(|| genre.clone());
+        if self.genre.is_none() {
+            self.count_genres();
+        }
     }
 
     fn genre_id(&self) -> Option<&str> {
@@ -84,13 +89,17 @@ impl Favourites {
         self.cached.is_some() && !self.complete && self.genre.is_none()
     }
 
-    /// The most common genres, and the one picked even if it is none of them.
-    fn chips(&self) -> Vec<Genre> {
-        let mut chips: Vec<Genre> = genres::tally(&self.songs).into_iter().take(CHIPS).map(|count| count.genre).collect();
-        if let Some(picked) = self.genre.as_ref().filter(|picked| chips.iter().all(|chip| chip.id != picked.id)) {
-            chips.push(picked.clone());
+    /// Offers the most common genres. While one is picked, the chips stay where they are, or they
+    /// would move away under the pointer.
+    fn count_genres(&mut self) {
+        if self.genre.is_none() {
+            self.chips.clear();
         }
-        chips
+        for count in genres::tally(&self.songs) {
+            if self.chips.len() < CHIPS && self.chips.iter().all(|chip| chip.id != count.genre.id) {
+                self.chips.push(count.genre);
+            }
+        }
     }
 
     /// Whether to load the rest without being scrolled to it.
@@ -179,7 +188,7 @@ impl View {
             }
             let weak = Rc::downgrade(&this);
             on_reach_bottom_soon(&scroller, move |finish| {
-                let weak = weak.clone();
+                let weak = Weak::clone(&weak);
                 glib::spawn_future_local(async move {
                     match Self::load_page(&weak).await {
                         Loaded::More => finish(true),
@@ -307,7 +316,7 @@ impl View {
 
     fn show_chips(self: &Rc<Self>) {
         let Some(bar) = self.chips.upgrade() else { return };
-        let genres = self.data.borrow().chips();
+        let genres = self.data.borrow().chips.clone();
         bar.set_visible(!genres.is_empty());
         let mut old = self.chip_buttons.take();
         let mut buttons: Vec<(String, gtk::ToggleButton)> = Vec::new();
@@ -402,7 +411,7 @@ pub(super) async fn my_tracks() -> Response {
         let cached = if order == Order::default() { cache::get(cache::FAVOURITE_TRACKS) } else { None };
         Box::pin(View::open(order, service::shared(service::favourite_tracks("me", order)), cached, Rc::clone(&genre)))
     });
-    let (tracks, sort, place) = match Sorted::open(&sort_menu::TRACKS, sort_menu::TRACKS.saved(), load).await {
+    let (tracks, sort, place) = match Sorted::open(&sort_menu::TRACKS, load).await {
         Ok(v) => v,
         Err(e) => return Response::from_error(tr("My Tracks"), e),
     };
@@ -411,4 +420,304 @@ pub(super) async fn my_tracks() -> Response {
     let shuffle_all = move || play(tracks.shown().shuffle_all(), tr("An error occurred while shuffling the tracks"), "An error occurred while shuffling the tracks");
     let header = tracklist_header::collection(&PlaybackSource::MyTracks, &sort, play_all, shuffle_all).hmargin(40);
     Response::new(tr("My Tracks"), spacing(vstack(&[&main_content(&header), place.upcast_ref()]), 20))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::openapi::{LinksMeta, Relationships};
+    use crate::service::Paginator;
+    use crate::ui::components::tracklist::run_gtk_test;
+    use tonearm_core::sort::SortDirection;
+
+    const TITLE: Order<TrackSort> = Order { by: TrackSort::Title, direction: SortDirection::Ascending };
+
+    /// "a:Rock+Pop b" is a track with two genres and one with none.
+    fn songs(text: &str) -> Vec<FavouriteTrack> {
+        let song = |text: &str| {
+            let (id, genres) = text.split_once(':').unwrap_or((text, ""));
+            let mut track = Track::default();
+            track.info.id = id.into();
+            track.info.streamable = true;
+            FavouriteTrack { track, genres: genres.split('+').filter(|g| !g.is_empty()).map(genre).collect() }
+        };
+        text.split_whitespace().map(song).collect()
+    }
+
+    fn genre(name: &str) -> Genre {
+        Genre { id: name.to_lowercase(), name: name.into() }
+    }
+
+    fn tracks(text: &str) -> Vec<Track> {
+        songs(text).into_iter().map(|song| song.track).collect()
+    }
+
+    fn ids(tracks: &[Track]) -> String {
+        tracks.iter().map(Track::id).collect::<Vec<_>>().join(" ")
+    }
+
+    fn loaded(order: Order<TrackSort>, text: &str, more: bool) -> Favourites {
+        let mut f = Favourites::new(order, None, None);
+        f.arrived(0, songs(text), more);
+        f
+    }
+
+    fn names(f: &Favourites) -> Vec<&str> {
+        f.chips.iter().map(|chip| chip.name.as_str()).collect()
+    }
+
+    #[test]
+    fn a_song_matches_every_genre_it_has() {
+        let mut f = loaded(TITLE, "a:Rock+Pop b:Pop c d:Rock", false);
+        assert_eq!(ids(&f.rows(0)), "a b c d");
+        f.toggle(&genre("Rock"));
+        assert_eq!((ids(&f.rows(0)).as_str(), ids(&f.rows(1)).as_str()), ("a d", "d"));
+        f.toggle(&genre("Pop"));
+        assert_eq!(ids(&f.rows(0)), "a b", "one genre at a time");
+        f.toggle(&genre("Pop"));
+        assert_eq!(ids(&f.rows(0)), "a b c d", "picked again, it is cleared");
+    }
+
+    #[test]
+    fn the_sign_tells_whether_rows_may_come() {
+        let mut f = Favourites::new(TITLE, None, None);
+        assert_eq!(f.sign(), Sign::Progress);
+        f.arrived(0, songs(""), true);
+        assert_eq!(f.sign(), Sign::Progress, "an empty page is not the end");
+        f.arrived(0, songs("a:Rock"), true);
+        assert_eq!((f.sign(), f.wants_all()), (Sign::Nothing, false), "scrolling loads the rest");
+        f.toggle(&genre("Rock"));
+        assert_eq!((f.sign(), f.wants_all()), (Sign::Progress, true));
+        f.toggle(&genre("Pop"));
+        assert_eq!((f.sign(), f.wants_all()), (Sign::Progress, true), "no match yet is not empty");
+        f.arrived(1, songs("b:Rock"), false);
+        assert_eq!((f.sign(), f.wants_all()), (Sign::Empty, false));
+        f.toggle(&genre("Rock"));
+        assert_eq!(f.sign(), Sign::Nothing);
+        assert_eq!(loaded(TITLE, "", false).sign(), Sign::Empty);
+    }
+
+    #[test]
+    fn a_page_loaded_twice_is_taken_once() {
+        let mut f = loaded(TITLE, "a b", true);
+        f.arrived(1, songs("b c"), true);
+        f.arrived(0, songs("a b c d"), false);
+        f.arrived(2, songs("c d"), true);
+        assert_eq!(ids(&f.rows(0)), "a b c d");
+        assert!(f.complete, "a late answer does not take the end back");
+    }
+
+    fn many_genres() -> String {
+        (10..30).map(|n| format!("{n}:G{n}")).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn chips_are_the_most_common_genres() {
+        assert_eq!(names(&loaded(TITLE, "a b", false)), [""; 0]);
+        assert_eq!(names(&loaded(TITLE, "a:Pop b:Rock c:Rock", true)), ["Rock", "Pop"]);
+        let many = many_genres();
+        assert_eq!(names(&loaded(TITLE, &many, true)).len(), CHIPS);
+    }
+
+    #[test]
+    fn chips_stay_in_place_while_one_is_picked() {
+        let mut f = loaded(TITLE, "a:Pop b:Rock c:Rock", true);
+        f.toggle(&genre("Pop"));
+        f.arrived(3, songs("d:Jazz e:Jazz f:Jazz"), true);
+        assert_eq!(names(&f), ["Rock", "Pop", "Jazz"]);
+        f.toggle(&genre("Pop"));
+        assert_eq!(names(&f), ["Jazz", "Rock", "Pop"]);
+
+        let mut f = Favourites::new(TITLE, Some(genre("Pop")), None);
+        assert_eq!(names(&f), ["Pop"], "another order keeps the genre, and it can be cleared");
+        let many = many_genres();
+        f.arrived(0, songs(&many), true);
+        assert_eq!((names(&f)[0], names(&f).len()), ("Pop", CHIPS));
+    }
+
+    #[test]
+    fn only_the_whole_list_in_its_default_order_is_cached() {
+        assert!(loaded(Order::default(), "a b", true).to_cache().is_none());
+        assert!(loaded(TITLE, "a b", false).to_cache().is_none());
+        let mut f = loaded(Order::default(), "a:Rock b", true);
+        f.toggle(&genre("Rock"));
+        assert!(f.to_cache().is_none());
+        f.arrived(2, songs("c"), false);
+        assert_eq!(ids(&f.to_cache().expect("whole")), "a b c", "with the tracks of other genres");
+    }
+
+    #[test]
+    fn the_cached_list_shows_until_the_whole_one_is_here() {
+        let mut f = Favourites::new(Order::default(), None, Some(tracks("a b c")));
+        assert_eq!((ids(&f.rows(0)).as_str(), f.sign(), f.wants_all()), ("a b c", Sign::Nothing, true));
+        f.arrived(0, songs("n:Rock a"), true);
+        assert_eq!(ids(&f.rows(0)), "a b c");
+        f.toggle(&genre("Rock"));
+        assert_eq!((ids(&f.rows(0)).as_str(), f.sign()), ("n", Sign::Progress), "the cache has no genres");
+        f.toggle(&genre("Rock"));
+        f.arrived(2, songs("b"), false);
+        assert_eq!(ids(&f.rows(0)), "n a b");
+    }
+
+    fn pages(texts: &'static [&'static str], fetched: &Arc<std::sync::atomic::AtomicUsize>, on_fetch: impl Fn(usize) + Send + Sync + 'static) -> SharedPaginator<FavouriteTrack> {
+        let fetched = Arc::clone(fetched);
+        service::shared(Paginator::new(
+            Box::new(move |_| {
+                let n = fetched.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                on_fetch(n);
+                let mut page = Relationships::default();
+                page.links.self_ = texts[n].into();
+                page.links.meta = Some(LinksMeta { next_cursor: (n + 1 < texts.len()).then(|| n.to_string()) });
+                Ok(page)
+            }),
+            Box::new(|page| songs(&page.links.self_)),
+        ))
+    }
+
+    /// Pages that come after the first one only once the other half is dropped.
+    fn held_pages(texts: &'static [&'static str]) -> (SharedPaginator<FavouriteTrack>, async_channel::Sender<()>) {
+        let (gate, hold) = async_channel::bounded::<()>(1);
+        let pages = pages(texts, &Arc::default(), move |n| {
+            if n > 0 {
+                _ = hold.recv_blocking();
+            }
+        });
+        (pages, gate)
+    }
+
+    fn open(order: Order<TrackSort>, pages: SharedPaginator<FavouriteTrack>, cached: Option<Vec<Track>>, picked: &Rc<RefCell<Option<Genre>>>) -> (gtk::Widget, Rc<View>) {
+        glib::MainContext::default().block_on(View::open(order, pages, cached, Rc::clone(picked))).expect("opens")
+    }
+
+    fn wait(done: impl Fn() -> bool) {
+        let (ctx, start) = (glib::MainContext::default(), std::time::Instant::now());
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(10), "it never happens");
+            if !ctx.iteration(false) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    fn rows(view: &View) -> String {
+        ids(&view.list.upgrade().expect("open").tracks())
+    }
+
+    fn buttons(view: &View) -> Vec<(String, bool)> {
+        view.chip_buttons.borrow().iter().map(|(id, button)| (id.clone(), button.is_active())).collect()
+    }
+
+    fn press(view: &View, id: &str) {
+        let button = view.chip_buttons.borrow().iter().find(|(chip, _)| chip == id).map(|(_, button)| button.clone());
+        button.expect("a chip").emit_clicked();
+    }
+
+    #[test]
+    fn a_genre_loads_every_page_and_then_shows_if_it_has_no_tracks() {
+        run_gtk_test(|| {
+            let _session = secrets::session_for_test();
+            let picked = Rc::new(RefCell::new(Some(genre("Gone"))));
+            let (pages, gate) = held_pages(&["a:Rock", "", "b:Pop", "c:Rock"]);
+            let (_page, view) = open(TITLE, pages, None, &picked);
+            assert!(!view.empty.upgrade().expect("open").get_visible());
+            assert!(view.spinner.upgrade().expect("open").get_visible());
+            drop(gate);
+            wait(|| view.data.borrow().complete);
+            assert_eq!(rows(&view), "");
+            assert!(view.empty.upgrade().expect("open").get_visible());
+            assert!(!view.spinner.upgrade().expect("open").get_visible());
+
+            press(&view, "rock");
+            assert_eq!(rows(&view), "a c");
+            assert!(!view.empty.upgrade().expect("open").get_visible());
+            assert_eq!(buttons(&view).iter().filter(|(_, on)| *on).map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["rock"]);
+            assert_eq!(*picked.borrow(), Some(genre("Rock")), "another order starts with it");
+            press(&view, "rock");
+            assert_eq!(rows(&view), "a b c");
+            assert_eq!(*picked.borrow(), None);
+            assert!(cache::get(cache::FAVOURITE_TRACKS).is_none(), "a sorted list is never cached");
+        });
+    }
+
+    #[test]
+    fn a_cached_list_gets_its_genres_and_is_cached_whole() {
+        run_gtk_test(|| {
+            let _session = secrets::session_for_test();
+            cache::invalidate(cache::FAVOURITE_TRACKS);
+            let (_page, view) = open(Order::default(), pages(&["n:Rock a:Pop", "b:Rock"], &Arc::default(), |_| {}), Some(tracks("a b")), &Rc::default());
+            assert_eq!(rows(&view), "a b");
+            assert!(!view.chips.upgrade().expect("open").get_visible(), "no genres yet");
+            wait(|| !view.chip_buttons.borrow().is_empty());
+            press(&view, "rock");
+            wait(|| view.data.borrow().complete);
+            assert_eq!(rows(&view), "n b");
+            assert_eq!(cache::get(cache::FAVOURITE_TRACKS).map(|t| ids(&t)).as_deref(), Some("n a b"));
+            cache::invalidate(cache::FAVOURITE_TRACKS);
+        });
+    }
+
+    #[test]
+    fn a_page_of_a_past_account_is_dropped() {
+        run_gtk_test(|| {
+            let _session = secrets::session_for_test();
+            cache::invalidate(cache::FAVOURITE_TRACKS);
+            let fetched = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let (answer, hold) = async_channel::bounded::<()>(1);
+            let pages = pages(&["a:Rock", "b:Rock", "c:Rock"], &fetched, move |n| {
+                if n == 1 {
+                    hold.recv_blocking().expect("an answer");
+                }
+            });
+            let (_page, view) = open(Order::default(), pages, None, &Rc::new(RefCell::new(Some(genre("Rock")))));
+            wait(|| fetched.load(std::sync::atomic::Ordering::SeqCst) == 2);
+            // Signing out waits for the request that is under way.
+            let change = std::thread::spawn(secrets::bump_session_for_test);
+            answer.send_blocking(()).expect("waiting");
+            change.join().expect("changed");
+            wait(|| !view.filling.get());
+            assert_eq!(rows(&view), "a");
+            assert!(cache::get(cache::FAVOURITE_TRACKS).is_none());
+        });
+    }
+
+    #[test]
+    fn what_shows_is_played_in_its_order() {
+        run_gtk_test(|| {
+            let _session = secrets::session_for_test();
+            let queued = || player::base_queue().entries().with(|rows| rows.iter().map(|row| row.id().to_owned()).collect::<Vec<_>>());
+            let rock = || Rc::new(RefCell::new(Some(genre("Rock"))));
+            let texts = &["c:Rock x:Pop b:Rock", "y:Pop", "a:Rock z:Pop"];
+
+            let (pages, gate) = held_pages(texts);
+            let (_page, view) = open(TITLE, pages, None, &rock());
+            assert_eq!(rows(&view), "c b");
+            view.play_from(tracks("c b"), &tracks("b")[0], 1);
+            drop(gate);
+            wait(|| !queued().is_empty());
+            assert_eq!(queued(), ["a"], "after the row clicked");
+
+            let (_page, view) = open(TITLE, held_pages(texts).0, None, &rock());
+            glib::MainContext::default().block_on(Rc::clone(&view).play_all()).expect("plays");
+            wait(|| queued().len() > 1);
+            assert_eq!(queued(), ["b", "a"]);
+
+            let (_page, view) = open(TITLE, held_pages(texts).0, None, &rock());
+            glib::MainContext::default().block_on(view.shuffle_all()).expect("plays");
+            assert_eq!(queued().len(), 2, "one of the three plays");
+            player::base_queue().clear();
+        });
+    }
+
+    #[test]
+    fn a_closed_page_stops_loading() {
+        run_gtk_test(|| {
+            let _session = secrets::session_for_test();
+            let (page, view) = open(TITLE, held_pages(&["a", "b"]).0, None, &Rc::default());
+            let weak = Rc::downgrade(&view);
+            drop(view);
+            assert!(weak.upgrade().is_some(), "the list owns the view");
+            drop(page);
+            assert!(weak.upgrade().is_none());
+        });
+    }
 }

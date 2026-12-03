@@ -165,6 +165,7 @@ mod pagination_tests {
         use super::{Track, page_feeder, player, rows_after, service};
         use crate::api::openapi::{LinksMeta, Relationships};
 
+        let _session = crate::secrets::session_for_test();
         let track = |id: &str| {
             let mut track = Track::default();
             track.info.id = id.into();
@@ -213,6 +214,88 @@ mod pagination_tests {
             }
             assert_eq!(ids(), ["B", "C", "A", "D", "D"]);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_filtered_queue_goes_on_past_pages_with_none_of_its_rows() -> anyhow::Result<()> {
+        use super::{Batch, Track, next_rows, service};
+        use crate::api::openapi::{LinksMeta, Relationships};
+
+        let _session = crate::secrets::session_for_test();
+        let mut pages = ["A", "b", "", "C", "d"].into_iter().peekable();
+        let pages = service::shared(super::Paginator::new(
+            Box::new(move |_| {
+                let mut page = Relationships::default();
+                page.links.self_ = pages.next().expect("no fetch after EOF").into();
+                page.links.meta = Some(LinksMeta { next_cursor: pages.peek().map(|p| (*p).into()) });
+                Ok(page)
+            }),
+            Box::new(|page| page.links.self_.chars().map(|c| c.to_string()).collect()),
+        ));
+        let rows = |loaded: &[String], skip: usize| {
+            let upper = loaded.iter().filter(|id| id.chars().all(char::is_uppercase)).skip(skip);
+            upper.map(|id| {
+                let mut track = Track::default();
+                track.info.id = id.clone();
+                track
+            }).collect::<Vec<_>>()
+        };
+        let context = glib::MainContext::new();
+        let session = crate::secrets::session_generation();
+        let first = context.block_on(next_rows(&pages, &rows, 0, None, session))?.expect("same account");
+        assert_eq!((first.queue.len(), first.more), (1, true));
+
+        let feeder = super::page_feeder(None, std::sync::Arc::clone(&pages), rows, super::player::list_generation(), Some(1));
+        let queue = super::player::base_queue();
+        queue.clear();
+        queue.set(first.queue);
+        let feed = || {
+            let (send, recv) = async_channel::bounded(1);
+            context.block_on(async {
+                feeder(std::rc::Rc::new(move |more| send.try_send(more).unwrap()));
+                recv.recv().await
+            })
+        };
+        assert!(feed()?);
+        let ids = || queue.entries().with(|rows| rows.iter().map(|row| row.id().to_owned()).collect::<Vec<_>>());
+        assert_eq!(ids(), ["A", "C"]);
+        assert!(!feed()?);
+        assert_eq!(ids(), ["A", "C"]);
+
+        let Batch { queue, more, list } = context.block_on(next_rows(&pages, &rows, 1, Some(0), session))?.expect("same account");
+        assert_eq!((queue.len(), more, list.len()), (1, false, 2));
+        assert!(context.block_on(next_rows(&pages, &rows, 0, None, session + 1))?.is_none(), "a past session gets nothing");
+        Ok(())
+    }
+
+    #[test]
+    fn a_queue_gets_no_page_of_a_past_account() -> anyhow::Result<()> {
+        use crate::api::openapi::Relationships;
+
+        let _session = crate::secrets::session_for_test();
+        let (asked, asks) = std::sync::mpsc::sync_channel(1);
+        let (answer, hold) = async_channel::bounded::<()>(1);
+        let pages = super::service::shared(super::Paginator::new(
+            Box::new(move |_| {
+                asked.send(()).expect("the test waits");
+                hold.recv_blocking().expect("an answer");
+                Ok(Relationships::default())
+            }),
+            Box::new(|_| vec![super::Track::default()]),
+        ));
+        let context = glib::MainContext::new();
+        let mut loading = Box::pin(super::next_rows(&pages, &super::rows_after, 0, None, crate::secrets::session_generation()));
+        context.block_on(std::future::poll_fn(|cx| {
+            assert!(loading.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        }));
+        asks.recv()?;
+        // Signing out waits for the request that is under way.
+        let change = std::thread::spawn(crate::secrets::bump_session_for_test);
+        answer.send_blocking(())?;
+        change.join().expect("changed");
+        assert!(context.block_on(loading)?.is_none());
         Ok(())
     }
 
@@ -426,14 +509,38 @@ fn rows_after(tracks: &[Track], skip: usize) -> Vec<Track> {
 }
 
 /// The rows after the first `queued`: the ones that scrolling has loaded since the queue last
-/// asked, or else the ones of the next page that has any.
+/// asked, or else the ones of the next page.
 fn next_queue_batch<T: Clone, R>(p: &mut Paginator<T>, rows: impl Fn(&[T], usize) -> Vec<R>, queued: usize) -> CoreResult<(Vec<R>, bool)> {
     let mut pending = rows(p.items(), queued);
-    while pending.is_empty() && !p.is_consumed() {
+    if pending.is_empty() && !p.is_consumed() {
         p.next_page()?;
         pending = rows(p.items(), queued);
     }
     Ok((pending, !p.is_consumed()))
+}
+
+struct Batch {
+    queue: Vec<Track>,
+    more: bool,
+    /// The rows after the first `shown`.
+    list: Vec<Track>,
+}
+
+/// [`next_queue_batch`] off the main thread, or `None` if the account is not the one of `session`.
+async fn next_rows<T: Clone + Send + 'static>(
+    p: &SharedPaginator<T>,
+    rows: &(impl Fn(&[T], usize) -> Vec<Track> + Clone + Send + 'static),
+    queued: usize,
+    shown: Option<usize>,
+    session: u64,
+) -> anyhow::Result<Option<Batch>> {
+    let (p, rows) = (Arc::clone(p), rows.clone());
+    let batch = api::run(move || secrets::with_session(session, || {
+        let mut p = p.lock().unwrap_or_else(PoisonError::into_inner);
+        let (queue, more) = next_queue_batch(&mut p, &rows, queued)?;
+        Ok(Batch { queue, more, list: shown.map_or_default(|n| rows(p.items(), n)) })
+    })).await?;
+    Ok(batch.filter(|_| secrets::session_generation() == session))
 }
 
 /// Plays the list that `rows` makes of the pages, from its start, and loads the rest lazily.
@@ -444,9 +551,12 @@ async fn play_rows<T: Clone + Send + 'static>(
     rows: impl Fn(&[T], usize) -> Vec<Track> + Clone + Send + 'static,
 ) -> anyhow::Result<Option<u64>> {
     let session = secrets::session_generation();
-    let (pages, first_rows) = (Arc::clone(&p), rows.clone());
-    let first = api::run(move || secrets::with_session(session, || next_queue_batch(&mut pages.lock().unwrap_or_else(PoisonError::into_inner), first_rows, 0))).await?;
-    let Some((tracks, more)) = first.filter(|_| secrets::session_generation() == session) else { return Ok(None) };
+    let (mut tracks, mut more) = (Vec::new(), true);
+    while more && !tracks.iter().any(|t: &Track| t.info.streamable) {
+        let Some(batch) = next_rows(&p, &rows, tracks.len(), None, session).await? else { return Ok(None) };
+        tracks.extend(batch.queue);
+        more = batch.more;
+    }
     let loaded = tracks.len();
     player::play_tracklist(source, tracks, player::ListStart::InOrder(0)).await?;
     let generation = player::list_generation();
@@ -473,30 +583,25 @@ fn page_feeder<T: Clone + Send + 'static>(
     Rc::new(move |done| {
         let (list, p, rows, queued) = (list.clone(), Arc::clone(&p), rows.clone(), Rc::clone(&queued));
         glib::spawn_future_local(async move {
-            let offset = queued.get();
             let list = list.as_ref().and_then(crate::ui::components::tracklist::WeakTrackList::upgrade);
             let start = list.as_ref().map(TrackList::len);
-            let batch = api::run(move || secrets::with_session(session, || {
-                let mut paginator = p.lock().unwrap_or_else(PoisonError::into_inner);
-                let (page, more) = next_queue_batch(&mut paginator, &rows, offset)?;
-                let rows = start.map(|n| rows(paginator.items(), n)).unwrap_or_default();
-                Ok((page, more, rows))
-            })).await;
-            let (page, more, rows) = match batch {
-                Ok(Some(batch)) if secrets::session_generation() == session => batch,
-                Ok(_) => return done(false),
-                Err(e) => {
-                    log::error!("loading more of the playing list failed, keeping what we have error={e:#}");
-                    return done(false);
+            let batch = loop {
+                match next_rows(&p, &rows, queued.get(), start, session).await {
+                    Ok(Some(batch)) if batch.queue.is_empty() && batch.more => {}
+                    Ok(Some(batch)) => break batch,
+                    Ok(None) => return done(false),
+                    Err(e) => {
+                        log::error!("loading more of the playing list failed, keeping what we have error={e:#}");
+                        return done(false);
+                    }
                 }
             };
             if let (Some(l), Some(start)) = (list, start) {
-                append_loaded_tracks(&l, start, &rows);
+                append_loaded_tracks(&l, start, &batch.list);
             }
-            let count = page.len();
-            let alive = player::extend_list(generation, page, overlaps);
-            queued.set(offset + count);
-            done(alive && more);
+            queued.set(queued.get() + batch.queue.len());
+            let alive = player::extend_list(generation, batch.queue, overlaps);
+            done(alive && batch.more);
         });
     })
 }
@@ -733,13 +838,9 @@ fn play_playlist_on_click(list: &TrackList, page: &gtk::ScrolledWindow, id: Stri
 async fn playlist(id: String) -> Response {
     let reorder = Reorder::new(&id);
     let info = Rc::new(OnceCell::new());
-    // A mix has no order but its own.
-    let is_mix = PlaylistInfo { id: id.clone(), ..PlaylistInfo::default() }.is_mix();
-    let order = if is_mix { None } else { sort_menu::PLAYLIST_TRACKS.saved() };
     let (i, r, shown_info) = (id.clone(), Rc::clone(&reorder), Rc::clone(&info));
     let tracks = glib::spawn_future_local(Sorted::open(
         &sort_menu::PLAYLIST_TRACKS,
-        order,
         Box::new(move |order| {
             r.stop();
             Box::pin(playlist_tracks(i.clone(), order, Rc::clone(&r), Rc::clone(&shown_info)))
@@ -1213,7 +1314,7 @@ async fn sorted_cards<K: Choice + CollectionKey, T: Clone + Send + 'static>(
     factory: fn(&T) -> gtk::Button,
 ) -> anyhow::Result<gtk::Widget> {
     let load = move |order: Option<Order<K>>| async move { Ok((paginated_media_card_page(pages("me", order.unwrap_or_default()), factory).await?, ())) };
-    let (_, sort, place) = Sorted::open(list, list.saved(), Box::new(move |order| Box::pin(load(order)))).await?;
+    let (_, sort, place) = Sorted::open(list, Box::new(move |order| Box::pin(load(order)))).await?;
     Ok(vstack(&[&collection_header(title, &[sort.upcast_ref()]), place.upcast_ref()]).upcast())
 }
 
@@ -1253,7 +1354,7 @@ async fn my_playlists() -> Response {
         return r;
     }
     let load = Box::new(|order| -> router::LocalBoxFuture<_> { Box::pin(playlist_cards(order)) });
-    let (cards, sort, place) = match Sorted::open(&sort_menu::PLAYLISTS, sort_menu::PLAYLISTS.saved(), load).await {
+    let (cards, sort, place) = match Sorted::open(&sort_menu::PLAYLISTS, load).await {
         Ok(v) => v,
         Err(e) => return Response::from_error(tr("My Playlists"), e),
     };
