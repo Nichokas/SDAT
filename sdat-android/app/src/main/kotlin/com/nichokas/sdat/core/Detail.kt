@@ -33,15 +33,18 @@ fun playlistFavourite(isMix: Boolean, own: Boolean): FavouriteKind? = when {
 
 /**
  * Pulls pages from [next] into [onPage] until one is missing, or [cap] items are in, counting the [loaded] ones.
- * A page whose songs are all unavailable is empty, and more can follow it. Lets the caller handle a failed request and retry with the same pager. True when it reached
- * the end rather than [cap].
+ * Empty pages can precede more songs. At exactly [cap], check whether another song exists before allowing reorder.
  */
 suspend fun <T> pageThrough(loaded: Int, cap: Int, next: suspend () -> List<T>?, onPage: (List<T>) -> Unit): Boolean {
-    var count = loaded
-    while (count < cap) {
+    var remaining = cap - loaded
+    while (remaining >= 0) {
         val page = next() ?: return true
+        if (page.size > remaining) {
+            if (remaining > 0) onPage(page.take(remaining))
+            return false
+        }
         onPage(page)
-        count += page.size
+        remaining -= page.size
     }
     return false
 }

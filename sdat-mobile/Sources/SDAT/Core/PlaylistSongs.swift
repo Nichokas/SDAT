@@ -44,9 +44,11 @@ final class PlaylistSongs {
                     finish(complete: true)
                     return
                 }
-                if reloaded != nil { reloaded? += page } else { order.append(page) }
-                fetched += page.count
-                if fetched >= 5000 {
+                let remaining = 5000 - fetched
+                let songs = page.count > remaining ? Array(page.prefix(remaining)) : page
+                if reloaded != nil { reloaded? += songs } else { order.append(songs) }
+                fetched += songs.count
+                if page.count > remaining {
                     finish(complete: false)
                     return
                 }
