@@ -41,8 +41,8 @@ class DetailTest {
         return got
     }
 
-    @Test fun pagingStopsAtAnEmptyOrMissingPage() {
-        assertEquals(listOf(listOf(1, 2), listOf(3)), drain(0, 100, pages(listOf(1, 2), listOf(3), emptyList(), listOf(4))))
+    @Test fun pagingStopsAtAMissingPageButNotAnEmptyOne() {
+        assertEquals(listOf(listOf(1, 2), emptyList(), listOf(4)), drain(0, 100, pages(listOf(1, 2), emptyList(), listOf(4))))
         assertEquals(listOf(listOf(1)), drain(0, 100, pages(listOf(1), null, listOf(2))))
     }
 

@@ -17,6 +17,8 @@ final class PlaylistSongs {
     @ObservationIgnored private var fetched = 0
     /// The songs loaded again after a failed move; they replace the list once all are in.
     @ObservationIgnored private var reloaded: [Track]?
+    /// The moves being sent, by playlist: the same playlist opened again must not load the order before them.
+    private static var sending: [String: Task<Void, Never>] = [:]
 
     init(id: String) { self.id = id }
 
@@ -26,6 +28,8 @@ final class PlaylistSongs {
         guard !loading, !finished, error == nil else { return }
         loading = true
         defer { loading = false }
+        // A reload is part of sending.
+        if reloaded == nil { await Self.sending[id]?.value }
         let pager = self.pager ?? playlistTracks(id: id)
         self.pager = pager
         do {
@@ -58,7 +62,7 @@ final class PlaylistSongs {
     func move(from: IndexSet, to: Int) {
         let idle = !saving
         guard complete, let from = from.first, order.move(from: from, to: to), idle else { return }
-        Task { await send() }
+        Self.sending[id] = Task { await send() }
     }
 
     private func finish(complete: Bool) {

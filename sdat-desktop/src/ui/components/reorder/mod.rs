@@ -4,6 +4,7 @@
 mod order;
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use tonearm_core::playlists;
@@ -15,6 +16,19 @@ use crate::model::Track;
 use crate::signals::State;
 use crate::ui::window::{session_is, toast};
 use crate::{api, cache, secrets, service};
+
+thread_local! {
+    /// Closed once the moves of its playlist are sent: they outlive their page.
+    static SENDING: RefCell<HashMap<String, async_channel::Receiver<()>>> = RefCell::default();
+}
+
+/// Waits for the moves an earlier page of the playlist is still sending: TIDAL's list lacks them.
+async fn moves_sent(playlist_id: &str) {
+    let sending = SENDING.with_borrow(|s| s.get(playlist_id).cloned());
+    if let Some(sending) = sending {
+        _ = sending.recv().await;
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
@@ -93,6 +107,7 @@ impl Reorder {
         let this = Rc::clone(self);
         glib::spawn_future_local(async move {
             let start = this.starts.get();
+            moves_sent(&this.playlist_id).await;
             let loaded = this.load().await;
             if this.starts.get() != start || this.mode.get() != Mode::Loading {
                 return;
@@ -159,10 +174,14 @@ impl Reorder {
         let moved = self.order.borrow_mut().move_row(from, to);
         self.show();
         if moved && !self.sending.replace(true) {
+            let (done, sending) = async_channel::bounded::<()>(1);
+            SENDING.with_borrow_mut(|s| s.insert(self.playlist_id.clone(), sending));
             let this = Rc::clone(self);
             glib::spawn_future_local(async move {
                 this.send().await;
                 this.sending.set(false);
+                SENDING.with_borrow_mut(|s| s.remove(&this.playlist_id));
+                drop(done);
             });
         }
     }
@@ -205,7 +224,10 @@ impl Reorder {
                 self.order.borrow_mut().reset(tracks);
                 self.show();
             }
-            Err(e) => log::error!("reading the playlist after a failed move failed error={e:#}"),
+            Err(e) => {
+                log::error!("reading the playlist after a failed move failed error={e:#}");
+                self.set_mode(Mode::Off);
+            }
         }
         if self.mode.get() == Mode::Loading {
             self.set_mode(Mode::On);
@@ -243,10 +265,17 @@ mod tests {
             reorder.dropped(0, 2);
             assert_eq!(ids(&list), ["b", "c", "a"]);
 
+            let sent = Rc::new(Cell::new(None));
+            let (waiting, earlier) = (Rc::clone(&sent), Rc::clone(&reorder));
+            glib::spawn_future_local(async move {
+                moves_sent("p").await;
+                waiting.set(Some(!earlier.sending.get()));
+            });
             let ctx = glib::MainContext::default();
-            while reorder.sending.get() {
+            while sent.get().is_none() {
                 ctx.iteration(true);
             }
+            assert_eq!(sent.get(), Some(true), "a page opened again waits for the moves");
             assert_eq!(ids(&list), ["a", "b", "c"]);
             assert!(!reorder.is_on());
             assert!(!reorder.banner().is_revealed());

@@ -167,23 +167,35 @@ class PlaylistSongsTest {
         assertEquals(listOf("b1", "c1", "a1", "d1"), tidal.rows)
     }
 
-    @Test fun movesMadeWhileTheListReloadsSurviveIt() = runBlocking<Unit> {
+    @Test fun nothingMovesBetweenARefusalAndWhatTidalAnswers() = runBlocking<Unit> {
         val fresh = CompletableDeferred<List<Track>?>()
-        val sent = mutableListOf<SongMove>()
+        var sent = 0
         val mover = SongMover(
             this,
-            send = { move -> sent += move; if (sent.size == 1) throw IOException("timeout") },
+            send = { if (++sent == 1) throw IOException("timeout") },
             reload = { fresh.await() },
             onRefused = {},
         )
         mover.songs = songs("a1", "b1", "c1")
         mover.move(0, 2)
         yield()
-        mover.move(0, 1)
+        assertFalse(mover.move(0, 1))
         fresh.complete(songs("c1", "a1", "b1").saved)
         yield()
-        assertEquals(SongMove("a", "a1", "c1"), sent.last())
-        assertEquals(songs("a1", "c1", "b1"), mover.songs)
+        assertEquals(songs("c1", "a1", "b1"), mover.songs)
+        assertTrue(mover.move(0, 1))
+        yield()
+        assertEquals(2, sent)
+    }
+
+    @Test fun nothingMovesWhileTidalCannotSayWhatItHas() = runBlocking<Unit> {
+        val tidal = Tidal(this, "a1", "b1")
+        tidal.mover.move(0, 1)
+        yield()
+        tidal.answers[0].completeExceptionally(IOException("offline"))
+        yield()
+        assertEquals(listOf("a1", "b1"), tidal.rows)
+        assertFalse(tidal.mover.move(0, 1))
     }
 
     @Test fun aDragThatChangesNothingIsNotSent() = runBlocking<Unit> {

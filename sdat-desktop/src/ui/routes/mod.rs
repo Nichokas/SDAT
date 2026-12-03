@@ -559,6 +559,7 @@ fn revalidate(job: cache::Job, cached: Vec<Track>, list: &TrackList) {
                 // Reordering reads the list again by itself: this one may be older.
                 if !cache::same_ids(&cached, &fresh)
                     && let Some(l) = lw.upgrade()
+                    && !l.is_reorderable()
                     && cache::same_ids(&cached, &l.tracks())
                 {
                     l.replace_all(&fresh);

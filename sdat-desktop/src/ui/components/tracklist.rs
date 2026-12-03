@@ -483,6 +483,10 @@ impl TrackList {
         self.0.tracks.borrow().len()
     }
 
+    pub fn is_reorderable(&self) -> bool {
+        self.0.reorder.borrow().is_some()
+    }
+
     pub fn set_reorder_callback(&self, f: Option<BoxedReorderFn>) {
         let on = f.is_some();
         *self.0.reorder.borrow_mut() = f.map(|f| Rc::from(f) as ReorderFn);

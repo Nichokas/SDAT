@@ -255,7 +255,7 @@ fun PlaylistView(id: String) {
         }
         val menu = playlistActions(pl.isMix, editable, own).map { action ->
             when (action) {
-                PlaylistAction.Reorder -> MenuAction("Reorder songs", "chevron.up.chevron.down", enabled = page.complete && songs.size > 1, onClick = { reordering = true })
+                PlaylistAction.Reorder -> MenuAction("Reorder songs", "chevron.up.chevron.down", enabled = page.complete && !model.mover.stale && songs.size > 1, onClick = { reordering = true })
                 PlaylistAction.Collaborators -> MenuAction("Collaborators", "person.2", onClick = { showCollaborators = true })
                 PlaylistAction.EditDetails -> MenuAction("Edit details", "pencil", onClick = { showEdit = true })
                 PlaylistAction.Delete -> MenuAction("Delete playlist", "trash", destructive = true, separatorBefore = true, onClick = { showDelete = true })
@@ -277,7 +277,7 @@ fun PlaylistView(id: String) {
             paginationError = page.paginationError,
             onRetryMore = model::retryMore,
             menu = menu,
-            reorder = if (reordering && editable) rememberPlaylistRows(songs, model.mover::move) else null,
+            reorder = if (reordering && editable && !model.mover.stale) rememberPlaylistRows(songs, model.mover::move) else null,
             onReordered = { reordering = false },
         )
         if (showCollaborators) CollaboratorsSheet(pl) { showCollaborators = false }

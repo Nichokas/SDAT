@@ -39,8 +39,6 @@ data class PlaylistSongs(val saved: List<Track> = emptyList(), val pending: List
 
     fun loaded(page: List<Track>) = copy(saved = saved + page)
 
-    fun reloaded(songs: List<Track>) = copy(saved = songs)
-
     fun removed(itemId: String) =
         PlaylistSongs(saved.filterNot { it.playlistItemId == itemId }, pending.filterNot { it.itemId == itemId })
 }
@@ -64,10 +62,15 @@ class SongMover(
     private val sending: Mutex = Mutex(),
 ) {
     var songs by mutableStateOf(PlaylistSongs())
+
+    /** From a refused move until TIDAL says what it has: a drag would go by an order it may not have. */
+    var stale by mutableStateOf(false)
+        private set
     private var worker: Job? = null
 
     /** False when it changes nothing. */
     fun move(from: Int, to: Int): Boolean {
+        if (stale) return false
         val move = songs.move(from, to) ?: return false
         songs = songs.moved(move)
         if (worker?.isActive != true) worker = scope.launch { sending.withLock { sendPending() } }
@@ -84,9 +87,13 @@ class SongMover(
                 throw e
             } catch (e: Exception) {
                 songs = songs.refused()
+                stale = true
                 onRefused(playlistMessage(e))
                 // A request that failed may still have moved the song.
-                reload()?.let { songs = songs.reloaded(it) }
+                reload()?.let {
+                    songs = PlaylistSongs(it)
+                    stale = false
+                }
             }
         }
     }
