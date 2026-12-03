@@ -14,6 +14,7 @@ pub mod playlist_edit;
 pub mod reorder;
 pub mod shortcut_list;
 pub mod sidebar;
+pub mod sort_menu;
 pub mod spotify_import;
 pub mod tracklist;
 pub mod tracklist_header;

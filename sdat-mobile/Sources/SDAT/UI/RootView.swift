@@ -349,9 +349,13 @@ extension View {
                 case .artist(let id): ArtistView(id: id)
                 case .settings: SettingsView()
                 case .diagnostics: DiagnosticsView()
-                case .collectionTracks: PagedTracks(title: "Tracks", makePager: { collectionTracks() }, favourites: true).id(Favs.shared.revision)
-                case .collectionAlbums: PagedAlbums(title: "Albums", makePager: { collectionAlbums() }).id(Favs.shared.revision)
-                case .collectionArtists: PagedArtists(title: "Artists", makePager: { collectionArtists() }).id(Favs.shared.revision)
+                case .collectionTracks: FavouriteSongsPage().id(Favs.shared.revision)
+                case .collectionAlbums:
+                    SortedList(saved: \.albumSort) { order in PagedAlbums(title: "Albums", makePager: { collectionAlbums(order: order) }) }
+                        .id(Favs.shared.revision)
+                case .collectionArtists:
+                    SortedList(saved: \.artistSort) { order in PagedArtists(title: "Artists", makePager: { collectionArtists(order: order) }) }
+                        .id(Favs.shared.revision)
                 case .collectionPlaylists: CollectionPlaylistsPage()
                 case .explore(let path, let title): ExploreView(path: path, title: title)
                 }

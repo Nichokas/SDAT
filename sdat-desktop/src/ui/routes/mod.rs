@@ -1,14 +1,16 @@
 //! Port of `internal/ui/routes` and `internal/ui/pages`.
+mod favourites;
 mod stats;
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
+use std::sync::{Arc, PoisonError};
 
 use adw::prelude::*;
 use chrono::{DateTime, Datelike, Days, Local, Months, NaiveDate, TimeZone, Utc};
 
 use crate::i18n::{tr, trf};
-use crate::model::{self, Track, PlaybackSource};
+use crate::model::{self, PlaybackSource, PlaylistInfo, Track};
 use crate::router::{self, Response};
 use crate::service::{self, Paginator, SearchTarget, SharedPaginator};
 use crate::cache;
@@ -16,10 +18,12 @@ use crate::ui::components::horizontal_list::HorizontalList;
 use crate::ui::components::tracklist::{Col, TrackList};
 use crate::ui::components::playlist_edit::{self, Change};
 use crate::ui::components::reorder::Reorder;
+use crate::ui::components::sort_menu::{self, Choice, Sorted};
 use crate::ui::components::{self as comp, RowTitle, media_card, tracklist_header};
 use crate::ui::dsl::{W, vstack, label, spacing, hstack, clamp, on_signal, spacer};
 use crate::{api, imgutil, player, secrets};
-use tonearm_core::sort::{AlbumSort, ArtistSort, Order, PlaylistSort, TrackSort};
+use tonearm_core::error::CoreResult;
+use tonearm_core::sort::{AlbumSort, ArtistSort, CollectionKey, Order, PlaylistSort, TrackSort};
 
 pub fn register() {
     router::register("home", |_| home());
@@ -38,7 +42,7 @@ pub fn register() {
     router::register("my-collection/albums", |_| my_albums());
     router::register("my-collection/artists", |_| my_artists());
     router::register("my-collection/playlists", |_| my_playlists());
-    router::register("my-collection/tracks", |_| my_tracks());
+    router::register("my-collection/tracks", |_| favourites::my_tracks());
     stats::register();
 }
 
@@ -145,21 +149,23 @@ mod pagination_tests {
             Ok(page)
         }), Box::new(|page| vec![page.links.self_.clone()]));
 
+        let strings = |loaded: &[String], skip: usize| loaded[skip..].to_vec();
         paginator.next_page()?; // Initial playback snapshot.
         paginator.next_page()?; // Scroll ahead.
-        assert_eq!(super::next_queue_batch(&mut paginator, 1)?, (vec!["second".to_string()], true));
+        assert_eq!(super::next_queue_batch(&mut paginator, strings, 1)?, (vec!["second".to_string()], true));
         paginator.next_page()?;
         paginator.next_page()?;
-        assert_eq!(super::next_queue_batch(&mut paginator, 2)?, (vec!["third".to_string(), "last".to_string()], false));
-        assert_eq!(super::next_queue_batch(&mut paginator, 4)?, (vec![], false));
+        assert_eq!(super::next_queue_batch(&mut paginator, strings, 2)?, (vec!["third".to_string(), "last".to_string()], false));
+        assert_eq!(super::next_queue_batch(&mut paginator, strings, 4)?, (vec![], false));
         Ok(())
     }
 
     #[test]
     fn paginated_playback_keeps_repeated_tracks() -> anyhow::Result<()> {
-        use super::{Track, page_feeder, player, service};
+        use super::{Track, page_feeder, player, rows_after, service};
         use crate::api::openapi::{LinksMeta, Relationships};
 
+        let _session = crate::secrets::session_for_test();
         let track = |id: &str| {
             let mut track = Track::default();
             track.info.id = id.into();
@@ -188,7 +194,7 @@ mod pagination_tests {
             }
             let ids = || queue.entries().with(|rows| rows.iter().map(|row| row.id().to_owned()).collect::<Vec<_>>());
             let before = ids();
-            let feeder = page_feeder(None, service::shared(paginator), player::list_generation(), Some(loaded));
+            let feeder = page_feeder(None, service::shared(paginator), rows_after, player::list_generation(), Some(loaded));
             let context = glib::MainContext::new();
             let (send, recv) = async_channel::bounded(1);
             let more = context.block_on(async {
@@ -208,6 +214,88 @@ mod pagination_tests {
             }
             assert_eq!(ids(), ["B", "C", "A", "D", "D"]);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_filtered_queue_goes_on_past_pages_with_none_of_its_rows() -> anyhow::Result<()> {
+        use super::{Batch, Track, next_rows, service};
+        use crate::api::openapi::{LinksMeta, Relationships};
+
+        let _session = crate::secrets::session_for_test();
+        let mut pages = ["A", "b", "", "C", "d"].into_iter().peekable();
+        let pages = service::shared(super::Paginator::new(
+            Box::new(move |_| {
+                let mut page = Relationships::default();
+                page.links.self_ = pages.next().expect("no fetch after EOF").into();
+                page.links.meta = Some(LinksMeta { next_cursor: pages.peek().map(|p| (*p).into()) });
+                Ok(page)
+            }),
+            Box::new(|page| page.links.self_.chars().map(|c| c.to_string()).collect()),
+        ));
+        let rows = |loaded: &[String], skip: usize| {
+            let upper = loaded.iter().filter(|id| id.chars().all(char::is_uppercase)).skip(skip);
+            upper.map(|id| {
+                let mut track = Track::default();
+                track.info.id = id.clone();
+                track
+            }).collect::<Vec<_>>()
+        };
+        let context = glib::MainContext::new();
+        let session = crate::secrets::session_generation();
+        let first = context.block_on(next_rows(&pages, &rows, 0, None, session))?.expect("same account");
+        assert_eq!((first.queue.len(), first.more), (1, true));
+
+        let feeder = super::page_feeder(None, std::sync::Arc::clone(&pages), rows, super::player::list_generation(), Some(1));
+        let queue = super::player::base_queue();
+        queue.clear();
+        queue.set(first.queue);
+        let feed = || {
+            let (send, recv) = async_channel::bounded(1);
+            context.block_on(async {
+                feeder(std::rc::Rc::new(move |more| send.try_send(more).unwrap()));
+                recv.recv().await
+            })
+        };
+        assert!(feed()?);
+        let ids = || queue.entries().with(|rows| rows.iter().map(|row| row.id().to_owned()).collect::<Vec<_>>());
+        assert_eq!(ids(), ["A", "C"]);
+        assert!(!feed()?);
+        assert_eq!(ids(), ["A", "C"]);
+
+        let Batch { queue, more, list } = context.block_on(next_rows(&pages, &rows, 1, Some(0), session))?.expect("same account");
+        assert_eq!((queue.len(), more, list.len()), (1, false, 2));
+        assert!(context.block_on(next_rows(&pages, &rows, 0, None, session + 1))?.is_none(), "a past session gets nothing");
+        Ok(())
+    }
+
+    #[test]
+    fn a_queue_gets_no_page_of_a_past_account() -> anyhow::Result<()> {
+        use crate::api::openapi::Relationships;
+
+        let _session = crate::secrets::session_for_test();
+        let (asked, asks) = std::sync::mpsc::sync_channel(1);
+        let (answer, hold) = async_channel::bounded::<()>(1);
+        let pages = super::service::shared(super::Paginator::new(
+            Box::new(move |_| {
+                asked.send(()).expect("the test waits");
+                hold.recv_blocking().expect("an answer");
+                Ok(Relationships::default())
+            }),
+            Box::new(|_| vec![super::Track::default()]),
+        ));
+        let context = glib::MainContext::new();
+        let mut loading = Box::pin(super::next_rows(&pages, &super::rows_after, 0, None, crate::secrets::session_generation()));
+        context.block_on(std::future::poll_fn(|cx| {
+            assert!(loading.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        }));
+        asks.recv()?;
+        // Signing out waits for the request that is under way.
+        let change = std::thread::spawn(crate::secrets::bump_session_for_test);
+        answer.send_blocking(())?;
+        change.join().expect("changed");
+        assert!(context.block_on(loading)?.is_none());
         Ok(())
     }
 
@@ -293,7 +381,7 @@ mod pagination_tests {
             );
             let ctx = glib::MainContext::default();
             let (sw, list) = ctx
-                .block_on(super::paginated_tracklist_page(paginator, vec![super::Col::duration()], 0, None, None))
+                .block_on(super::paginated_tracklist_page(crate::service::shared(paginator), vec![super::Col::duration()], 0, None, None))
                 .expect("paginated tracklist page");
             let weak_list = list.downgrade();
             drop(list);
@@ -394,16 +482,13 @@ fn append_loaded_tracks(list: &TrackList, start: usize, tracks: &[Track]) {
 /// Clicking a row plays the list from it right away with what is loaded; more
 /// pages are fetched lazily (off the main thread) as the queue runs low and
 /// appended to both the list and the play queue.
-fn play_whole_list_on_click(list: &TrackList, p: Option<SharedPaginator<Track>>, source: PlaybackSource) {
+fn play_whole_list_on_click(list: &TrackList, p: Option<SharedPaginator<Track>>, source: impl Fn() -> PlaybackSource + 'static) {
     list.set_list_click_handler(move |l, t, pos| {
         let tracks = l.tracks();
         let initial_count = tracks.len();
-        let Some(generation) = player::play_list_from(source.clone(), tracks, t, pos) else { return };
+        let Some(generation) = player::play_list_from(source(), tracks, t, pos) else { return };
         if let Some(p) = &p {
-            player::set_list_feeder(generation, page_feeder(Some(l.downgrade()), std::sync::Arc::clone(p), generation, Some(initial_count)));
-            if matches!(source, PlaybackSource::MyTracks) {
-                set_favourites_total(generation);
-            }
+            player::set_list_feeder(generation, page_feeder(Some(l.downgrade()), Arc::clone(p), rows_after, generation, Some(initial_count)));
         }
     });
 }
@@ -418,55 +503,110 @@ fn set_favourites_total(generation: u64) {
     });
 }
 
-/// Scrolling may have loaded several pages since the queue last asked for tracks.
-fn next_queue_batch<T: Clone>(p: &mut Paginator<T>, queued: usize) -> anyhow::Result<(Vec<T>, bool)> {
-    let pending = p.items().get(queued..).ok_or_else(|| anyhow::anyhow!("playback offset {queued} exceeds the {} loaded tracks", p.items().len()))?;
-    let tracks = if pending.is_empty() && !p.is_consumed() {
-        p.next_page()?
-    } else {
-        pending.to_vec()
-    };
-    Ok((tracks, !p.is_consumed()))
+/// The rows of a list that shows every track of its pages, after the first `skip`.
+fn rows_after(tracks: &[Track], skip: usize) -> Vec<Track> {
+    tracks.get(skip..).unwrap_or_default().to_vec()
+}
+
+/// The rows after the first `queued`: the ones that scrolling has loaded since the queue last
+/// asked, or else the ones of the next page.
+fn next_queue_batch<T: Clone, R>(p: &mut Paginator<T>, rows: impl Fn(&[T], usize) -> Vec<R>, queued: usize) -> CoreResult<(Vec<R>, bool)> {
+    let mut pending = rows(p.items(), queued);
+    if pending.is_empty() && !p.is_consumed() {
+        p.next_page()?;
+        pending = rows(p.items(), queued);
+    }
+    Ok((pending, !p.is_consumed()))
+}
+
+struct Batch {
+    queue: Vec<Track>,
+    more: bool,
+    /// The rows after the first `shown`.
+    list: Vec<Track>,
+}
+
+/// [`next_queue_batch`] off the main thread, or `None` if the account is not the one of `session`.
+async fn next_rows<T: Clone + Send + 'static>(
+    p: &SharedPaginator<T>,
+    rows: &(impl Fn(&[T], usize) -> Vec<Track> + Clone + Send + 'static),
+    queued: usize,
+    shown: Option<usize>,
+    session: u64,
+) -> anyhow::Result<Option<Batch>> {
+    let (p, rows) = (Arc::clone(p), rows.clone());
+    let batch = api::run(move || secrets::with_session(session, || {
+        let mut p = p.lock().unwrap_or_else(PoisonError::into_inner);
+        let (queue, more) = next_queue_batch(&mut p, &rows, queued)?;
+        Ok(Batch { queue, more, list: shown.map_or_default(|n| rows(p.items(), n)) })
+    })).await?;
+    Ok(batch.filter(|_| secrets::session_generation() == session))
+}
+
+/// Plays the list that `rows` makes of the pages, from its start, and loads the rest lazily.
+/// Returns the queue generation, or `None` if the account changed.
+async fn play_rows<T: Clone + Send + 'static>(
+    source: PlaybackSource,
+    p: SharedPaginator<T>,
+    rows: impl Fn(&[T], usize) -> Vec<Track> + Clone + Send + 'static,
+) -> anyhow::Result<Option<u64>> {
+    let session = secrets::session_generation();
+    let (mut tracks, mut more) = (Vec::new(), true);
+    while more && !tracks.iter().any(|t: &Track| t.info.streamable) {
+        let Some(batch) = next_rows(&p, &rows, tracks.len(), None, session).await? else { return Ok(None) };
+        tracks.extend(batch.queue);
+        more = batch.more;
+    }
+    let loaded = tracks.len();
+    player::play_tracklist(source, tracks, player::ListStart::InOrder(0)).await?;
+    let generation = player::list_generation();
+    if more {
+        player::set_list_feeder(generation, page_feeder(None, p, rows, generation, Some(loaded)));
+    }
+    Ok(Some(generation))
 }
 
 /// A [`player::ListFeeder`] that loads the next page of `p`, shows it in the
 /// list (if still open) and appends it to the queue of list `generation`.
 /// An independently fetched preview has no offset into `p`, so it can overlap
 /// the fetched pages.
-fn page_feeder(list: Option<crate::ui::components::tracklist::WeakTrackList>, p: SharedPaginator<Track>, generation: u64, initial_count: Option<usize>) -> player::ListFeeder {
+fn page_feeder<T: Clone + Send + 'static>(
+    list: Option<crate::ui::components::tracklist::WeakTrackList>,
+    p: SharedPaginator<T>,
+    rows: impl Fn(&[T], usize) -> Vec<Track> + Clone + Send + 'static,
+    generation: u64,
+    initial_count: Option<usize>,
+) -> player::ListFeeder {
+    let session = secrets::session_generation();
     let queued = Rc::new(Cell::new(initial_count.unwrap_or_default()));
     let overlaps = initial_count.is_none();
     Rc::new(move |done| {
-        let (list, p, queued) = (list.clone(), std::sync::Arc::clone(&p), Rc::clone(&queued));
+        let (list, p, rows, queued) = (list.clone(), Arc::clone(&p), rows.clone(), Rc::clone(&queued));
         glib::spawn_future_local(async move {
-            let offset = queued.get();
             let list = list.as_ref().and_then(crate::ui::components::tracklist::WeakTrackList::upgrade);
             let start = list.as_ref().map(TrackList::len);
-            let batch = api::run(move || {
-                let mut paginator = p.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                let (page, more) = next_queue_batch(&mut paginator, offset)?;
-                let rows = start.and_then(|n| paginator.items().get(n..)).unwrap_or_default().to_vec();
-                Ok::<_, anyhow::Error>((page, more, rows))
-            }).await;
-            let (page, more, rows) = match batch {
-                Ok(batch) => batch,
-                Err(e) => {
-                    log::error!("loading more of the playing list failed, keeping what we have error={e:#}");
-                    return done(false);
+            let batch = loop {
+                match next_rows(&p, &rows, queued.get(), start, session).await {
+                    Ok(Some(batch)) if batch.queue.is_empty() && batch.more => {}
+                    Ok(Some(batch)) => break batch,
+                    Ok(None) => return done(false),
+                    Err(e) => {
+                        log::error!("loading more of the playing list failed, keeping what we have error={e:#}");
+                        return done(false);
+                    }
                 }
             };
             if let (Some(l), Some(start)) = (list, start) {
-                append_loaded_tracks(&l, start, &rows);
+                append_loaded_tracks(&l, start, &batch.list);
             }
-            let count = page.len();
-            let alive = player::extend_list(generation, page, overlaps);
-            queued.set(offset + count);
-            done(alive && more);
+            queued.set(queued.get() + batch.queue.len());
+            let alive = player::extend_list(generation, batch.queue, overlaps);
+            done(alive && batch.more);
         });
     })
 }
 
-async fn paginated_tracklist_page(p: Paginator<Track>, columns: Vec<Col>, margin: i32, cache: Option<cache::Job>, source: Option<PlaybackSource>) -> anyhow::Result<(gtk::ScrolledWindow, TrackList)> {
+async fn paginated_tracklist_page(p: SharedPaginator<Track>, columns: Vec<Col>, margin: i32, cache: Option<cache::Job>, source: Option<PlaybackSource>) -> anyhow::Result<(gtk::ScrolledWindow, TrackList)> {
     let key = cache.as_ref().map(cache::Job::key);
     if let (Some(job), Some(cached)) = (cache, key.as_deref().and_then(cache::get)) {
         let list = TrackList::new(columns);
@@ -474,14 +614,13 @@ async fn paginated_tracklist_page(p: Paginator<Track>, columns: Vec<Col>, margin
             list.add_track(t);
         }
         if let Some(s) = source {
-            play_whole_list_on_click(&list, None, s);
+            play_whole_list_on_click(&list, None, move || s.clone());
         }
         let sw = tracklist_scroller(&list, margin);
         revalidate(job, cached, &list);
         return Ok((sw, list));
     }
     let generation_at_start = key.as_deref().map(cache::generation);
-    let p = service::shared(p);
     let first = {
         let _fg = cache::Foreground::begin();
         service::next_page(&p).await?
@@ -491,7 +630,7 @@ async fn paginated_tracklist_page(p: Paginator<Track>, columns: Vec<Col>, margin
         list.add_track(t);
     }
     if let Some(s) = source {
-        play_whole_list_on_click(&list, Some(std::sync::Arc::clone(&p)), s);
+        play_whole_list_on_click(&list, Some(Arc::clone(&p)), move || s.clone());
     }
     let sw = tracklist_scroller(&list, margin);
     let lw = list.downgrade();
@@ -611,7 +750,7 @@ async fn explore(name: String) -> Response {
 async fn album(id: String) -> Response {
     let i = id.clone();
     let tracklist = glib::spawn_future_local(paginated_tracklist_page(
-        service::get_album_tracks(&id),
+        service::shared(service::get_album_tracks(&id)),
         vec![Col::position(), Col::title(), Col::artists(), Col::duration(), Col::controls()],
         30,
         Some(cache::Job::Album(id.clone())),
@@ -648,31 +787,38 @@ async fn album(id: String) -> Response {
     Response::new(a.info.title.clone(), vstack(&[&comp::main_content(&header), page.upcast_ref()]))
 }
 
-async fn playlist(id: String) -> Response {
-    let i = id.clone();
-    let reorder = Reorder::new(&id);
+/// The tracks of a playlist in `order`, and their pages.
+async fn playlist_tracks(id: String, order: Option<Order<TrackSort>>, reorder: Rc<Reorder>, info: Rc<OnceCell<PlaylistInfo>>) -> anyhow::Result<(gtk::Widget, SharedPaginator<Track>)> {
+    let pages = service::shared(service::get_playlist_tracks(&id, order));
     let mut columns = std_columns();
     columns.insert(0, reorder.handle_column());
-    let tracklist = glib::spawn_future_local(paginated_tracklist_page(service::get_playlist_tracks(&id, None), columns, 30, Some(cache::Job::Playlist(id.clone())), None));
-    let p = match api::run(move || service::get_playlist(&i)).await {
-        Ok(p) => p,
-        Err(e) => return Response::from_error(tr("Playlist"), e),
-    };
-    let title = p.info.title.clone();
-    let (page, list) = match tracklist.await.unwrap_or_else(|e| Err(anyhow::anyhow!("{e}"))) {
-        Ok(r) => r,
-        Err(e) => return Response::from_error(title, e),
-    };
-    reorder.set_list(&list);
+    let job = order.is_none().then(|| cache::Job::Playlist(id.clone()));
+    let (page, list) = paginated_tracklist_page(Arc::clone(&pages), columns, 30, job, None).await?;
     comp::sidebar::queue::scroll_while_dragging(&page);
-    let playlist_id = id.clone();
+    if order.is_some() {
+        play_whole_list_on_click(&list, Some(Arc::clone(&pages)), move || PlaybackSource::Playlist(info.get().cloned().unwrap_or_default()));
+    } else {
+        play_playlist_on_click(&list, &page, id, &reorder);
+        let shown = list.downgrade();
+        list.widget().connect_map(move |_| {
+            if let Some(list) = shown.upgrade() {
+                reorder.set_list(&list);
+            }
+        });
+    }
+    page.set_vexpand(true);
+    page.set_margin_top(20);
+    Ok((page.upcast(), pages))
+}
+
+fn play_playlist_on_click(list: &TrackList, page: &gtk::ScrolledWindow, id: String, reorder: &Rc<Reorder>) {
     let weak_page = page.downgrade();
-    let reordering = Rc::downgrade(&reorder);
+    let reordering = Rc::downgrade(reorder);
     list.set_click_handler(move |track, pos| {
         if reordering.upgrade().is_some_and(|r| r.is_on()) {
             return;
         }
-        let (id, track, weak_page) = (playlist_id.clone(), track.clone(), weak_page.clone());
+        let (id, track, weak_page) = (id.clone(), track.clone(), weak_page.clone());
         play(
             async move {
                 if !player::play_playlist_track(&id, &track, pos).await?
@@ -687,23 +833,50 @@ async fn playlist(id: String) -> Response {
             "An error occurred while playing the playlist",
         );
     });
-    let (i1, i2, r) = (id.clone(), id, Rc::clone(&reorder));
-    let header = tracklist_header::playlist(
-        &p,
+}
+
+async fn playlist(id: String) -> Response {
+    let reorder = Reorder::new(&id);
+    let info = Rc::new(OnceCell::new());
+    let (i, r, shown_info) = (id.clone(), Rc::clone(&reorder), Rc::clone(&info));
+    let tracks = glib::spawn_future_local(Sorted::open(
+        &sort_menu::PLAYLIST_TRACKS,
+        Box::new(move |order| {
+            r.stop();
+            Box::pin(playlist_tracks(i.clone(), order, Rc::clone(&r), Rc::clone(&shown_info)))
+        }),
+    ));
+    let i = id.clone();
+    let p = match api::run(move || service::get_playlist(&i)).await {
+        Ok(p) => p,
+        Err(e) => return Response::from_error(tr("Playlist"), e),
+    };
+    info.get_or_init(|| p.info.clone());
+    let title = p.info.title.clone();
+    let (tracks, sort, place) = match tracks.await.unwrap_or_else(|e| Err(anyhow::anyhow!("{e}"))) {
+        Ok(r) => r,
+        Err(e) => return Response::from_error(title, e),
+    };
+    let play_all = |shuffle: bool| {
+        let (id, source, tracks) = (id.clone(), p.info.clone(), Rc::clone(&tracks));
         move || {
-            let i = i1.clone();
-            play(async move { player::play_playlist(&i, false).await }, tr("An error occurred while playing the playlist"), "An error occurred while playing the playlist");
-        },
-        move || {
-            let i = i2.clone();
-            play(async move { player::play_playlist(&i, true).await }, tr("An error occurred while playing the playlist"), "An error occurred while playing the playlist");
-        },
-        move || r.start(),
-    )
-    .hmargin(40);
-    page.set_vexpand(true);
-    page.set_margin_top(20);
-    Response::new(title, vstack(&[&comp::main_content(&header), reorder.banner().upcast_ref(), page.upcast_ref()]))
+            let (id, source, tracks) = (id.clone(), source.clone(), Rc::clone(&tracks));
+            play(
+                async move {
+                    if shuffle || tracks.order().is_none() {
+                        player::play_playlist(&id, shuffle).await
+                    } else {
+                        play_rows(PlaybackSource::Playlist(source), tracks.shown(), rows_after).await.map(|_| ())
+                    }
+                },
+                tr("An error occurred while playing the playlist"),
+                "An error occurred while playing the playlist",
+            );
+        }
+    };
+    let (r, own_order) = (Rc::clone(&reorder), Rc::clone(&tracks));
+    let header = tracklist_header::playlist(&p, &sort, play_all(false), play_all(true), move || r.start(), move || own_order.is_default()).hmargin(40);
+    Response::new(title, vstack(&[&comp::main_content(&header), reorder.banner().upcast_ref(), place.upcast_ref()]))
 }
 
 async fn artist(id: String) -> Response {
@@ -1044,7 +1217,7 @@ async fn search_playlists(q: String) -> Response {
     }
 }
 async fn search_tracks(q: String) -> Response {
-    match paginated_tracklist_page(service::search_tracks(SearchTarget::ResultId(&q)), std_columns(), 40, None, Some(PlaybackSource::List { title: tr("Search"), route: search_route(&q, "tracks") })).await {
+    match paginated_tracklist_page(service::shared(service::search_tracks(SearchTarget::ResultId(&q))), std_columns(), 40, None, Some(PlaybackSource::List { title: tr("Search"), route: search_route(&q, "tracks") })).await {
         Ok((v, _)) => Response::new(tr("Search"), v),
         Err(e) => Response::from_error(tr("Search"), e),
     }
@@ -1110,7 +1283,7 @@ async fn my_collection() -> Response {
         let p = service::shared(service::user_collection_tracks("me"));
         // The preview came from a separate request. Read page one in full so new
         // favourites are included; the queue skips preview IDs, even played ones.
-        player::set_list_feeder(generation, page_feeder(None, p, generation, None));
+        player::set_list_feeder(generation, page_feeder(None, p, rows_after, generation, None));
         set_favourites_total(generation);
     });
     let title = RowTitle::new().set_title(&tr("Tracks")).set_view_all_route("my-collection/tracks");
@@ -1124,11 +1297,32 @@ async fn my_collection() -> Response {
     Response::new(tr("My Collection"), scrolled(&comp::main_content(&body)))
 }
 
+/// The title of a collection page and its buttons.
+fn collection_header(title: &str, buttons: &[&gtk::Widget]) -> gtk::Widget {
+    let header = hstack(&[label(title).class("title-2").halign(gtk::Align::Start).hexp(true).upcast_ref()]).hmargin(50).mtop(20);
+    for button in buttons {
+        header.append(*button);
+    }
+    comp::main_content(&spacing(header, 12))
+}
+
+/// A page with the cards of a collection.
+async fn sorted_cards<K: Choice + CollectionKey, T: Clone + Send + 'static>(
+    list: &'static sort_menu::List<K>,
+    title: &str,
+    pages: fn(&str, Order<K>) -> Paginator<T>,
+    factory: fn(&T) -> gtk::Button,
+) -> anyhow::Result<gtk::Widget> {
+    let load = move |order: Option<Order<K>>| async move { Ok((paginated_media_card_page(pages("me", order.unwrap_or_default()), factory).await?, ())) };
+    let (_, sort, place) = Sorted::open(list, Box::new(move |order| Box::pin(load(order)))).await?;
+    Ok(vstack(&[&collection_header(title, &[sort.upcast_ref()]), place.upcast_ref()]).upcast())
+}
+
 async fn my_albums() -> Response {
     if let Some(r) = collection_auth() {
         return r;
     }
-    match paginated_media_card_page(service::user_collection_albums("me", Order::default()), media_card::album).await {
+    match sorted_cards(&sort_menu::ALBUMS, &tr("Albums"), service::user_collection_albums, media_card::album).await {
         Ok(v) => Response::new(tr("My Albums"), v),
         Err(e) => Response::from_error(tr("My Albums"), e),
     }
@@ -1137,61 +1331,50 @@ async fn my_artists() -> Response {
     if let Some(r) = collection_auth() {
         return r;
     }
-    match paginated_media_card_page(service::user_collection_artists("me", Order::default()), media_card::artist).await {
+    match sorted_cards(&sort_menu::ARTISTS, &tr("Artists"), service::user_collection_artists, media_card::artist).await {
         Ok(v) => Response::new(tr("My Artists"), v),
         Err(e) => Response::from_error(tr("My Artists"), e),
     }
 }
+async fn playlist_cards(order: Option<Order<PlaylistSort>>) -> anyhow::Result<(gtk::Widget, ())> {
+    let order = order.unwrap_or_default();
+    let (page, cards) = paginated_media_cards(service::user_collection_playlists("me", order), media_card::playlist).await?;
+    if order == Order::default() {
+        on_signal(playlist_edit::changes(), &cards, |cards, change| {
+            if let Change::Created(p) = change {
+                cards.prepend(&card_place(&media_card::playlist(p)));
+            }
+        });
+    }
+    Ok((page.upcast(), ()))
+}
+
 async fn my_playlists() -> Response {
     if let Some(r) = collection_auth() {
         return r;
     }
-    let (page, cards) = match paginated_media_cards(service::user_collection_playlists("me", Order::default()), media_card::playlist).await {
+    let load = Box::new(|order| -> router::LocalBoxFuture<_> { Box::pin(playlist_cards(order)) });
+    let (cards, sort, place) = match Sorted::open(&sort_menu::PLAYLISTS, load).await {
         Ok(v) => v,
         Err(e) => return Response::from_error(tr("My Playlists"), e),
     };
-    on_signal(playlist_edit::changes(), &cards, |cards, change| {
-        if let Change::Created(p) = change {
-            cards.prepend(&card_place(&media_card::playlist(p)));
+    let weak = Rc::downgrade(&cards);
+    on_signal(playlist_edit::changes(), &place, move |_, change| {
+        // Only TIDAL knows where a new playlist goes in another order.
+        if let (Change::Created(_), Some(cards)) = (change, weak.upgrade())
+            && !cards.is_default()
+        {
+            cards.reload();
         }
     });
-    let title = label(&tr("Playlists")).class("title-2").halign(gtk::Align::Start).hexp(true);
     let new = gtk::Button::builder().child(&adw::ButtonContent::builder().icon_name("plus-symbolic").label(tr("New Playlist")).build()).build();
     new.connect_clicked(|_| {
         if let Some(window) = crate::ui::window::window() {
             playlist_edit::present_new(&window, "", |created| router::navigate(&created.info.route()));
         }
     });
-    let header = hstack(&[title.upcast_ref(), new.upcast_ref()]).hmargin(50).mtop(20);
-    page.set_vexpand(true);
-    Response::new(tr("My Playlists"), vstack(&[&comp::main_content(&header), page.upcast_ref()]))
-}
-
-async fn my_tracks() -> Response {
-    if let Some(r) = collection_auth() {
-        return r;
-    }
-    let (page, _) = match paginated_tracklist_page(service::user_collection_tracks("me"), std_columns(), 40, Some(cache::Job::FavouriteTracks), Some(PlaybackSource::MyTracks)).await {
-        Ok(v) => v,
-        Err(e) => return Response::from_error(tr("My Tracks"), e),
-    };
-    let play_all = |shuffle: bool| {
-        move || {
-            let msg = if shuffle { tr("An error occurred while shuffling the tracks") } else { tr("An error occurred while playing the tracks") };
-            play(
-                async move {
-                    let tracks = crate::cache::all_tracks(crate::cache::Job::FavouriteTracks).await?;
-                    let start = if shuffle { player::ListStart::Shuffle } else { player::ListStart::InOrder(0) };
-                    player::play_tracklist(PlaybackSource::MyTracks, tracks, start).await
-                },
-                msg,
-                "An error occurred while playing the tracks",
-            );
-        }
-    };
-    let header = tracklist_header::collection(&PlaybackSource::MyTracks, play_all(false), play_all(true)).hmargin(40);
-    page.set_vexpand(true);
-    Response::new(tr("My Tracks"), spacing(vstack(&[&comp::main_content(&header), page.upcast_ref()]), 20))
+    let header = collection_header(&tr("Playlists"), &[sort.upcast_ref(), new.upcast_ref()]);
+    Response::new(tr("My Playlists"), vstack(&[&header, place.upcast_ref()]))
 }
 
 #[cfg(test)]

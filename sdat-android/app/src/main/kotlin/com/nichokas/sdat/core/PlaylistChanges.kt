@@ -15,7 +15,7 @@ fun playlistActions(isMix: Boolean, editable: Boolean, owned: Boolean): List<Pla
 
 /** What this session did to the user's playlists, shown over the lists TIDAL answered before it. */
 data class PlaylistChanges(
-    private val created: List<Playlist> = emptyList(),
+    val created: List<Playlist> = emptyList(),
     private val edited: Map<String, Edit> = emptyMap(),
     private val deleted: Set<String> = emptySet(),
 ) {

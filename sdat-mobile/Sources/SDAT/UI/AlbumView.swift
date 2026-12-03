@@ -105,6 +105,7 @@ struct PlaylistView: View {
     @State private var editing = false
     @State private var confirmDelete = false
     @State private var deleting = false
+    @State private var lastMosaic: [String] = []
 
     init(id: String) {
         self.id = id
@@ -122,9 +123,9 @@ struct PlaylistView: View {
                     subtitle: mine?.owned == true ? "My playlist" : [pl.creator, pl.isMix ? "Mix" : "Playlist"].compactMap { $0 }.joined(separator: " · "),
                     subtitleRoute: nil,
                     cover: pl.coverUrlLarge ?? pl.coverUrl,
-                    mosaic: mosaicCovers,
+                    mosaic: mosaic,
                     tracks: songs.order.shown,
-                    loadingMore: songs.loading,
+                    loadingMore: songs.loading || !songs.started,
                     footer: [Fmt.summary(count: pl.trackCount, secs: pl.durationSecs), Fmt.updated(pl.updatedAt)].compactMap { $0 }.joined(separator: "\n"),
                     favourite: mine?.owned == true ? nil : (pl.isMix ? .mix : .playlist, pl.id),
                     numbered: false,
@@ -148,9 +149,16 @@ struct PlaylistView: View {
                 DetailSkeleton()
             }
         }
+        .toolbar {
+            if let pl, !pl.isMix, !reordering {
+                SortMenu(order: songs.sort, standard: nil, pick: sort)
+                    // Another list would not know that moves are being sent, and let songs be removed meanwhile.
+                    .disabled(songs.saving)
+            }
+        }
         .task(id: loadAttempt) { await load() }
         // A failed move loads the songs again.
-        .onChange(of: songs.complete) { if !songs.complete { reordering = false } }
+        .onChange(of: songs.movable) { if !songs.movable { reordering = false } }
         .sheet(isPresented: $showCollaborators) {
             if let pl {
                 CollaboratorsSheet(playlistId: pl.id, name: pl.title, cover: pl.coverUrl, trackCount: pl.trackCount)
@@ -178,12 +186,17 @@ struct PlaylistView: View {
     @ViewBuilder private func ownMenu(owned: Bool) -> some View {
         Button("Collaborators", systemImage: "person.2") { showCollaborators = true }
         Button("Reorder Songs", systemImage: "arrow.up.arrow.down") { reordering = true }
-            .disabled(!songs.complete || songs.order.shown.count < 2)
+            .disabled(!songs.movable || songs.order.shown.count < 2)
         if owned {
             Button("Edit Details", systemImage: "pencil") { editing = true }
             Button("Delete Playlist", systemImage: "trash", role: .destructive) { confirmDelete = true }
                 .disabled(deleting || songs.saving)
         }
+    }
+
+    /// From the playlist's own order: a sort must not change the artwork.
+    private var mosaic: [String] {
+        songs.sort == nil && !songs.order.shown.isEmpty ? mosaicCovers : lastMosaic
     }
 
     private var mosaicCovers: [String] {
@@ -200,6 +213,12 @@ struct PlaylistView: View {
     private func retry() {
         guard !songs.loading else { return }
         songs.clearError()
+        loadAttempt += 1
+    }
+
+    private func sort(_ order: TrackOrder?) {
+        lastMosaic = mosaic
+        songs = PlaylistSongs(id: id, sort: order)
         loadAttempt += 1
     }
 

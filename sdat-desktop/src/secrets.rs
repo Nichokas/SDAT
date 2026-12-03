@@ -55,6 +55,13 @@ pub(crate) fn bump_session_for_test() {
     let _ = SESSION.change(|| Ok(()));
 }
 
+/// Tests that change the session, or need it not to change, take turns.
+#[cfg(test)]
+pub(crate) fn session_for_test() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 pub(crate) fn with_session<T>(
     generation: u64,
     operation: impl FnOnce() -> tonearm_core::CoreResult<T>,

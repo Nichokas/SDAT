@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -88,13 +89,14 @@ fun DetailPage(
     menu: List<MenuAction> = emptyList(),
     reorder: ReorderRows? = null,
     onReordered: () -> Unit = {},
+    listState: LazyListState = rememberLazyListState(),
+    sortButton: @Composable () -> Unit = {},
 ) {
     val player = LocalTrackPlayer.current
     val fav = favourite?.let { (kind, id) -> Fav(kind, id) }
     LaunchedEffect(fav) { fav?.let { Favs.check(it) } }
     val isFav = fav?.let(Favs::known) ?: false
     val toggleFav: () -> Unit = { fav?.let { Favs.set(it, !isFav) } }
-    val listState = rememberLazyListState()
     val reorderState = remember(listState) { ReorderState(listState) }
     SdatPage(
         title = title,
@@ -107,6 +109,7 @@ fun DetailPage(
                 Button(onReordered, emphasis = Emphasis.Prominent, size = ButtonSize.Medium) { Text("Done") }
                 return@SdatPage
             }
+            sortButton()
             if (favourite != null) {
                 IconButton(toggleFav) {
                     SdatIcon(if (isFav) "checkmark" else "plus", if (isFav) "Remove from Collection" else "Add to Collection", size = 20.dp)
@@ -199,13 +202,13 @@ private fun Artwork(cover: String?, mosaic: List<String>) {
     }
 }
 
-/** The top bar's ellipsis button and the menu it opens. */
+/** A button of the top bar, the ellipsis by default, and the menu it opens. */
 @Composable
-fun DetailMenu(title: String, items: List<MenuAction>) {
+fun DetailMenu(title: String, items: List<MenuAction>, symbol: String = "ellipsis", label: String = "More") {
     var bounds by remember { mutableStateOf<Rect?>(null) }
     var open by remember { mutableStateOf(false) }
     IconButton({ open = true }, Modifier.onGloballyPositioned { bounds = it.boundsInRoot() }.menuAnchor(open)) {
-        SdatIcon("ellipsis", "More", size = 20.dp)
+        SdatIcon(symbol, label, size = 20.dp)
     }
     if (open) {
         PopupMenu(

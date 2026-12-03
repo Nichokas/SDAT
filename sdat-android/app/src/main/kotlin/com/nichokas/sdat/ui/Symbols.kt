@@ -10,6 +10,7 @@ val symbols: Map<String, String> = mapOf(
     "arrow.down.circle" to "arrow_circle_down",
     "arrow.down.circle.dotted" to "downloading",
     "arrow.down.circle.fill" to "download_for_offline",
+    "arrow.up.arrow.down" to "swap_vert",
     "arrow.up.right" to "north_east",
     "arrowtriangle.down.fill" to "arrow_drop_down",
     "arrowtriangle.up.fill" to "arrow_drop_up",

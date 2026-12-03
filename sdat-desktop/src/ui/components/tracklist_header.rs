@@ -205,8 +205,9 @@ impl EditItem {
 }
 
 /// Adds what the user may do to a playlist to its menu, once their playlists show what that is.
-fn add_edit_items(model: &gio::Menu, popover: &gtk::PopoverMenu, playlist: &Rc<RefCell<Playlist>>, reorder: impl Fn() + 'static) {
+fn add_edit_items(model: &gio::Menu, popover: &gtk::PopoverMenu, playlist: &Rc<RefCell<Playlist>>, reorder: impl Fn() + 'static, can_reorder: impl Fn() -> bool + 'static) {
     let group = gio::SimpleActionGroup::new();
+    let can_reorder = Rc::new(can_reorder);
     let reorder = Rc::new(reorder);
     for item in [EditItem::Details, EditItem::Reorder, EditItem::Collaborators, EditItem::Delete] {
         let action = gio::SimpleAction::new(item.action(), None);
@@ -222,6 +223,10 @@ fn add_edit_items(model: &gio::Menu, popover: &gtk::PopoverMenu, playlist: &Rc<R
             }
         });
         group.add_action(&action);
+        if item == EditItem::Reorder {
+            let can_reorder = Rc::clone(&can_reorder);
+            popover.connect_map(move |_| action.set_enabled(can_reorder()));
+        }
     }
     popover.insert_action_group("playlist", Some(&group));
     let (edit, delete) = (gio::Menu::new(), gio::Menu::new());
@@ -296,12 +301,19 @@ pub fn artist(a: &Artist, play: impl Fn() + 'static, shuffle: impl Fn() + 'stati
     template(a.info.cover(154), &title_label(a.info.title()), &fans, &a.description, &controls(play, shuffle), &secondary(a.info.url(), &popover, vec![fav.upcast()]))
 }
 
-pub fn collection(src: &PlaybackSource, play: impl Fn() + 'static, shuffle: impl Fn() + 'static) -> gtk::Widget {
+pub fn collection(src: &PlaybackSource, sort: &gtk::MenuButton, play: impl Fn() + 'static, shuffle: impl Fn() + 'static) -> gtk::Widget {
     let popover = queue_menu(&tr("Add My Tracks to Queue"), "my_collection/tracks");
-    template(src.cover(154), &title_label(&src.title()), &tr("My Collection"), "", &controls(play, shuffle), &secondary(src.url(), &popover, vec![]))
+    template(src.cover(154), &title_label(&src.title()), &tr("My Collection"), "", &controls(play, shuffle), &secondary(src.url(), &popover, vec![sort.clone().upcast()]))
 }
 
-pub fn playlist(p: &Playlist, play: impl Fn() + 'static, shuffle: impl Fn() + 'static, reorder: impl Fn() + 'static) -> gtk::Widget {
+pub fn playlist(
+    p: &Playlist,
+    sort: &gtk::MenuButton,
+    play: impl Fn() + 'static,
+    shuffle: impl Fn() + 'static,
+    reorder: impl Fn() + 'static,
+    can_reorder: impl Fn() -> bool + 'static,
+) -> gtk::Widget {
     let cache = if p.info.is_mix() { &state::MIXES } else { &state::PLAYLISTS };
     let fav = super::favourite_button::favourite_button(cache, &p.info.id);
     let release = year(p.info.created_at.map(|d| d.format("%Y").to_string()));
@@ -328,14 +340,18 @@ pub fn playlist(p: &Playlist, play: impl Fn() + 'static, shuffle: impl Fn() + 's
     });
     let model = queue_model(&tr("Add Playlist to Queue"), &format!("playlist/{}", p.info.id));
     let popover = gtk::PopoverMenu::from_model(Some(&model));
-    add_edit_items(&model, &popover, &shown, reorder);
+    add_edit_items(&model, &popover, &shown, reorder, can_reorder);
+    let mut buttons: Vec<gtk::Widget> = vec![fav.upcast()];
+    if !p.info.is_mix() {
+        buttons.insert(0, sort.clone().upcast());
+    }
     let header = template(
         p.info.cover(154),
         &title,
         &format!("{release} • {creator}"),
         &format!("\n{desc}\n"),
         &controls(play, shuffle),
-        &secondary(p.info.url(), &popover, vec![fav.upcast()]),
+        &secondary(p.info.url(), &popover, buttons),
     );
     open_on_right_click(&header, &popover);
     header

@@ -88,6 +88,11 @@ final class Preferences {
             audioCacheSetLimit(bytes: audioCacheLimit)
         }
     }
+    /// The order picked for each list of the collection, `nil` for its own.
+    var trackSort: TrackOrder? { didSet { d.set(trackSort?.key, forKey: "trackSort") } }
+    var albumSort: AlbumOrder? { didSet { d.set(albumSort?.key, forKey: "albumSort") } }
+    var artistSort: ArtistOrder? { didSet { d.set(artistSort?.key, forKey: "artistSort") } }
+    var playlistSort: PlaylistOrder? { didSet { d.set(playlistSort?.key, forKey: "playlistSort") } }
     var scrobbleLastFm: Bool { didSet { d.set(scrobbleLastFm, forKey: "scrobbleLastFm") } }
     var scrobbleListenBrainz: Bool { didSet { d.set(scrobbleListenBrainz, forKey: "scrobbleListenBrainz") } }
 
@@ -107,6 +112,10 @@ final class Preferences {
         autoplay = d.object(forKey: "autoplay") as? Bool ?? true
         volumeNormalization = VolumeNormalization(key: d.string(forKey: "volumeNormalization") ?? "") ?? .auto
         audioCacheLimit = (d.object(forKey: "audioCacheLimit") as? NSNumber)?.uint64Value ?? audioCacheLimitDefault()
+        trackSort = TrackOrder(key: d.string(forKey: "trackSort"))
+        albumSort = AlbumOrder(key: d.string(forKey: "albumSort"))
+        artistSort = ArtistOrder(key: d.string(forKey: "artistSort"))
+        playlistSort = PlaylistOrder(key: d.string(forKey: "playlistSort"))
         scrobbleLastFm = d.bool(forKey: "scrobbleLastFm")
         scrobbleListenBrainz = d.bool(forKey: "scrobbleListenBrainz")
     }
@@ -119,6 +128,10 @@ final class Preferences {
         autoplay = true
         volumeNormalization = .auto
         audioCacheLimit = audioCacheLimitDefault()
+        trackSort = nil
+        albumSort = nil
+        artistSort = nil
+        playlistSort = nil
         scrobbleLastFm = false
         scrobbleListenBrainz = false
     }

@@ -16,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -27,27 +28,41 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nichokas.sdat.core.Chrome
+import com.nichokas.sdat.core.CollectionSorting
 import com.nichokas.sdat.core.Downloads
+import com.nichokas.sdat.core.FavouriteSongs
 import com.nichokas.sdat.core.Favs
 import com.nichokas.sdat.core.Live
 import com.nichokas.sdat.core.LocalRecent
 import com.nichokas.sdat.core.OwnPlaylists
 import com.nichokas.sdat.core.PagedLoader
 import com.nichokas.sdat.core.PlaylistChanges
+import com.nichokas.sdat.core.Preferences
 import com.nichokas.sdat.core.Recents
 import com.nichokas.sdat.core.Route
+import com.nichokas.sdat.core.albumSorting
+import com.nichokas.sdat.core.artistSorting
 import com.nichokas.sdat.core.friendlyMessage
+import com.nichokas.sdat.core.ofGenre
+import com.nichokas.sdat.core.playlistSorting
+import com.nichokas.sdat.core.songSorting
 import com.nichokas.sdat.ui.kit.IconButton
 import com.nichokas.sdat.ui.kit.SdatTheme
 import com.nichokas.sdat.ui.kit.SdatType
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
+import uniffi.tonearm_ffi.AlbumOrder
+import uniffi.tonearm_ffi.ArtistOrder
+import uniffi.tonearm_ffi.FavouriteTracksPager
+import uniffi.tonearm_ffi.GenreCount
+import uniffi.tonearm_ffi.PlaylistOrder
 import uniffi.tonearm_ffi.RecentItem
 import uniffi.tonearm_ffi.RecentKind
+import uniffi.tonearm_ffi.TrackOrder
 import uniffi.tonearm_ffi.collectionAlbums
 import uniffi.tonearm_ffi.collectionArtists
 import uniffi.tonearm_ffi.collectionPlaylists
-import uniffi.tonearm_ffi.collectionTracks
+import uniffi.tonearm_ffi.favouriteTracks
 import uniffi.tonearm_ffi.recents
 
 private val sections = listOf(
@@ -178,40 +193,65 @@ private fun RecentTile(item: ShelfItem, modifier: Modifier) {
     }
 }
 
+@Composable
+private fun <K : Enum<K>> CollectionSortButton(prefs: Preferences, sorting: CollectionSorting<K>) =
+    SortButton(sorting.choices, prefs.sort(sorting)) { prefs.setSort(sorting, it) }
+
 /** iOS PagedTracks with favourites: every listed track is a favourite, so their menus say so without asking. */
 @Composable
-fun CollectionTracksView() {
-    val loader = rememberRetained(Favs.revision) { collectionTracks().let { p -> PagedLoader(pager = p, next = p::nextPage) } }
-    val items = loader.list.items
-    LaunchedEffect(items.size) { Favs.mark(items.map { it.id }) }
-    SdatPage("Tracks", onBack = Chrome::pop) { pagedTracks(loader, "Tracks") }
+fun CollectionTracksView(prefs: Preferences, open: (TrackOrder?) -> FavouriteTracksPager = ::favouriteTracks) {
+    val order = songSorting.request(prefs.sort(songSorting))?.let { TrackOrder(it.by, it.direction) }
+    val songs = rememberRetained(Favs.revision, order) { FavouriteSongs(open(order)) }
+    // Without its own key it would share the songs' slot.
+    var genre by key("genre") { rememberRetained { mutableStateOf<GenreCount?>(null) } }
+    val items = songs.loader.list.items
+    val shown = remember(items, genre) { items.ofGenre(genre) }
+    LaunchedEffect(songs, items.size) { Favs.mark(items.map { it.track.id }) }
+    LaunchedEffect(songs, genre) { songs.loader.loadsAll = genre != null }
+    SdatPage("Tracks", onBack = Chrome::pop, actions = { CollectionSortButton(prefs, songSorting) }) {
+        item(key = "genres") { GenreChips(songs.genres, genre) { genre = it } }
+        pagedTracks(songs.loader, shown, "Tracks")
+    }
 }
 
 @Composable
-fun CollectionAlbumsView() {
-    val loader = rememberRetained(Favs.revision) { collectionAlbums().let { p -> PagedLoader(pager = p, next = p::nextPage) } }
-    SdatPage("Albums", onBack = Chrome::pop) { paged(loader, { it.id }) { items, i -> AlbumRow(items[i]) } }
+fun CollectionAlbumsView(prefs: Preferences) {
+    val order = albumSorting.request(prefs.sort(albumSorting))?.let { AlbumOrder(it.by, it.direction) }
+    val loader = rememberRetained(Favs.revision, order) { collectionAlbums(order).let { p -> PagedLoader(pager = p, next = p::nextPage) } }
+    SdatPage("Albums", onBack = Chrome::pop, actions = { CollectionSortButton(prefs, albumSorting) }) {
+        paged(loader, loader.list.items, { it.id }) { items, i -> AlbumRow(items[i]) }
+    }
 }
 
 @Composable
-fun CollectionArtistsView() {
-    val loader = rememberRetained(Favs.revision) { collectionArtists().let { p -> PagedLoader(pager = p, next = p::nextPage) } }
-    SdatPage("Artists", onBack = Chrome::pop) { paged(loader, { it.id }) { items, i -> ArtistRow(items[i]) } }
+fun CollectionArtistsView(prefs: Preferences) {
+    val order = artistSorting.request(prefs.sort(artistSorting))?.let { ArtistOrder(it.by, it.direction) }
+    val loader = rememberRetained(Favs.revision, order) { collectionArtists(order).let { p -> PagedLoader(pager = p, next = p::nextPage) } }
+    SdatPage("Artists", onBack = Chrome::pop, actions = { CollectionSortButton(prefs, artistSorting) }) {
+        paged(loader, loader.list.items, { it.id }) { items, i -> ArtistRow(items[i]) }
+    }
 }
 
 @Composable
-fun CollectionPlaylistsView() {
-    val loader = rememberRetained(Favs.revision) { collectionPlaylists().let { p -> PagedLoader(pager = p, next = p::nextPage) } }
+fun CollectionPlaylistsView(prefs: Preferences) {
+    val order = playlistSorting.request(prefs.sort(playlistSorting))?.let { PlaylistOrder(it.by, it.direction) }
+    // Only TIDAL knows the place of a playlist created here in another order than newest first.
+    val placed = if (order == null) 0 else OwnPlaylists.changes.created.size
+    val loader = rememberRetained(Favs.revision, order, placed) { collectionPlaylists(order).let { p -> PagedLoader(pager = p, next = p::nextPage) } }
     var showJoin by remember { mutableStateOf(false) }
     var showNew by remember { mutableStateOf(false) }
     SdatPage(
         "Playlists",
         onBack = Chrome::pop,
         actions = {
+            CollectionSortButton(prefs, playlistSorting)
             IconButton({ showNew = true }) { SdatIcon("plus", "New playlist", size = 20.dp, tint = SdatTheme.colors.accent) }
             IconButton({ showJoin = true }) { SdatIcon("person.2", "Join a shared playlist", size = 20.dp, tint = SdatTheme.colors.accent) }
         },
-    ) { paged(loader, { it.id }, OwnPlaylists.changes::collection) { items, i -> PlaylistRow(items[i]) } }
+    ) {
+        val playlists = loader.list.items.let { if (order == null) OwnPlaylists.changes.collection(it) else OwnPlaylists.changes.apply(it) }
+        paged(loader, playlists, { it.id }) { items, i -> PlaylistRow(items[i]) }
+    }
     if (showJoin) JoinPlaylistSheet { showJoin = false }
     if (showNew) NewPlaylistSheet(onDismiss = { showNew = false }) { Chrome.push(Route.Playlist(it.id)) }
 }

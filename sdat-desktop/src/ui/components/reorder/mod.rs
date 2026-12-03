@@ -69,7 +69,7 @@ impl Reorder {
         let weak = Rc::downgrade(&this);
         this.banner.connect_button_clicked(move |_| {
             if let Some(this) = weak.upgrade() {
-                this.set_mode(Mode::Off);
+                this.stop();
             }
         });
         this
@@ -83,8 +83,19 @@ impl Reorder {
         &self.banner
     }
 
+    /// The list on screen, in the playlist's own order.
     pub fn set_list(&self, list: &TrackList) {
         *self.list.borrow_mut() = Some(list.downgrade());
+        if self.order.borrow().next().is_some() {
+            // It may have been loaded before the moves that are still being sent.
+            self.show();
+        }
+    }
+
+    pub fn stop(self: &Rc<Self>) {
+        if self.is_on() {
+            self.set_mode(Mode::Off);
+        }
     }
 
     pub fn is_on(&self) -> bool {
@@ -242,6 +253,38 @@ mod tests {
 
     fn ids(list: &TrackList) -> Vec<String> {
         list.tracks().iter().map(|t| t.id().to_owned()).collect()
+    }
+
+    #[test]
+    fn the_own_order_shown_again_has_the_moves_still_being_sent() {
+        run_gtk_test(|| {
+            let reorder = Reorder::new("q");
+            let tracks = ["a", "b"].map(|id| {
+                let mut track = Track::default();
+                track.info.id = id.into();
+                track.playlist_item_id = Some(format!("item-{id}"));
+                track
+            });
+            let shown = || {
+                let list = TrackList::new(vec![reorder.handle_column(), Col::title()]);
+                tracks.iter().cloned().for_each(|t| list.add_track(t));
+                reorder.set_list(&list);
+                list
+            };
+            let before = shown();
+            assert_eq!(ids(&before), ["a", "b"]);
+            reorder.order.borrow_mut().reset(tracks.to_vec());
+            reorder.session.set(u64::MAX);
+            reorder.set_mode(Mode::On);
+            reorder.dropped(0, 1);
+            reorder.stop();
+            assert!(!reorder.is_on() && !reorder.banner().is_revealed() && !before.is_reorderable());
+            assert_eq!(ids(&shown()), ["b", "a"]);
+            let ctx = glib::MainContext::default();
+            while reorder.sending.get() {
+                ctx.iteration(true);
+            }
+        });
     }
 
     #[test]

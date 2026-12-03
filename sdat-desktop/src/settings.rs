@@ -171,6 +171,18 @@ pub fn set_crash_reports(c: Consent) {
         warn_on_err(CRASH_REPORTS, general().set_string(CRASH_REPORTS, c.as_str()));
     }
 }
+fn has_sort_order(key: &str) -> bool {
+    general().settings_schema().is_some_and(|s| s.has_key(key))
+}
+/// Empty for a list's default order, or when an older installed schema has no such key.
+pub fn sort_order(key: &str) -> String {
+    if has_sort_order(key) { general().string(key).into() } else { String::new() }
+}
+pub fn set_sort_order(key: &str, order: &str) {
+    if has_sort_order(key) {
+        warn_on_err(key, general().set_string(key, order));
+    }
+}
 pub fn window_width() -> i32 {
     general().int("window-width")
 }

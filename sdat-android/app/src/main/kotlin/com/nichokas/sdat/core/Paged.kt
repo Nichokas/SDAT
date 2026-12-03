@@ -34,7 +34,7 @@ data class PagedList<T>(
 }
 
 // Loads outlive the row that asked: cancelling a pager's call midway could lose the page it already advanced past.
-private val loadScope = MainScope()
+internal val loadScope = MainScope()
 
 /** Drives a [PagedList] from a pager's `nextPage`, and closes [pager] once its page store drops the loader. */
 class PagedLoader<T>(
@@ -45,6 +45,13 @@ class PagedLoader<T>(
     var list by mutableStateOf(PagedList<T>())
         private set
     private var closed = false
+
+    /** Loads every page on its own, not just the ones [more] asks for. */
+    var loadsAll = false
+        set(on) {
+            field = on
+            if (on) more()
+        }
 
     /** Loads the next page unless one is loading, the end was reached, or an error waits for [retry]. */
     fun more(): Job? {
@@ -58,6 +65,7 @@ class PagedLoader<T>(
             try {
                 val page = next()
                 list = if (closed) list.copy(loading = false) else list.loaded(page)
+                if (loadsAll) more()
             } catch (e: CancellationException) {
                 list = list.copy(loading = false)
                 throw e
