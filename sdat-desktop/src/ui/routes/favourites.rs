@@ -254,8 +254,8 @@ impl View {
             while weak.upgrade().is_some_and(|this| this.data.borrow().wants_all()) {
                 match Self::load_page(&weak).await {
                     Loaded::More | Loaded::End => {}
-                    Loaded::Failed(_) if weak.upgrade().is_some_and(|this| this.data.borrow().genre.is_some()) => glib::timeout_future(RETRY).await,
-                    Loaded::Failed(_) | Loaded::Closed => break,
+                    Loaded::Failed(_) => glib::timeout_future(RETRY).await,
+                    Loaded::Closed => break,
                 }
             }
             if let Some(this) = weak.upgrade() {
@@ -360,7 +360,7 @@ impl View {
         let Some(generation) = player::play_list_from(PlaybackSource::MyTracks, tracks, clicked, pos) else { return };
         if !whole {
             player::set_list_feeder(generation, page_feeder(None, Arc::clone(&self.pages), self.rows_now(), generation, Some(loaded)));
-            self.set_total(generation);
+            Self::set_total(generation, self.data.borrow().genre.is_some());
         }
     }
 
@@ -369,9 +369,10 @@ impl View {
             let tracks = cache::all_tracks(cache::Job::FavouriteTracks).await?;
             return player::play_tracklist(PlaybackSource::MyTracks, tracks, player::ListStart::InOrder(0)).await;
         }
-        let (pages, rows) = (Arc::clone(&self.pages), self.rows_now());
+        // The genre can change while the first page loads.
+        let (pages, rows, filtered) = (Arc::clone(&self.pages), self.rows_now(), self.data.borrow().genre.is_some());
         if let Some(generation) = play_rows(PlaybackSource::MyTracks, pages, rows).await? {
-            self.set_total(generation);
+            Self::set_total(generation, filtered);
         }
         Ok(())
     }
@@ -394,8 +395,8 @@ impl View {
     }
 
     /// Only the size of the unfiltered list is known before it is loaded.
-    fn set_total(&self, generation: u64) {
-        if self.data.borrow().genre.is_none() {
+    fn set_total(generation: u64, filtered: bool) {
+        if !filtered {
             set_favourites_total(generation);
         }
     }

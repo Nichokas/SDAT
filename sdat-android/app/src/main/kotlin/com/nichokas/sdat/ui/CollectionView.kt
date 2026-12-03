@@ -235,7 +235,9 @@ fun CollectionArtistsView(prefs: Preferences) {
 @Composable
 fun CollectionPlaylistsView(prefs: Preferences) {
     val order = playlistSorting.request(prefs.sort(playlistSorting))?.let { PlaylistOrder(it.by, it.direction) }
-    val loader = rememberRetained(Favs.revision, order) { collectionPlaylists(order).let { p -> PagedLoader(pager = p, next = p::nextPage) } }
+    // Only TIDAL knows the place of a playlist created here in another order than newest first.
+    val placed = if (order == null) 0 else OwnPlaylists.changes.created.size
+    val loader = rememberRetained(Favs.revision, order, placed) { collectionPlaylists(order).let { p -> PagedLoader(pager = p, next = p::nextPage) } }
     var showJoin by remember { mutableStateOf(false) }
     var showNew by remember { mutableStateOf(false) }
     SdatPage(

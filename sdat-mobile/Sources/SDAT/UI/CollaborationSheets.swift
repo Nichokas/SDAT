@@ -7,9 +7,12 @@ struct CollectionPlaylistsPage: View {
     @State private var showNew = false
     @State private var joined = 0
 
+    /// Only TIDAL knows the place of a playlist created here in another order than newest first.
+    private var placed: Int { Preferences.shared.playlistSort == nil ? 0 : OwnPlaylists.shared.edits.created.count }
+
     var body: some View {
         SortedList(saved: \.playlistSort) { order in PagedPlaylists(title: "Playlists", makePager: { collectionPlaylists(order: order) }, withCreated: true) }
-            .id("\(Favs.shared.revision)-\(joined)")
+            .id("\(Favs.shared.revision)-\(joined)-\(placed)")
             .toolbar {
                 Button { showJoin = true } label: { Image(systemName: "person.2") }
                     .accessibilityLabel("Join a shared playlist")
