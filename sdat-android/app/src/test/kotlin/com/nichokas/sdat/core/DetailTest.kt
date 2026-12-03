@@ -48,12 +48,14 @@ class DetailTest {
 
     @Test fun pagingStopsAtTheCapCountingWhatIsLoaded() {
         assertEquals(listOf(listOf(1, 2)), drain(3, 5, pages(listOf(1, 2), listOf(3))))
+        assertEquals(listOf(listOf(1, 2)), drain(3, 5, pages(listOf(1, 2, 3))))
         assertEquals(emptyList<List<Int>>(), drain(5, 5, pages(listOf(1))))
     }
 
     @Test fun onlyTheLastPageMakesTheListComplete() = runBlocking {
         assertTrue(pageThrough(0, 100, pages(listOf(1), null)) {})
         assertTrue(pageThrough(3, 100, pages()) {})
+        assertTrue(pageThrough(0, 2, pages(listOf(1, 2), emptyList(), null)) {})
         assertFalse(pageThrough(0, 2, pages(listOf(1, 2), listOf(3))) {})
     }
 
@@ -74,7 +76,7 @@ class DetailTest {
 
         runBlocking { pageThrough(got.size, 2, next) { got += it } }
         assertEquals(listOf(1, 2), got)
-        assertEquals(3, calls)
+        assertEquals(4, calls)
     }
 
     @Test fun artistCacheClearEmptiesOverviewsAndHints() {
