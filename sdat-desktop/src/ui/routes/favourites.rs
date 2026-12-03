@@ -617,6 +617,7 @@ mod tests {
     fn a_genre_loads_every_page_and_then_shows_if_it_has_no_tracks() {
         run_gtk_test(|| {
             let _session = secrets::session_for_test();
+            cache::invalidate(cache::FAVOURITE_TRACKS);
             let picked = Rc::new(RefCell::new(Some(genre("Gone"))));
             let (pages, gate) = held_pages(&["a:Rock", "", "b:Pop", "c:Rock"]);
             let (_page, view) = open(TITLE, pages, None, &picked);
@@ -645,9 +646,12 @@ mod tests {
         run_gtk_test(|| {
             let _session = secrets::session_for_test();
             cache::invalidate(cache::FAVOURITE_TRACKS);
-            let (_page, view) = open(Order::default(), pages(&["n:Rock a:Pop", "b:Rock"], &Arc::default(), |_| {}), Some(tracks("a b")), &Rc::default());
+            let (gate, hold) = async_channel::bounded::<()>(1);
+            let pages = pages(&["n:Rock a:Pop", "b:Rock"], &Arc::default(), move |_| _ = hold.recv_blocking());
+            let (_page, view) = open(Order::default(), pages, Some(tracks("a b")), &Rc::default());
             assert_eq!(rows(&view), "a b");
             assert!(!view.chips.upgrade().expect("open").get_visible(), "no genres yet");
+            drop(gate);
             wait(|| !view.chip_buttons.borrow().is_empty());
             press(&view, "rock");
             wait(|| view.data.borrow().complete);
