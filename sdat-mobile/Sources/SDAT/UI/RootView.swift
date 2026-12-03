@@ -349,7 +349,7 @@ extension View {
                 case .artist(let id): ArtistView(id: id)
                 case .settings: SettingsView()
                 case .diagnostics: DiagnosticsView()
-                case .collectionTracks: FavouriteTracksPage().id(Favs.shared.revision)
+                case .collectionTracks: FavouriteSongsPage().id(Favs.shared.revision)
                 case .collectionAlbums:
                     SortedList(saved: \.albumSort) { order in PagedAlbums(title: "Albums", makePager: { collectionAlbums(order: order) }) }
                         .id(Favs.shared.revision)

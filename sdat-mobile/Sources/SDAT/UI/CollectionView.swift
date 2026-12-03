@@ -210,7 +210,7 @@ struct PagedTracks: View {
 }
 
 /// The favourite songs, with their sort control and genre chips.
-struct FavouriteTracksPage: View {
+struct FavouriteSongsPage: View {
     @State private var songs = FavouriteSongs(order: Preferences.shared.trackSort)
 
     var body: some View {
