@@ -36,7 +36,7 @@ pub fn is_deleted(playlist_id: &str) -> bool {
     DELETED.with_borrow(|deleted| deleted.contains(playlist_id))
 }
 
-fn publish(change: &Change) {
+pub(super) fn publish(change: &Change) {
     match change {
         Change::Created(p) => add_to_playlist::created(&OwnPlaylist { id: p.info.id.clone(), name: p.info.title.clone(), number_of_items: p.count, owned: true }),
         Change::Edited { id, name, .. } => {
@@ -431,7 +431,12 @@ mod tests {
         run_gtk_test(|| {
             let window = adw::ApplicationWindow::builder().build();
             let form = present(&window, "New Playlist", "", "", Purpose::Create(Box::new(|_| panic!("nothing was created"))));
+            // The request is never polled, so it stays off the network.
+            let ctx = glib::MainContext::new();
+            let save = || ctx.with_thread_default(|| form.save()).expect("thread default context");
             assert!(!form.save.is_sensitive());
+            save();
+            assert!(!form.saving.get(), "Enter saves no invalid form either");
             form.name.set_text("  ");
             assert!(!form.save.is_sensitive());
             form.name.set_text("Focus");
@@ -440,9 +445,11 @@ mod tests {
             assert!(!form.save.is_sensitive() && form.message.get_visible());
             form.name.set_text("Focus");
             assert!(!form.message.get_visible());
-            // The request is never polled, so it stays off the network.
-            glib::MainContext::new().with_thread_default(|| form.save()).expect("thread default context");
+            save();
             assert!(form.saving.get() && !form.save.is_sensitive() && !form.name.is_sensitive());
+            let holders = Rc::strong_count(&form);
+            save();
+            assert_eq!(Rc::strong_count(&form), holders, "a second request would hold the form too");
             form.failed("offline".into());
             assert_eq!((form.name.text().as_str(), form.message.label().as_str()), ("Focus", "offline"));
             assert!(form.save.is_sensitive() && form.message.get_visible());

@@ -560,6 +560,16 @@ mod tests {
     }
 
     #[test]
+    fn a_deleted_playlist_that_tidal_still_lists_does_not_show() {
+        without_loads(|| {
+            playlist_edit::publish(&playlist_edit::Change::Deleted("gone".into()));
+            let told = ask();
+            loaded(vec![pl("a", "Road trip"), pl("gone", "Deleted")]);
+            assert_eq!(*told.borrow(), names(&["Road trip"]));
+        });
+    }
+
+    #[test]
     fn a_created_playlist_that_tidal_lists_shows_once() {
         without_loads(|| {
             created(&pl("c", "New"));

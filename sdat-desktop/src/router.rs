@@ -418,6 +418,15 @@ mod edit_tests {
     }
 
     #[test]
+    fn removing_a_page_between_two_visits_of_another_leaves_one() {
+        with_history(&["playlist/a", "playlist/gone", "playlist/a", "playlist/b"], |pump| {
+            remove("playlist/gone");
+            pump();
+            assert_eq!(history(), ["playlist/a", "playlist/b"]);
+        });
+    }
+
+    #[test]
     fn removing_the_only_page_goes_to_the_collection() {
         with_history(&["playlist/gone"], |pump| {
             remove("playlist/gone");
