@@ -11,7 +11,7 @@ struct CollectionPlaylistsPage: View {
     private var placed: Int { Preferences.shared.playlistSort == nil ? 0 : OwnPlaylists.shared.edits.created.count }
 
     var body: some View {
-        SortedList(saved: \.playlistSort) { order in PagedPlaylists(title: "Playlists", makePager: { collectionPlaylists(order: order) }, withCreated: true) }
+        SortedList(saved: \.playlistSort) { order in PagedPlaylists(title: "Playlists", makePager: { collectionPlaylists(order: order) }, withCreated: order == nil) }
             .id("\(Favs.shared.revision)-\(joined)-\(placed)")
             .toolbar {
                 Button { showJoin = true } label: { Image(systemName: "person.2") }

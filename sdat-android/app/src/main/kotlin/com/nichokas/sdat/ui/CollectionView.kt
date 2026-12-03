@@ -248,7 +248,10 @@ fun CollectionPlaylistsView(prefs: Preferences) {
             IconButton({ showNew = true }) { SdatIcon("plus", "New playlist", size = 20.dp, tint = SdatTheme.colors.accent) }
             IconButton({ showJoin = true }) { SdatIcon("person.2", "Join a shared playlist", size = 20.dp, tint = SdatTheme.colors.accent) }
         },
-    ) { paged(loader, OwnPlaylists.changes.collection(loader.list.items), { it.id }) { items, i -> PlaylistRow(items[i]) } }
+    ) {
+        val playlists = loader.list.items.let { if (order == null) OwnPlaylists.changes.collection(it) else OwnPlaylists.changes.apply(it) }
+        paged(loader, playlists, { it.id }) { items, i -> PlaylistRow(items[i]) }
+    }
     if (showJoin) JoinPlaylistSheet { showJoin = false }
     if (showNew) NewPlaylistSheet(onDismiss = { showNew = false }) { Chrome.push(Route.Playlist(it.id)) }
 }
