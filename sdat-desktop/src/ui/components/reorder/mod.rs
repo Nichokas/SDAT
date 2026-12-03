@@ -69,7 +69,7 @@ impl Reorder {
         let weak = Rc::downgrade(&this);
         this.banner.connect_button_clicked(move |_| {
             if let Some(this) = weak.upgrade() {
-                this.set_mode(Mode::Off);
+                this.stop();
             }
         });
         this
@@ -83,8 +83,19 @@ impl Reorder {
         &self.banner
     }
 
+    /// The list on screen, in the playlist's own order.
     pub fn set_list(&self, list: &TrackList) {
         *self.list.borrow_mut() = Some(list.downgrade());
+        if self.order.borrow().next().is_some() {
+            // It may have been loaded before the moves that are still being sent.
+            self.show();
+        }
+    }
+
+    pub fn stop(self: &Rc<Self>) {
+        if self.is_on() {
+            self.set_mode(Mode::Off);
+        }
     }
 
     pub fn is_on(&self) -> bool {

@@ -32,6 +32,31 @@
 			<summary>Crash reports</summary>
 			<description>Whether errors and crashes are sent to the developer. Stays unset until the user answers the first-launch prompt</description>
 		</key>
+		<key name="sort-tracks" type="s">
+			<default>''</default>
+			<summary>Sort order</summary>
+			<description>The order the favourite tracks were last sorted in, empty for the default one</description>
+		</key>
+		<key name="sort-albums" type="s">
+			<default>''</default>
+			<summary>Sort order</summary>
+			<description>The order the favourite albums were last sorted in, empty for the default one</description>
+		</key>
+		<key name="sort-artists" type="s">
+			<default>''</default>
+			<summary>Sort order</summary>
+			<description>The order the favourite artists were last sorted in, empty for the default one</description>
+		</key>
+		<key name="sort-playlists" type="s">
+			<default>''</default>
+			<summary>Sort order</summary>
+			<description>The order the playlists of the collection were last sorted in, empty for the default one</description>
+		</key>
+		<key name="sort-playlist-tracks" type="s">
+			<default>''</default>
+			<summary>Sort order</summary>
+			<description>The order the tracks of a playlist were last sorted in, empty for the default one</description>
+		</key>
     	<key name="window-height" type="i">
     		<default>920</default>
     		<summary>Window Height</summary>
