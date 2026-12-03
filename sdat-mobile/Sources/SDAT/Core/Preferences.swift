@@ -88,12 +88,11 @@ final class Preferences {
             audioCacheSetLimit(bytes: audioCacheLimit)
         }
     }
-    /// The order picked for each list, `nil` for its own. Every playlist has the same one.
+    /// The order picked for each list of the collection, `nil` for its own.
     var trackSort: TrackOrder? { didSet { d.set(trackSort?.key, forKey: "trackSort") } }
     var albumSort: AlbumOrder? { didSet { d.set(albumSort?.key, forKey: "albumSort") } }
     var artistSort: ArtistOrder? { didSet { d.set(artistSort?.key, forKey: "artistSort") } }
     var playlistSort: PlaylistOrder? { didSet { d.set(playlistSort?.key, forKey: "playlistSort") } }
-    var playlistTrackSort: TrackOrder? { didSet { d.set(playlistTrackSort?.key, forKey: "playlistTrackSort") } }
     var scrobbleLastFm: Bool { didSet { d.set(scrobbleLastFm, forKey: "scrobbleLastFm") } }
     var scrobbleListenBrainz: Bool { didSet { d.set(scrobbleListenBrainz, forKey: "scrobbleListenBrainz") } }
 
@@ -117,7 +116,6 @@ final class Preferences {
         albumSort = AlbumOrder(key: d.string(forKey: "albumSort"))
         artistSort = ArtistOrder(key: d.string(forKey: "artistSort"))
         playlistSort = PlaylistOrder(key: d.string(forKey: "playlistSort"))
-        playlistTrackSort = TrackOrder(key: d.string(forKey: "playlistTrackSort"))
         scrobbleLastFm = d.bool(forKey: "scrobbleLastFm")
         scrobbleListenBrainz = d.bool(forKey: "scrobbleListenBrainz")
     }
@@ -134,7 +132,6 @@ final class Preferences {
         albumSort = nil
         artistSort = nil
         playlistSort = nil
-        playlistTrackSort = nil
         scrobbleLastFm = false
         scrobbleListenBrainz = false
     }

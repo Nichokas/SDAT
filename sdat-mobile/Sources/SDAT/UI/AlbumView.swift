@@ -109,8 +109,7 @@ struct PlaylistView: View {
 
     init(id: String) {
         self.id = id
-        // Only the ID of a mix has no dash (`is_mix` in the core). A mix has no order but its own.
-        _songs = State(initialValue: PlaylistSongs(id: id, sort: id.contains("-") ? Preferences.shared.playlistTrackSort : nil))
+        _songs = State(initialValue: PlaylistSongs(id: id))
     }
 
     private var pl: Playlist? { loaded.map { own.edits.applied(to: $0) } }
@@ -218,7 +217,6 @@ struct PlaylistView: View {
     }
 
     private func sort(_ order: TrackOrder?) {
-        Preferences.shared.playlistTrackSort = order
         lastMosaic = mosaic
         songs = PlaylistSongs(id: id, sort: order)
         loadAttempt += 1
