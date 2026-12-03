@@ -7,6 +7,8 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import uniffi.tonearm_ffi.Track
 
 /** Puts one song just before another, or last without [before]. Item IDs name them, as a playlist can have a track twice. */
@@ -58,6 +60,8 @@ class SongMover(
     /** The songs TIDAL has now, or null when it can't say. */
     private val reload: suspend () -> List<Track>?,
     private val onRefused: (message: String) -> Unit,
+    /** Held until every move is sent. */
+    private val sending: Mutex = Mutex(),
 ) {
     var songs by mutableStateOf(PlaylistSongs())
     private var worker: Job? = null
@@ -66,7 +70,7 @@ class SongMover(
     fun move(from: Int, to: Int): Boolean {
         val move = songs.move(from, to) ?: return false
         songs = songs.moved(move)
-        if (worker?.isActive != true) worker = scope.launch { sendPending() }
+        if (worker?.isActive != true) worker = scope.launch { sending.withLock { sendPending() } }
         return true
     }
 

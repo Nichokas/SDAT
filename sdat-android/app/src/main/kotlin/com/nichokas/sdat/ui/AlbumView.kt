@@ -129,7 +129,7 @@ private data class PlaylistPage(
     val complete: Boolean = false,
 )
 
-// One at a time, also when a page closes before its last moves are sent and opens again.
+// A page that closed before its last moves were sent and opens again must not load the order before them.
 private val songMoves = Mutex()
 
 /**
@@ -145,7 +145,7 @@ private class PlaylistModel(private val id: String) : AutoCloseable {
     private var closed = false
 
     /** Its moves outlive the page: leaving it right after a drag must not lose the drag. */
-    val mover = SongMover(Chrome.actionScope, ::send, ::reload, Chrome::flash)
+    val mover = SongMover(Chrome.actionScope, ::send, ::reload, Chrome::flash, songMoves)
     var state by mutableStateOf<PageLoad<PlaylistPage>>(PageLoad.Loading)
         private set
 
@@ -204,7 +204,7 @@ private class PlaylistModel(private val id: String) : AutoCloseable {
         mover.songs = mover.songs.removed(itemId)
     }
 
-    private suspend fun send(move: SongMove) = songMoves.withLock {
+    private suspend fun send(move: SongMove) {
         // Deleting the playlist also settles the moves behind it.
         if (!OwnPlaylists.changes.isDeleted(id)) {
             OwnPlaylists.inSession(session) { moveInPlaylist(id, move.trackId, move.itemId, move.before) }

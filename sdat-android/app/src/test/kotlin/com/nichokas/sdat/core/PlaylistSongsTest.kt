@@ -3,7 +3,10 @@ package com.nichokas.sdat.core
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -80,11 +83,13 @@ class PlaylistSongsTest {
         val answers = mutableListOf<CompletableDeferred<Unit>>()
         val errors = mutableListOf<String>()
         var now: List<Track>? = null
+        val sending = Mutex()
         val mover = SongMover(
             scope,
             send = { move -> sent += move; CompletableDeferred<Unit>().also { answers += it }.await() },
             reload = { now },
             onRefused = { errors += it },
+            sending,
         ).also { it.songs = songs(*rows) }
 
         val rows get() = mover.songs.rows
@@ -105,6 +110,22 @@ class PlaylistSongsTest {
         yield()
         assertEquals(listOf("c1", "b1", "a1"), tidal.rows)
         assertEquals(songs("c1", "b1", "a1"), tidal.mover.songs)
+    }
+
+    @Test fun aPageThatOpensAgainWaitsForEveryMove() = runBlocking<Unit> {
+        val tidal = Tidal(this, "a1", "b1", "c1")
+        tidal.mover.move(0, 2)
+        tidal.mover.move(0, 1)
+        yield()
+        var opened = false
+        launch { tidal.sending.withLock { opened = true } }
+        yield()
+        tidal.answers[0].complete(Unit)
+        repeat(3) { yield() }
+        assertFalse(opened)
+        tidal.answers[1].complete(Unit)
+        repeat(3) { yield() }
+        assertTrue(opened)
     }
 
     @Test fun aMoveAfterTheQueueRanDryIsSentToo() = runBlocking<Unit> {
