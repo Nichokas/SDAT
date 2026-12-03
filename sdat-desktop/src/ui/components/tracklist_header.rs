@@ -167,7 +167,7 @@ fn queue_menu(label: &str, target: &str) -> gtk::PopoverMenu {
     gtk::PopoverMenu::from_model(Some(&queue_model(label, target)))
 }
 
-/// What the menu of a playlist the user may edit has besides the queue.
+/// What the menu of a playlist has besides the queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EditItem {
     Details,
@@ -176,10 +176,11 @@ enum EditItem {
     Delete,
 }
 
-fn edit_items(access: Access) -> &'static [EditItem] {
+fn edit_items(is_mix: bool, access: Option<Access>) -> &'static [EditItem] {
     match access {
-        Access::Owned => &[EditItem::Details, EditItem::Reorder, EditItem::Collaborators, EditItem::Delete],
-        Access::Joined => &[EditItem::Reorder, EditItem::Collaborators],
+        Some(Access::Owned) if !is_mix => &[EditItem::Details, EditItem::Reorder, EditItem::Collaborators, EditItem::Delete],
+        Some(Access::Joined) if !is_mix => &[EditItem::Reorder, EditItem::Collaborators],
+        _ => &[],
     }
 }
 
@@ -205,10 +206,6 @@ impl EditItem {
 
 /// Adds what the user may do to a playlist to its menu, once their playlists show what that is.
 fn add_edit_items(model: &gio::Menu, popover: &gtk::PopoverMenu, playlist: &Rc<RefCell<Playlist>>, reorder: impl Fn() + 'static) {
-    // TIDAL makes the mixes: nobody edits one.
-    if playlist.borrow().info.is_mix() {
-        return;
-    }
     let group = gio::SimpleActionGroup::new();
     let reorder = Rc::new(reorder);
     for item in [EditItem::Details, EditItem::Reorder, EditItem::Collaborators, EditItem::Delete] {
@@ -231,10 +228,10 @@ fn add_edit_items(model: &gio::Menu, popover: &gtk::PopoverMenu, playlist: &Rc<R
     model.append_section(None, &edit);
     model.append_section(None, &delete);
     let (edit, delete) = (edit.downgrade(), delete.downgrade());
-    let id = playlist.borrow().info.id.clone();
-    add_to_playlist::when_editable(&id, move |access| {
+    let (id, is_mix) = (playlist.borrow().info.id.clone(), playlist.borrow().info.is_mix());
+    add_to_playlist::with_access(&id, move |access| {
         let (Some(edit), Some(delete)) = (edit.upgrade(), delete.upgrade()) else { return };
-        for item in edit_items(access) {
+        for item in edit_items(is_mix, access) {
             let section = if *item == EditItem::Delete { &delete } else { &edit };
             section.append(Some(&item.label()), Some(&format!("playlist.{}", item.action())));
         }
@@ -350,7 +347,15 @@ mod tests {
 
     #[test]
     fn only_the_owner_may_edit_or_delete_a_playlist() {
-        assert_eq!(edit_items(Access::Owned), [EditItem::Details, EditItem::Reorder, EditItem::Collaborators, EditItem::Delete]);
-        assert_eq!(edit_items(Access::Joined), [EditItem::Reorder, EditItem::Collaborators]);
+        assert_eq!(edit_items(false, Some(Access::Owned)), [EditItem::Details, EditItem::Reorder, EditItem::Collaborators, EditItem::Delete]);
+        assert_eq!(edit_items(false, Some(Access::Joined)), [EditItem::Reorder, EditItem::Collaborators]);
+        assert_eq!(edit_items(false, None), []);
+    }
+
+    #[test]
+    fn a_mix_is_never_edited() {
+        for access in [None, Some(Access::Owned), Some(Access::Joined)] {
+            assert_eq!(edit_items(true, access), []);
+        }
     }
 }

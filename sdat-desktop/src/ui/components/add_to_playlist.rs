@@ -175,13 +175,9 @@ fn access(list: &[OwnPlaylist], playlist_id: &str) -> Option<Access> {
 
 /// Calls `then` with how the signed-in user may edit the playlist, if they may, once their
 /// playlists are loaded.
-pub fn when_editable(playlist_id: &str, then: impl FnOnce(Access) + 'static) {
+pub fn with_access(playlist_id: &str, then: impl FnOnce(Option<Access>) + 'static) {
     let id = playlist_id.to_owned();
-    with_playlists(move |list| {
-        if let Some(access) = list.and_then(|list| access(list, &id)) {
-            then(access);
-        }
-    });
+    with_playlists(move |list| then(list.and_then(|list| access(list, &id))));
 }
 
 fn start_load() {
