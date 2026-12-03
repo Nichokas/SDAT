@@ -41,7 +41,7 @@ import uniffi.tonearm_ffi.Track
 internal val ReorderHandleWidth = 44.dp
 
 /** Track rows that can be dragged among themselves; [keys] are their keys in the list. */
-internal class ReorderRows(
+class ReorderRows(
     val tracks: List<Track>,
     val keys: List<String>,
     private val movable: (Track) -> Boolean = { true },

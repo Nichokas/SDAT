@@ -1,6 +1,7 @@
 package com.nichokas.sdat.ui
 
 import com.nichokas.sdat.core.LocalRecent
+import com.nichokas.sdat.core.PlaylistChanges
 import com.nichokas.sdat.core.Route
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -22,6 +23,16 @@ class RecentTilesTest {
         )
         assertEquals(listOf("Ra", "Rr", "Rm", "Lp"), tiles.map { it.title })
         assertEquals(listOf(false, true, false, false), tiles.map { it.round })
+    }
+
+    @Test fun aDeletedPlaylistHasNoTileAndARenamedOneItsNewName() {
+        val tiles = recentTiles(
+            listOf(remote(RecentKind.PLAYLIST, "gone"), remote(RecentKind.ALBUM, "gone"), remote(RecentKind.PLAYLIST, "p")),
+            listOf(local(LocalRecent.Kind.Playlist, "gone"), local(LocalRecent.Kind.Playlist, "q")),
+            PlaylistChanges().deleted("gone").edited("p", "New", null),
+        )
+        assertEquals(listOf(Route.Album("gone"), Route.Playlist("p"), Route.Playlist("q")), tiles.map { it.route })
+        assertEquals(listOf("Rgone", "New", "Lq"), tiles.map { it.title })
     }
 
     @Test fun withoutTidalHistoryTheDeviceListShows() {

@@ -3,6 +3,7 @@ package com.nichokas.sdat.core
 import java.io.IOException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -48,6 +49,12 @@ class DetailTest {
     @Test fun pagingStopsAtTheCapCountingWhatIsLoaded() {
         assertEquals(listOf(listOf(1, 2)), drain(3, 5, pages(listOf(1, 2), listOf(3))))
         assertEquals(emptyList<List<Int>>(), drain(5, 5, pages(listOf(1))))
+    }
+
+    @Test fun onlyTheLastPageMakesTheListComplete() = runBlocking {
+        assertTrue(pageThrough(0, 100, pages(listOf(1), null)) {})
+        assertTrue(pageThrough(3, 100, pages()) {})
+        assertFalse(pageThrough(0, 2, pages(listOf(1, 2), listOf(3))) {})
     }
 
     @Test fun aFailedPageKeepsArrivedTracksAndLetsPagingResume() {
