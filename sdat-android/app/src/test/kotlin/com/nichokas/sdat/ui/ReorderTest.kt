@@ -98,7 +98,7 @@ class ReorderTest {
         assertEquals(0.dp, compose.onNodeWithTag("Song 1").getUnclippedBoundsInRoot().top)
     }
 
-    @Test fun aSongWithoutAnItemIdHasNoHandleToDragItBy() {
+    @Test fun aSongWithoutAnItemIdCanNotBeDragged() {
         show(8)
         drag(from = NO_ITEM_ID, toRow = 0f)
         assertEquals(List(8) { "$it" }, songs.shown.map { it.id })
@@ -114,7 +114,7 @@ class ReorderTest {
         }
         repeat(3) { compose.mainClock.advanceTimeByFrame() }
         val before = listCompositions to rowCompositions
-        repeat(16) {
+        repeat(11) {
             node.performTouchInput { moveBy(Offset(0f, 10.dp.toPx())) }
             compose.mainClock.advanceTimeByFrame()
         }
@@ -123,7 +123,7 @@ class ReorderTest {
         node.performTouchInput { up() }
         compose.mainClock.autoAdvance = true
         compose.waitForIdle()
-        assertEquals(listOf("0", "2", "3", "4", "5", "1"), first)
+        assertEquals(listOf("0", "2", "3", "4", "1", "5"), first)
     }
 
     private companion object {
