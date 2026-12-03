@@ -108,7 +108,8 @@ struct PlaylistView: View {
 
     init(id: String) {
         self.id = id
-        _songs = State(initialValue: PlaylistSongs(id: id))
+        // Only the ID of a mix has no dash (`is_mix` in the core). A mix has no order but its own.
+        _songs = State(initialValue: PlaylistSongs(id: id, sort: id.contains("-") ? Preferences.shared.playlistTrackSort : nil))
     }
 
     private var pl: Playlist? { loaded.map { own.edits.applied(to: $0) } }
@@ -122,9 +123,10 @@ struct PlaylistView: View {
                     subtitle: mine?.owned == true ? "My playlist" : [pl.creator, pl.isMix ? "Mix" : "Playlist"].compactMap { $0 }.joined(separator: " · "),
                     subtitleRoute: nil,
                     cover: pl.coverUrlLarge ?? pl.coverUrl,
-                    mosaic: mosaicCovers,
+                    // A sort must not change the cover.
+                    mosaic: songs.sort == nil ? mosaicCovers : [],
                     tracks: songs.order.shown,
-                    loadingMore: songs.loading,
+                    loadingMore: songs.loading || !songs.started,
                     footer: [Fmt.summary(count: pl.trackCount, secs: pl.durationSecs), Fmt.updated(pl.updatedAt)].compactMap { $0 }.joined(separator: "\n"),
                     favourite: mine?.owned == true ? nil : (pl.isMix ? .mix : .playlist, pl.id),
                     numbered: false,
@@ -148,9 +150,16 @@ struct PlaylistView: View {
                 DetailSkeleton()
             }
         }
+        .toolbar {
+            if let pl, !pl.isMix, !reordering {
+                SortMenu(order: songs.sort, standard: nil, pick: sort)
+                    // A list loaded before the moves are sent would not have them.
+                    .disabled(songs.saving)
+            }
+        }
         .task(id: loadAttempt) { await load() }
         // A failed move loads the songs again.
-        .onChange(of: songs.complete) { if !songs.complete { reordering = false } }
+        .onChange(of: songs.movable) { if !songs.movable { reordering = false } }
         .sheet(isPresented: $showCollaborators) {
             if let pl {
                 CollaboratorsSheet(playlistId: pl.id, name: pl.title, cover: pl.coverUrl, trackCount: pl.trackCount)
@@ -178,7 +187,7 @@ struct PlaylistView: View {
     @ViewBuilder private func ownMenu(owned: Bool) -> some View {
         Button("Collaborators", systemImage: "person.2") { showCollaborators = true }
         Button("Reorder Songs", systemImage: "arrow.up.arrow.down") { reordering = true }
-            .disabled(!songs.complete || songs.order.shown.count < 2)
+            .disabled(!songs.movable || songs.order.shown.count < 2)
         if owned {
             Button("Edit Details", systemImage: "pencil") { editing = true }
             Button("Delete Playlist", systemImage: "trash", role: .destructive) { confirmDelete = true }
@@ -200,6 +209,12 @@ struct PlaylistView: View {
     private func retry() {
         guard !songs.loading else { return }
         songs.clearError()
+        loadAttempt += 1
+    }
+
+    private func sort(_ order: TrackOrder?) {
+        Preferences.shared.playlistTrackSort = order
+        songs = PlaylistSongs(id: id, sort: order)
         loadAttempt += 1
     }
 

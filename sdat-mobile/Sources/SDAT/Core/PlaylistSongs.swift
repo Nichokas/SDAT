@@ -8,9 +8,10 @@ final class PlaylistSongs {
     private(set) var loading = false
     /// No more pages to ask for.
     private(set) var finished = false
-    /// Every song is in, so a move has the whole list to land in.
-    private(set) var complete = false
+    /// Every song is in and in the playlist's own order, so a move has the whole list to land in.
+    private(set) var movable = false
     private(set) var error: String?
+    let sort: TrackOrder?
     private let id: String
     private let account = OwnPlaylists.shared.account
     @ObservationIgnored private var pager: TrackPager?
@@ -20,9 +21,14 @@ final class PlaylistSongs {
     /// The moves being sent, by playlist: the same playlist opened again must not load the order before them.
     private static var sending: [String: Task<Void, Never>] = [:]
 
-    init(id: String) { self.id = id }
+    /// Without `sort`, in the playlist's own order.
+    init(id: String, sort: TrackOrder? = nil) {
+        self.id = id
+        self.sort = sort
+    }
 
     var saving: Bool { !order.waiting.isEmpty }
+    var started: Bool { pager != nil }
 
     func load() async {
         guard !loading, !finished, error == nil else { return }
@@ -30,7 +36,7 @@ final class PlaylistSongs {
         defer { loading = false }
         // A reload is part of sending.
         if reloaded == nil { await Self.sending[id]?.value }
-        let pager = self.pager ?? playlistTracks(id: id)
+        let pager = self.pager ?? playlistTracks(id: id, order: sort)
         self.pager = pager
         do {
             while !Task.isCancelled {
@@ -61,7 +67,7 @@ final class PlaylistSongs {
 
     func move(from: IndexSet, to: Int) {
         let idle = !saving
-        guard complete, let from = from.first, order.move(from: from, to: to), idle else { return }
+        guard movable, let from = from.first, order.move(from: from, to: to), idle else { return }
         Self.sending[id] = Task { await send() }
     }
 
@@ -69,7 +75,7 @@ final class PlaylistSongs {
         if let reloaded { order = SongOrder(reloaded) }
         reloaded = nil
         finished = true
-        self.complete = complete
+        movable = complete && sort == nil
     }
 
     /// One at a time, in order: a move names its place in the list the one before it left.
@@ -85,7 +91,7 @@ final class PlaylistSongs {
                 if error is CancellationError { return }
                 Chrome.shared.flash("Song not moved. \(playlistMessage(error))")
                 // Loaded again, since TIDAL can have made a move whose answer was lost.
-                complete = false
+                movable = false
                 finished = false
                 fetched = 0
                 pager = nil

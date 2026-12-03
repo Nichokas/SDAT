@@ -115,6 +115,46 @@ private struct RecentTile: View {
     }
 }
 
+/// The rows of a list that loads page by page, and what comes after them.
+struct PageList<Item, Row: View>: View {
+    let title: String
+    let shown: [Item]
+    /// Changes with every page.
+    let loaded: Int
+    let end: ListEnd
+    let header: AnyView?
+    let more: () async -> Void
+    let retry: () -> Void
+    @ViewBuilder let row: ([Item], Int) -> Row
+
+    var body: some View {
+        List {
+            if let header { header.listRowSeparator(.hidden) }
+            ForEach(shown.indices, id: \.self) { i in
+                row(shown, i).onAppear { if i >= shown.count - 5 { Task { await more() } } }
+            }
+            switch end {
+            case .failed(let message):
+                VStack(alignment: .leading, spacing: 8) {
+                    ErrorBanner(text: message)
+                    Button("Retry", action: retry).buttonStyle(.glass)
+                }
+            case .loading:
+                // Keyed on the page: one whose rows are all filtered out shows no row to ask for the next.
+                ProgressView().frame(maxWidth: .infinity).task(id: loaded) { await more() }
+            case .empty:
+                ContentUnavailableView("Nothing here yet", systemImage: "tray")
+            case .none:
+                EmptyView()
+            }
+        }
+        .listStyle(.plain)
+        .collapsesChrome()
+        .navigationTitle(title)
+        .scrollEdgeEffectStyle(.soft, for: .all)
+    }
+}
+
 /// Generic infinite list over a tonearm pager; errors are shown, not swallowed.
 struct Paged<Pager, Item, Row: View>: View {
     let title: String
@@ -133,27 +173,9 @@ struct Paged<Pager, Item, Row: View>: View {
 
     var body: some View {
         let shown = present?(items) ?? items
-        List {
-            if let header { header.listRowSeparator(.hidden) }
-            ForEach(shown.indices, id: \.self) { i in
-                row(shown, i).onAppear { if i >= shown.count - 5 { Task { await more() } } }
-            }
-            if let error {
-                VStack(alignment: .leading, spacing: 8) {
-                    ErrorBanner(text: error)
-                    Button("Retry") { self.error = nil; Task { await more() } }.buttonStyle(.glass)
-                }
-            } else if !done {
-                // Keyed on the count: a page whose rows are all filtered out shows no row to ask for the next.
-                ProgressView().frame(maxWidth: .infinity).task(id: items.count) { await more() }
-            } else if shown.isEmpty {
-                ContentUnavailableView("Nothing here yet", systemImage: "tray")
-            }
-        }
-        .listStyle(.plain)
-        .collapsesChrome()
-        .navigationTitle(title)
-        .scrollEdgeEffectStyle(.soft, for: .all)
+        PageList(title: title, shown: shown, loaded: items.count,
+                 end: ListEnd(error: error, done: done, isEmpty: shown.isEmpty), header: header,
+                 more: more, retry: { error = nil; Task { await more() } }, row: row)
     }
 
     private func more() async {
@@ -171,28 +193,119 @@ struct Paged<Pager, Item, Row: View>: View {
 struct PagedTracks: View {
     let title: String
     let makePager: () -> TrackPager
-    var favourites = false
     @Environment(Player.self) private var player
     @State private var loaded: [Track] = []
 
-    /// Hides tracks unfavourited since the list loaded.
-    private func present(_ tracks: [Track]) -> [Track] {
-        favourites ? tracks.filter { Favs.shared.known($0.id) != false } : tracks
-    }
-
     var body: some View {
-        let shown = present(loaded)
-        Paged(title: title, makePager: makePager, nextPage: { try await $0.nextPage() }, onLoaded: { all in
-            loaded = all
-            if favourites { Favs.shared.listed(all.map(\.id)) }
-        }, present: { present($0) }, header: shown.isEmpty ? nil : AnyView(PlayShuffleButtons(
-            play: { player.shuffle ? player.setShuffle(false) : (); player.play(shown, from: title) },
-            shuffle: { player.playShuffled(shown, from: title) }
+        Paged(title: title, makePager: makePager, nextPage: { try await $0.nextPage() }, onLoaded: { loaded = $0 },
+              header: loaded.isEmpty ? nil : AnyView(PlayShuffleButtons(
+            play: { player.shuffle ? player.setShuffle(false) : (); player.play(loaded, from: title) },
+            shuffle: { player.playShuffled(loaded, from: title) }
         ))) { items, i in
             Button { player.play(items, startAt: i, from: title) } label: { TrackRow(track: items[i]) }
                 .buttonStyle(.plain)
                 .trackMenu(items[i])
         }
+    }
+}
+
+/// The favourite songs, with their sort control and genre chips.
+struct FavouriteTracksPage: View {
+    @State private var songs = FavouriteSongs(order: Preferences.shared.trackSort)
+
+    var body: some View {
+        FavouriteTrackList(songs: songs)
+            .id(ObjectIdentifier(songs))
+            .toolbar {
+                SortMenu(order: songs.order, standard: .newest) { order in
+                    Preferences.shared.trackSort = order
+                    songs = FavouriteSongs(order: order, genre: songs.genre, chips: songs.chips)
+                }
+            }
+    }
+}
+
+private struct FavouriteTrackList: View {
+    let songs: FavouriteSongs
+    @Environment(Player.self) private var player
+    private let title = "Tracks"
+
+    var body: some View {
+        let shown = songs.shown
+        PageList(title: title, shown: shown, loaded: songs.pages,
+                 end: ListEnd(error: songs.error, done: songs.done, isEmpty: shown.isEmpty),
+                 header: shown.isEmpty && songs.chips.isEmpty ? nil : AnyView(header(shown)),
+                 more: songs.more, retry: { songs.clearError(); Task { await songs.more() } }) { items, i in
+            Button { player.play(items, startAt: i, from: title) } label: { TrackRow(track: items[i]) }
+                .buttonStyle(.plain)
+                .trackMenu(items[i])
+        }
+        .task(id: songs.filling) { await songs.fill() }
+    }
+
+    private func header(_ shown: [Track]) -> some View {
+        VStack(spacing: 8) {
+            if !songs.chips.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    GlassEffectContainer(spacing: 8) { HStack(spacing: 8) {
+                        ForEach(songs.chips, id: \.id) { g in
+                            Chip(title: g.name, selected: g.id == songs.genre?.id) { songs.toggle(g) }
+                        }
+                    } }
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                }
+            }
+            if !shown.isEmpty {
+                PlayShuffleButtons(
+                    play: { player.shuffle ? player.setShuffle(false) : (); player.play(shown, from: title) },
+                    shuffle: { player.playShuffled(shown, from: title) }
+                )
+                .padding(.horizontal, 16)
+            }
+        }
+        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 8, trailing: 0))
+    }
+}
+
+/// A list of the collection with its sort control. Another order is another list, so late answers of the old one go nowhere.
+struct SortedList<Order: ListOrder, Content: View>: View {
+    let saved: ReferenceWritableKeyPath<Preferences, Order?>
+    @ViewBuilder let list: (Order?) -> Content
+
+    var body: some View {
+        let order = Preferences.shared[keyPath: saved]
+        list(order)
+            .id(order)
+            .toolbar { SortMenu(order: order, standard: .newest) { Preferences.shared[keyPath: saved] = $0 } }
+    }
+}
+
+struct SortMenu<Order: ListOrder>: View {
+    let order: Order?
+    /// What the list is in without an order; `nil` for a playlist, whose own order is no field.
+    let standard: Order?
+    let pick: (Order?) -> Void
+
+    var body: some View {
+        let current = order ?? standard
+        Menu {
+            if standard == nil {
+                Toggle("Playlist Order", isOn: Binding(get: { order == nil }, set: { _ in if order != nil { pick(nil) } }))
+            }
+            ForEach(Order.Field.choices, id: \.field) { choice in
+                // Toggles, since a picker does not tell that the chosen field was picked again.
+                Toggle(isOn: Binding(
+                    get: { current?.by == choice.field },
+                    set: { _ in pick(Order.picking(choice.field, from: order, standard: standard)) }
+                )) {
+                    Text(choice.label)
+                    if let current, current.by == choice.field {
+                        Text(current.direction == .ascending ? "Ascending" : "Descending")
+                    }
+                }
+            }
+        } label: { Image(systemName: "arrow.up.arrow.down") }
+        .accessibilityLabel("Sort")
     }
 }
 
