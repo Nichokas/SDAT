@@ -49,6 +49,19 @@ class RecentsTest {
         assertEquals(emptyList<LocalRecent>(), RecentsStore(file).load())
     }
 
+    @Test fun aRemovedEntryStaysRemovedOnTheNextLaunch() {
+        val file = File(dir.root, "recents")
+        Recents.open(file)
+        Recents.add(item("1", LocalRecent.Kind.Playlist))
+        Recents.add(item("1"))
+        Recents.remove(LocalRecent.Kind.Playlist, "1")
+        assertEquals(listOf(item("1")), Recents.items)
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (RecentsStore(file).load() != Recents.items && System.nanoTime() < deadline) Thread.sleep(5)
+        assertEquals(Recents.items, RecentsStore(file).load())
+        Recents.clear()
+    }
+
     @Test fun signOutLeavesNothingForTheNextLaunch() {
         val file = File(dir.root, "recents")
         Recents.open(file)

@@ -9,7 +9,7 @@ use gtk::{gdk, gio, graphene, pango};
 use crate::i18n::{tr, trf};
 use crate::model::{format_duration, Track};
 use crate::player;
-use crate::signals::State;
+use crate::signals::{CONTINUE, State, UNSUBSCRIBE};
 use crate::ui::dsl::{W, label, hstack, spacing, vstack, spacer, on_state};
 use crate::{imgutil, settings};
 
@@ -186,6 +186,21 @@ impl Col {
                 }
                 b2.set_child(gtk::Widget::NONE);
             })
+        })
+    }
+
+    /// Shows that the row can be dragged, while `shown` is set.
+    pub fn drag_handle(shown: &Rc<State<bool>>) -> Self {
+        let shown = Rc::clone(shown);
+        Col::new(move || {
+            let handle = gtk::Image::from_icon_name("list-drag-handle-symbolic").tooltip(&tr("Drag to Move")).class("dimmed").margin(10);
+            let weak = handle.downgrade();
+            shown.on(move |shown| {
+                let Some(handle) = weak.upgrade() else { return UNSUBSCRIBE };
+                handle.set_visible(*shown);
+                CONTINUE
+            });
+            ColCell::new(handle, |_, _| {})
         })
     }
 
@@ -466,6 +481,10 @@ impl TrackList {
 
     pub fn len(&self) -> usize {
         self.0.tracks.borrow().len()
+    }
+
+    pub fn is_reorderable(&self) -> bool {
+        self.0.reorder.borrow().is_some()
     }
 
     pub fn set_reorder_callback(&self, f: Option<BoxedReorderFn>) {
@@ -877,7 +896,7 @@ fn toggle_drop_target(i: &Inner, w: &Weak<Inner>, on: bool) {
 }
 
 /// The track context menu model (same entries as the "More…" button).
-pub fn track_menu(t: &Track) -> (gio::Menu, Option<gio::Menu>) {
+pub fn track_menu(t: &Track) -> gio::Menu {
     let model = gio::Menu::new();
     let queue = gio::Menu::new();
     let next = gio::MenuItem::new(Some(&tr("Play Next")), Some("win.player.play-next-track"));
@@ -904,24 +923,19 @@ pub fn track_menu(t: &Track) -> (gio::Menu, Option<gio::Menu>) {
         item.set_action_and_target_value(Some("win.route.artist"), Some(&a.id.to_variant()));
         model.append_item(&item);
     }
-    let playlists = crate::state::signed_in_changed().get().then(|| {
-        let playlists = super::add_to_playlist::submenu(t.id());
-        model.append_submenu(Some(&tr("Add to Playlist")), &playlists);
-        playlists
-    });
-    (model, playlists)
+    if crate::state::signed_in_changed().get() {
+        let add = gio::MenuItem::new(Some(&tr("Add to Playlist…")), None);
+        add.set_action_and_target_value(Some(super::add_to_playlist::ACTION), Some(&t.id().to_variant()));
+        model.append_item(&add);
+    }
+    model
 }
 
-/// Popover for [`track_menu`] that loads the user's playlists when shown.
+/// Popover for [`track_menu`].
 pub fn track_menu_popover(t: &Track) -> gtk::PopoverMenu {
-    let (model, playlists) = track_menu(t);
-    let popover = gtk::PopoverMenu::from_model(Some(&model));
-    // Size the pages before the first frame, and fetch the playlists now (once per
-    // session) so the shared width doesn't change after the menu is already shown.
+    let popover = gtk::PopoverMenu::from_model(Some(&track_menu(t)));
+    // Size the pages before the first frame.
     stabilize(popover.upcast_ref());
-    if let Some(playlists) = playlists {
-        super::add_to_playlist::ensure_loaded(&playlists, t.id());
-    }
     popover
 }
 
@@ -935,13 +949,12 @@ const MENU_WIDTH: i32 = 240;
 fn stabilize(w: &gtk::Widget) {
     if let Some(stack) = w.downcast_ref::<gtk::Stack>() {
         stack.set_hhomogeneous(true);
-        // Fixed width up front (fits 24-char playlist names plus the arrow), so the
-        // menu never resizes when playlists arrive or a submenu opens.
+        // Fixed width up front, so the menu never resizes when a submenu opens.
         stack.set_size_request(MENU_WIDTH, -1);
         stack.set_interpolate_size(false);
         if !stack.has_css_class("tonearm-stable") {
             stack.add_css_class("tonearm-stable");
-            // Submenu pages can be rebuilt (e.g. playlists arriving); re-apply on navigation.
+            // Submenu pages can be rebuilt; re-apply on navigation.
             stack.connect_visible_child_notify(|s| stabilize(s.upcast_ref()));
         }
     }

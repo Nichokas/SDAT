@@ -59,24 +59,8 @@ fn queue_tracklist(kind: QueueKind) -> TrackList {
     list
 }
 
-fn queue_list() -> gtk::ScrolledWindow {
-    let user = queue_tracklist(QueueKind::User);
-    let base = queue_tracklist(QueueKind::Base);
-    // The rest of the playing list that is not loaded yet shows as placeholder
-    // rows; scrolling onto them loads the next page.
-    base.on_placeholder_shown(|_| player::feed(true));
-    let b = base.downgrade();
-    let sub = player::list_unloaded().on(move |n| {
-        let Some(b) = b.upgrade() else { return true };
-        b.set_placeholders(*n);
-        crate::signals::CONTINUE
-    });
-    base.widget().connect_destroy(move |_| player::list_unloaded().unsubscribe(sub));
-    let user_w = user.widget().clone().background("alpha(var(--view-bg-color), 0.9)").corner_radius(10).mbottom(10);
-    let content = vstack(&[&user_w, base.widget()]).valign(gtk::Align::Start);
-    let sw = gtk::ScrolledWindow::new().hmargin(12).vexp(true);
-    sw.set_child(Some(&content));
-    // Auto-scroll on the display frame clock only while dragging near an edge.
+/// Scrolls on the display frame clock, only while something is dragged near an edge.
+pub fn scroll_while_dragging(sw: &gtk::ScrolledWindow) {
     let speed = Rc::new(Cell::new(0.0));
     let tick = Rc::new(Cell::new(None));
     let motion = gtk::DropControllerMotion::new();
@@ -124,6 +108,26 @@ fn queue_list() -> gtk::ScrolledWindow {
         }
     });
     sw.add_controller(motion);
+}
+
+fn queue_list() -> gtk::ScrolledWindow {
+    let user = queue_tracklist(QueueKind::User);
+    let base = queue_tracklist(QueueKind::Base);
+    // The rest of the playing list that is not loaded yet shows as placeholder
+    // rows; scrolling onto them loads the next page.
+    base.on_placeholder_shown(|_| player::feed(true));
+    let b = base.downgrade();
+    let sub = player::list_unloaded().on(move |n| {
+        let Some(b) = b.upgrade() else { return true };
+        b.set_placeholders(*n);
+        crate::signals::CONTINUE
+    });
+    base.widget().connect_destroy(move |_| player::list_unloaded().unsubscribe(sub));
+    let user_w = user.widget().clone().background("alpha(var(--view-bg-color), 0.9)").corner_radius(10).mbottom(10);
+    let content = vstack(&[&user_w, base.widget()]).valign(gtk::Align::Start);
+    let sw = gtk::ScrolledWindow::new().hmargin(12).vexp(true);
+    sw.set_child(Some(&content));
+    scroll_while_dragging(&sw);
     // Keep the tracklists alive with the scrolled window.
     sw.connect_destroy(move |_| {
         let _keep_alive = (&user, &base);

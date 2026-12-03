@@ -95,36 +95,46 @@ func withDeadline<T: Sendable>(_ seconds: Double, _ op: @escaping @Sendable () a
 struct PlaylistView: View {
     let id: String
     @Environment(Recents.self) private var recents
-    @State private var pl: Playlist?
-    @State private var tracks: [Track] = []
-    @State private var pager: TrackPager?
-    @State private var tracksFetched = 0
-    @State private var loadingMore = false
+    @State private var loaded: Playlist?
+    @State private var songs: PlaylistSongs
     @State private var error: String?
-    @State private var paginationError: String?
     @State private var loadAttempt = 0
     @State private var own = OwnPlaylists.shared
     @State private var showCollaborators = false
+    @State private var reordering = false
+    @State private var editing = false
+    @State private var confirmDelete = false
+    @State private var deleting = false
+
+    init(id: String) {
+        self.id = id
+        _songs = State(initialValue: PlaylistSongs(id: id))
+    }
+
+    private var pl: Playlist? { loaded.map { own.edits.applied(to: $0) } }
 
     var body: some View {
         ZStack {
             if let pl {
+                let mine = pl.isMix ? nil : own.list.first { $0.id == pl.id }
                 DetailPage(
                     title: pl.title,
-                    subtitle: own.owns(pl.id) ? "My playlist" : [pl.creator, pl.isMix ? "Mix" : "Playlist"].compactMap { $0 }.joined(separator: " · "),
+                    subtitle: mine?.owned == true ? "My playlist" : [pl.creator, pl.isMix ? "Mix" : "Playlist"].compactMap { $0 }.joined(separator: " · "),
                     subtitleRoute: nil,
                     cover: pl.coverUrlLarge ?? pl.coverUrl,
                     mosaic: mosaicCovers,
-                    tracks: tracks,
-                    loadingMore: loadingMore,
+                    tracks: songs.order.shown,
+                    loadingMore: songs.loading,
                     footer: [Fmt.summary(count: pl.trackCount, secs: pl.durationSecs), Fmt.updated(pl.updatedAt)].compactMap { $0 }.joined(separator: "\n"),
-                    favourite: own.owns(pl.id) ? nil : (pl.isMix ? .mix : .playlist, pl.id),
+                    favourite: mine?.owned == true ? nil : (pl.isMix ? .mix : .playlist, pl.id),
                     numbered: false,
-                    ownPlaylistId: own.contains(pl.id) ? pl.id : nil,
-                    onRemoved: { itemId in tracks.removeAll { $0.playlistItemId == itemId } },
-                    paginationError: paginationError,
-                    onRetryMore: pager == nil ? nil : retry,
-                    onCollaborators: own.contains(pl.id) ? { showCollaborators = true } : nil
+                    // A song removed under a waiting move could be the place it goes to.
+                    ownPlaylistId: songs.saving ? nil : mine?.id,
+                    onRemoved: { songs.remove($0) },
+                    paginationError: songs.error,
+                    onRetryMore: songs.finished ? nil : retry,
+                    ownMenu: mine.map { AnyView(ownMenu(owned: $0.owned)) },
+                    reorder: reordering ? DetailPage.Reorder(move: { songs.move(from: $0, to: $1) }, done: { reordering = false }) : nil
                 )
             } else if let error {
                 ContentUnavailableView {
@@ -139,17 +149,47 @@ struct PlaylistView: View {
             }
         }
         .task(id: loadAttempt) { await load() }
+        // A failed move loads the songs again.
+        .onChange(of: songs.complete) { if !songs.complete { reordering = false } }
         .sheet(isPresented: $showCollaborators) {
             if let pl {
                 CollaboratorsSheet(playlistId: pl.id, name: pl.title, cover: pl.coverUrl, trackCount: pl.trackCount)
             }
+        }
+        .sheet(isPresented: $editing) {
+            if let pl {
+                NavigationStack {
+                    PlaylistForm(title: "Edit Details", action: "Save",
+                                 draft: PlaylistDraft(name: pl.title, description: pl.description)) { draft in
+                        try await own.update(pl.id, draft)
+                        editing = false
+                        remember(pl)
+                    }
+                }
+            }
+        }
+        .confirmationDialog("Delete “\(pl?.title ?? "")”?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete Playlist", role: .destructive, action: delete)
+        } message: {
+            Text("This can’t be undone.")
+        }
+    }
+
+    @ViewBuilder private func ownMenu(owned: Bool) -> some View {
+        Button("Collaborators", systemImage: "person.2") { showCollaborators = true }
+        Button("Reorder Songs", systemImage: "arrow.up.arrow.down") { reordering = true }
+            .disabled(!songs.complete || songs.order.shown.count < 2)
+        if owned {
+            Button("Edit Details", systemImage: "pencil") { editing = true }
+            Button("Delete Playlist", systemImage: "trash", role: .destructive) { confirmDelete = true }
+                .disabled(deleting || songs.saving)
         }
     }
 
     private var mosaicCovers: [String] {
         // Stops at the fourth cover: this runs on every page of a playlist still loading.
         var c: [String] = []
-        for t in tracks {
+        for t in songs.order.shown {
             guard let u = t.album?.coverUrl, !c.contains(u) else { continue }
             c.append(u)
             if c.count == 4 { return c }
@@ -158,44 +198,51 @@ struct PlaylistView: View {
     }
 
     private func retry() {
-        guard !loadingMore else { return }
-        paginationError = nil
+        guard !songs.loading else { return }
+        songs.clearError()
         loadAttempt += 1
     }
 
     private func load() async {
-        guard !loadingMore, paginationError == nil, pl == nil || pager != nil else { return }
-        loadingMore = true
+        let songs = self.songs
+        async let rest: Void = songs.load()
+        await loadHeader()
+        await rest
+    }
+
+    private func loadHeader() async {
+        guard loaded == nil else { return }
         error = nil
-        defer { loadingMore = false }
         do {
-            if pl == nil {
-                let firstPager = playlistTracks(id: id)
-                async let header = withDeadline(12) { [id] in try await playlist(id: id) }
-                async let first = firstPager.nextPage()
-                let p = try await header
-                pl = p
-                pager = firstPager
-                recents.add(.init(kind: p.isMix ? .mix : .playlist, id: p.id, title: p.title, subtitle: p.creator ?? "", coverUrl: p.coverUrl))
-                let page = try await first ?? []
-                tracks += page
-                tracksFetched += page.count
-            }
-            guard let pager else { return }
-            while !Task.isCancelled, tracksFetched < 5000 {
-                guard let page = try await pager.nextPage(), !page.isEmpty else {
-                    self.pager = nil
-                    return
-                }
-                tracks += page
-                tracksFetched += page.count
-            }
-            if tracksFetched >= 5000 { self.pager = nil }
+            let account = own.account
+            let p = try await withDeadline(12) { [id] in try await playlist(id: id) }
+            // Signed out or deleted meanwhile: it must not come back to the recents.
+            guard account == own.account, !own.edits.deleted.contains(id) else { return }
+            loaded = p
+            remember(p)
         } catch is CancellationError {
             return
         } catch {
-            if pl == nil { self.error = friendlyMessage(error) }
-            else { paginationError = friendlyMessage(error) }
+            self.error = friendlyMessage(error)
+        }
+    }
+
+    private func remember(_ p: Playlist) {
+        let pl = own.edits.applied(to: p)
+        recents.add(.init(kind: pl.isMix ? .mix : .playlist, id: pl.id, title: pl.title, subtitle: pl.creator ?? "", coverUrl: pl.coverUrl))
+    }
+
+    private func delete() {
+        guard let pl, !deleting else { return }
+        deleting = true
+        Task {
+            do {
+                try await own.delete(pl.id)
+                Chrome.shared.flash("Deleted \(pl.title)")
+            } catch {
+                deleting = false
+                if !(error is CancellationError) { Chrome.shared.flash(playlistMessage(error)) }
+            }
         }
     }
 }
@@ -216,9 +263,17 @@ struct DetailPage: View {
     let onRemoved: (String) -> Void
     var paginationError: String? = nil
     var onRetryMore: (() -> Void)? = nil
-    var onCollaborators: (() -> Void)? = nil
+    /// Menu items of a playlist the user can edit.
+    var ownMenu: AnyView? = nil
+    /// Set while the songs are being reordered.
+    var reorder: Reorder? = nil
     @Environment(Player.self) private var player
     @State private var isFav = false
+
+    struct Reorder {
+        let move: (IndexSet, Int) -> Void
+        let done: () -> Void
+    }
 
     var body: some View {
         List {
@@ -249,44 +304,62 @@ struct DetailPage: View {
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
 
-            TrackList(tracks: tracks, source: title, showCover: !numbered, numbered: numbered,
-                      ownPlaylistId: ownPlaylistId, onRemoved: onRemoved)
-                .listRowBackground(Color.clear)
+            Group {
+                if let reorder {
+                    ForEach(playlistRows(tracks), id: \.key) { row in
+                        TrackRow(track: row.track).moveDisabled(row.track.playlistItemId == nil)
+                    }
+                    .onMove(perform: reorder.move)
+                } else {
+                    TrackList(tracks: tracks, source: title, showCover: !numbered, numbered: numbered,
+                              ownPlaylistId: ownPlaylistId, onRemoved: onRemoved)
+                }
+            }
+            .listRowBackground(Color.clear)
 
             if loadingMore { ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear).listRowSeparator(.hidden) }
             Text(footer).font(.footnote).foregroundStyle(.secondary)
                 .listRowSeparator(.hidden).listRowBackground(Color.clear)
         }
         .listStyle(.plain)
+        .environment(\.editMode, .constant(reorder == nil ? .inactive : .active))
         .scrollContentBackground(.hidden)
         .background { CoverBackdrop(url: cover) }
         .scrollEdgeEffectStyle(.soft, for: .all)
         .toolbar {
-            if let favourite {
-                Button { toggleFav(favourite) } label: { Image(systemName: isFav ? "checkmark" : "plus") }
+            if let reorder {
+                Button("Done", action: reorder.done)
+            } else {
+                menu
             }
-            Menu {
-                Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
-                    if !Live.shared.userPlayNext(tracks) { player.playNext(tracks) }
-                }
-                Button("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward") {
-                    if !Live.shared.userEnqueue(tracks) { for t in tracks { player.addToQueue(t) } }
-                }
-                DownloadButton(tracks: tracks)
-                if let onCollaborators {
-                    Divider()
-                    Button("Collaborators", systemImage: "person.2", action: onCollaborators)
-                }
-                if let favourite {
-                    Button(isFav ? "Remove from Collection" : "Add to Collection", systemImage: isFav ? "star.slash" : "star") { toggleFav(favourite) }
-                }
-            } label: { Image(systemName: "ellipsis").foregroundStyle(.primary) }
-            .tint(.primary)
         }
         .task {
             guard let favourite else { return }
             isFav = (try? await isFavourite(kind: favourite.0, id: favourite.1)) ?? false
         }
+    }
+
+    @ViewBuilder private var menu: some View {
+        if let favourite {
+            Button { toggleFav(favourite) } label: { Image(systemName: isFav ? "checkmark" : "plus") }
+        }
+        Menu {
+            Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
+                if !Live.shared.userPlayNext(tracks) { player.playNext(tracks) }
+            }
+            Button("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward") {
+                if !Live.shared.userEnqueue(tracks) { for t in tracks { player.addToQueue(t) } }
+            }
+            DownloadButton(tracks: tracks)
+            if let ownMenu {
+                Divider()
+                ownMenu
+            }
+            if let favourite {
+                Button(isFav ? "Remove from Collection" : "Add to Collection", systemImage: isFav ? "star.slash" : "star") { toggleFav(favourite) }
+            }
+        } label: { Image(systemName: "ellipsis").foregroundStyle(.primary) }
+        .tint(.primary)
     }
 
     @ViewBuilder private var artwork: some View {

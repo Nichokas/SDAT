@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -18,9 +20,14 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -189,25 +196,60 @@ fun LazyListScope.trackItems(
     ownPlaylistId: String? = null,
     onRemoved: ((String) -> Unit)? = null,
 ) {
-    itemsIndexed(tracks.take(limit), key = { i, t ->
-        val itemId = if (ownPlaylistId != null) t.playlistItemId else null
-        if (itemId != null) "$keyPrefix:item:$itemId" else "$keyPrefix:${t.id}#$i"
-    }) { i, _ ->
+    itemsIndexed(tracks.take(limit), key = { i, t -> trackKey(keyPrefix, i, t, ownPlaylistId != null) }) { i, _ ->
         if (i > 0) BrowseRowDivider()
         TrackItem(tracks, i, source, showCover, numbered, ownPlaylistId, onRemoved)
     }
 }
 
+private fun trackKey(prefix: String, i: Int, track: Track, inOwnPlaylist: Boolean): String {
+    val itemId = if (inOwnPlaylist) track.playlistItemId else null
+    return if (itemId != null) "$prefix:item:$itemId" else "$prefix:${track.id}#$i"
+}
+
+/** The rows of [trackItems] as it lists one of the user's playlists, for [reorderItems] to put in their place. */
+@Composable
+internal fun rememberPlaylistRows(tracks: List<Track>, onMove: (from: Int, to: Int) -> Boolean): ReorderRows {
+    val move by rememberUpdatedState(onMove)
+    return remember(tracks) {
+        val keys = tracks.mapIndexed { i, t -> trackKey("track", i, t, inOwnPlaylist = true) }
+        ReorderRows(tracks, keys, movable = { it.playlistItemId != null }) { from, to -> move(from, to) }
+    }
+}
+
+/** A playlist's songs with drag handles. */
+internal fun LazyListScope.reorderItems(rows: ReorderRows, state: ReorderState) {
+    itemsIndexed(rows.tracks, key = { i, _ -> rows.keys[i] }) { i, t ->
+        Row(
+            Modifier.reorderRow(state, rows, i).fillMaxWidth()
+                .semantics(mergeDescendants = true) { customActions = rows.accessibilityActions(i) },
+            verticalAlignment = Alignment.CenterVertically,
+        ) { ReorderRowContent(t, rows.canMove(i)) }
+    }
+}
+
+@Composable
+internal fun RowScope.ReorderRowContent(track: Track, movable: Boolean = true) {
+    TrackRow(track, Modifier.weight(1f).padding(start = ListGutter, top = 6.dp, bottom = 6.dp))
+    if (movable) ReorderHandle() else Spacer(Modifier.width(ReorderHandleWidth))
+}
+
 /**
  * The iOS infinite list: rows, then a spinner that loads the next page, an error with Retry, or the empty state.
- * [key] must stay unique across the list's items.
+ * [key] must stay unique across the list's items. [shown] can add rows on top of the loaded ones and hide some.
  */
-fun <T> LazyListScope.paged(loader: PagedLoader<T>, key: (T) -> Any, row: @Composable (items: List<T>, index: Int) -> Unit) {
+fun <T> LazyListScope.paged(
+    loader: PagedLoader<T>,
+    key: (T) -> Any,
+    shown: (List<T>) -> List<T> = { it },
+    row: @Composable (items: List<T>, index: Int) -> Unit,
+) {
     val list = loader.list
-    itemsIndexed(list.items, key = { i, t -> "${key(t)}#$i" }) { i, _ ->
-        LaunchedEffect(i, list.items.size) { if (list.wantsMore(i)) loader.more() }
+    val rows = shown(list.items)
+    itemsIndexed(rows, key = { i, t -> "${key(t)}#$i" }) { i, _ ->
+        LaunchedEffect(i, list.items.size, rows.size) { if (list.wantsMore(i + list.items.size - rows.size)) loader.more() }
         if (i > 0) BrowseRowDivider()
-        row(list.items, i)
+        row(rows, i)
     }
     val error = list.error
     when {
@@ -218,13 +260,13 @@ fun <T> LazyListScope.paged(loader: PagedLoader<T>, key: (T) -> Any, row: @Compo
             }
         }
         !list.done -> item(key = "paged-more") {
-            // A new search replaces the loader while this row stays composed.
-            LaunchedEffect(loader) { loader.more() }
+            // A new search replaces the loader while this row stays composed, and a page can have no row to show.
+            LaunchedEffect(loader, list.items.size.takeIf { rows.isEmpty() }) { loader.more() }
             Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(Modifier.width(24.dp), color = SdatTheme.colors.secondaryContent, strokeWidth = 2.dp)
             }
         }
-        list.isEmpty -> item(key = "paged-empty") { Unavailable("tray", "Nothing here yet") }
+        rows.isEmpty() -> item(key = "paged-empty") { Unavailable("tray", "Nothing here yet") }
     }
 }
 

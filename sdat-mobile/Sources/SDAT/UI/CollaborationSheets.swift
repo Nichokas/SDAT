@@ -1,17 +1,29 @@
 import SwiftUI
 import UIKit
 
-/// The collection's Playlists page, with the entry to join a playlist someone shared.
+/// The collection's Playlists page, with the entries to create a playlist and to join one someone shared.
 struct CollectionPlaylistsPage: View {
     @State private var showJoin = false
+    @State private var showNew = false
     @State private var joined = 0
 
     var body: some View {
-        PagedPlaylists(title: "Playlists", makePager: { collectionPlaylists() })
+        PagedPlaylists(title: "Playlists", makePager: { collectionPlaylists() }, withCreated: true)
             .id("\(Favs.shared.revision)-\(joined)")
             .toolbar {
                 Button { showJoin = true } label: { Image(systemName: "person.2") }
                     .accessibilityLabel("Join a shared playlist")
+                Button { showNew = true } label: { Image(systemName: "plus") }
+                    .accessibilityLabel("New Playlist")
+            }
+            .sheet(isPresented: $showNew) {
+                NavigationStack {
+                    PlaylistForm(title: "New Playlist", action: "Create", draft: PlaylistDraft()) { draft in
+                        let new = try await OwnPlaylists.shared.create(draft)
+                        showNew = false
+                        Chrome.shared.push(.playlist(new.id))
+                    }
+                }
             }
             .sheet(isPresented: $showJoin) { JoinPlaylistSheet(onJoined: { joined += 1 }) }
     }

@@ -34,6 +34,18 @@ class NavigationTest {
     }
 
     @Test
+    fun aDeletedPlaylistLeavesEveryStack() {
+        val gone = Route.Playlist("1")
+        val nav = NavState()
+            .push(gone).push(Route.Album("1")).push(gone)
+            .select(AppTab.Collection)
+            .push(Route.CollectionPlaylists).push(gone)
+            .without(gone)
+        assertEquals(listOf(Route.CollectionPlaylists), nav.routes)
+        assertEquals(listOf(Route.Album("1")), nav.stackOf(AppTab.Discover).map { it.route })
+    }
+
+    @Test
     fun popAtTheRootChangesNothing() {
         val nav = NavState(tab = AppTab.Search)
         assertEquals(nav, nav.pop())

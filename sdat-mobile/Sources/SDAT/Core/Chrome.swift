@@ -54,28 +54,66 @@ final class Chrome {
 
     func push(_ r: Route) { paths[tab, default: []].append(r) }
 
+    /// Closes every open page of `r`, in whichever tab.
+    func close(_ r: Route) { paths = paths.mapValues { $0.filter { $0 != r } } }
+
     func flash(_ text: String) {
         toast = text
         Task { try? await Task.sleep(for: .seconds(1.6)); if toast == text { toast = nil } }
     }
 }
 
-/// The user's own playlists (for "Add to playlist" and to hide the star on them).
+/// The playlists the user can edit, with the changes made here.
 @MainActor @Observable
 final class OwnPlaylists {
     static let shared = OwnPlaylists()
     private(set) var list: [OwnPlaylist] = []
+    private(set) var edits = PlaylistEdits() { didSet { list = edits.applied(to: list) } }
     private var loaded = false
-    @ObservationIgnored private var generation = 0
+    /// Changes when another account signs in.
+    @ObservationIgnored private(set) var account = 0
     func ids() -> Set<String> { Set(list.map(\.id)) }
     func load(force: Bool = false) async {
         guard force || !loaded else { return }
-        let gen = generation
-        if let l = try? await ownPlaylists(), gen == generation { list = l; loaded = true }
+        let asked = account
+        if let l = try? await ownPlaylists(), asked == account { list = edits.applied(to: l); loaded = true }
     }
-    func contains(_ id: String) -> Bool { list.contains { $0.id == id } }
-    func owns(_ id: String) -> Bool { list.contains { $0.id == id && $0.owned } }
-    func reset() { generation &+= 1; list = []; loaded = false }
+    func reset() { account &+= 1; edits = PlaylistEdits(); list = []; loaded = false }
+
+    /// Runs a change for `account`; throws `CancellationError` if it is no longer the one signed in.
+    func change<T>(as account: Int, _ request: @MainActor () async throws -> T) async throws -> T {
+        guard account == self.account else { throw CancellationError() }
+        do {
+            let result = try await request()
+            guard account == self.account else { throw CancellationError() }
+            return result
+        } catch {
+            guard account == self.account else { throw CancellationError() }
+            throw error
+        }
+    }
+
+    func create(_ draft: PlaylistDraft) async throws -> OwnPlaylist {
+        let new = try await change(as: account) {
+            try await createPlaylist(name: draft.name, description: draft.changedDescription ?? "")
+        }
+        edits.create(new)
+        return new
+    }
+
+    func update(_ id: String, _ draft: PlaylistDraft) async throws {
+        try await change(as: account) {
+            try await updatePlaylist(playlistId: id, name: draft.name, description: draft.changedDescription)
+        }
+        edits.update(id, name: coreTrimmed(draft.name), description: draft.changedDescription)
+    }
+
+    func delete(_ id: String) async throws {
+        try await change(as: account) { try await deletePlaylist(playlistId: id) }
+        edits.delete(id)
+        Recents.shared.remove(playlist: id)
+        Chrome.shared.close(.playlist(id))
+    }
 }
 
 /// The user's TIDAL profile picture, cached across launches.

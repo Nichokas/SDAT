@@ -14,8 +14,10 @@ use crate::service::{self, Paginator, SearchTarget, SharedPaginator};
 use crate::cache;
 use crate::ui::components::horizontal_list::HorizontalList;
 use crate::ui::components::tracklist::{Col, TrackList};
+use crate::ui::components::playlist_edit::{self, Change};
+use crate::ui::components::reorder::Reorder;
 use crate::ui::components::{self as comp, RowTitle, media_card, tracklist_header};
-use crate::ui::dsl::{W, vstack, label, spacing, hstack, clamp, spacer};
+use crate::ui::dsl::{W, vstack, label, spacing, hstack, clamp, on_signal, spacer};
 use crate::{api, imgutil, player, secrets};
 use tonearm_core::sort::{AlbumSort, ArtistSort, Order, PlaylistSort, TrackSort};
 
@@ -302,8 +304,21 @@ mod pagination_tests {
     }
 }
 
+/// A media card centred in its place in a card page, which goes when the card is hidden.
+fn card_place(card: &gtk::Button) -> gtk::CenterBox {
+    let place = gtk::CenterBox::new();
+    place.set_center_widget(Some(card));
+    card.bind_property("visible", &place, "visible").sync_create().build();
+    place
+}
+
 /// Port of `NewPaginatedMediaCardPage`.
 async fn paginated_media_card_page<T: Clone + Send + 'static>(p: Paginator<T>, factory: fn(&T) -> gtk::Button) -> anyhow::Result<gtk::Widget> {
+    Ok(paginated_media_cards(p, factory).await?.0.upcast())
+}
+
+/// The card page and the box of its cards.
+async fn paginated_media_cards<T: Clone + Send + 'static>(p: Paginator<T>, factory: fn(&T) -> gtk::Button) -> anyhow::Result<(gtk::ScrolledWindow, adw::WrapBox)> {
     let p = service::shared(p);
     let first = service::next_page(&p).await?;
     let list = adw::WrapBox::new().vmargin(20).hmargin(40).valign(gtk::Align::Start);
@@ -311,9 +326,7 @@ async fn paginated_media_card_page<T: Clone + Send + 'static>(p: Paginator<T>, f
     list.set_justify_last_line(true);
     let add = move |list: &adw::WrapBox, items: &[T]| {
         for i in items {
-            let c = gtk::CenterBox::new();
-            c.set_center_widget(Some(&factory(i)));
-            list.append(&c);
+            list.append(&card_place(&factory(i)));
         }
     };
     // Later pages are appended a few cards per main-loop iteration to avoid jank.
@@ -362,7 +375,7 @@ async fn paginated_media_card_page<T: Clone + Send + 'static>(p: Paginator<T>, f
             }
         });
     });
-    Ok(sw.upcast())
+    Ok((sw, list))
 }
 
 /// Port of `NewPaginatedTracklistPage`. Returns the scrolled window and the list.
@@ -543,8 +556,11 @@ fn revalidate(job: cache::Job, cached: Vec<Track>, list: &TrackList) {
         let mut p = job.paginator();
         match api::run(move || p.get_all()).await {
             Ok(fresh) => {
+                // Reordering reads the list again by itself: this one may be older.
                 if !cache::same_ids(&cached, &fresh)
                     && let Some(l) = lw.upgrade()
+                    && !l.is_reorderable()
+                    && cache::same_ids(&cached, &l.tracks())
                 {
                     l.replace_all(&fresh);
                 }
@@ -634,7 +650,10 @@ async fn album(id: String) -> Response {
 
 async fn playlist(id: String) -> Response {
     let i = id.clone();
-    let tracklist = glib::spawn_future_local(paginated_tracklist_page(service::get_playlist_tracks(&id, None), std_columns(), 30, Some(cache::Job::Playlist(id.clone())), None));
+    let reorder = Reorder::new(&id);
+    let mut columns = std_columns();
+    columns.insert(0, reorder.handle_column());
+    let tracklist = glib::spawn_future_local(paginated_tracklist_page(service::get_playlist_tracks(&id, None), columns, 30, Some(cache::Job::Playlist(id.clone())), None));
     let p = match api::run(move || service::get_playlist(&i)).await {
         Ok(p) => p,
         Err(e) => return Response::from_error(tr("Playlist"), e),
@@ -644,9 +663,15 @@ async fn playlist(id: String) -> Response {
         Ok(r) => r,
         Err(e) => return Response::from_error(title, e),
     };
+    reorder.set_list(&list);
+    comp::sidebar::queue::scroll_while_dragging(&page);
     let playlist_id = id.clone();
     let weak_page = page.downgrade();
+    let reordering = Rc::downgrade(&reorder);
     list.set_click_handler(move |track, pos| {
+        if reordering.upgrade().is_some_and(|r| r.is_on()) {
+            return;
+        }
         let (id, track, weak_page) = (playlist_id.clone(), track.clone(), weak_page.clone());
         play(
             async move {
@@ -662,7 +687,7 @@ async fn playlist(id: String) -> Response {
             "An error occurred while playing the playlist",
         );
     });
-    let (i1, i2) = (id.clone(), id);
+    let (i1, i2, r) = (id.clone(), id, Rc::clone(&reorder));
     let header = tracklist_header::playlist(
         &p,
         move || {
@@ -673,11 +698,12 @@ async fn playlist(id: String) -> Response {
             let i = i2.clone();
             play(async move { player::play_playlist(&i, true).await }, tr("An error occurred while playing the playlist"), "An error occurred while playing the playlist");
         },
+        move || r.start(),
     )
     .hmargin(40);
     page.set_vexpand(true);
     page.set_margin_top(20);
-    Response::new(title, vstack(&[&comp::main_content(&header), page.upcast_ref()]))
+    Response::new(title, vstack(&[&comp::main_content(&header), reorder.banner().upcast_ref(), page.upcast_ref()]))
 }
 
 async fn artist(id: String) -> Response {
@@ -1064,6 +1090,11 @@ async fn my_collection() -> Response {
     for p in pl.included.playlists(&pl.data) {
         playlists.append(&media_card::playlist(&model::playlist_from_openapi(&p)));
     }
+    on_signal(playlist_edit::changes(), &playlists.container, |cards, change| {
+        if let Change::Created(p) = change {
+            cards.prepend(&media_card::playlist(p));
+        }
+    });
     let tracks = TrackList::new(std_columns());
     for t in tr_.included.tracks(&tr_.data) {
         tracks.add_track(model::track_from_openapi(&t));
@@ -1115,10 +1146,25 @@ async fn my_playlists() -> Response {
     if let Some(r) = collection_auth() {
         return r;
     }
-    match paginated_media_card_page(service::user_collection_playlists("me", Order::default()), media_card::playlist).await {
-        Ok(v) => Response::new(tr("My Playlists"), v),
-        Err(e) => Response::from_error(tr("My Playlists"), e),
-    }
+    let (page, cards) = match paginated_media_cards(service::user_collection_playlists("me", Order::default()), media_card::playlist).await {
+        Ok(v) => v,
+        Err(e) => return Response::from_error(tr("My Playlists"), e),
+    };
+    on_signal(playlist_edit::changes(), &cards, |cards, change| {
+        if let Change::Created(p) = change {
+            cards.prepend(&card_place(&media_card::playlist(p)));
+        }
+    });
+    let title = label(&tr("Playlists")).class("title-2").halign(gtk::Align::Start).hexp(true);
+    let new = gtk::Button::builder().child(&adw::ButtonContent::builder().icon_name("plus-symbolic").label(tr("New Playlist")).build()).build();
+    new.connect_clicked(|_| {
+        if let Some(window) = crate::ui::window::window() {
+            playlist_edit::present_new(&window, "", |created| router::navigate(&created.info.route()));
+        }
+    });
+    let header = hstack(&[title.upcast_ref(), new.upcast_ref()]).hmargin(50).mtop(20);
+    page.set_vexpand(true);
+    Response::new(tr("My Playlists"), vstack(&[&comp::main_content(&header), page.upcast_ref()]))
 }
 
 async fn my_tracks() -> Response {

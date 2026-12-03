@@ -56,6 +56,11 @@ pub fn account_changing() -> bool {
     ACCOUNT_CHANGING.get()
 }
 
+/// Whether the app still belongs to the account it belonged to at `generation`.
+pub fn session_is(generation: u64) -> bool {
+    !account_changing() && secrets::session_generation() == generation
+}
+
 pub fn window() -> Option<adw::ApplicationWindow> {
     WINDOW.with(|w| w.borrow().clone())
 }
@@ -251,9 +256,8 @@ fn build(app: &adw::Application, window: &adw::ApplicationWindow) -> gtk::Widget
     let toasts = adw::ToastOverlay::new();
     toasts.set_child(Some(&mv));
     on_signal(player::toasts(), &toasts, |o, title| {
-        let t = adw::Toast::new(title);
-        t.set_timeout(3);
-        o.add_toast(t);
+        // Names and error texts may hold what Pango reads as markup.
+        o.add_toast(adw::Toast::builder().title(title).use_markup(false).timeout(3).build());
     });
     TOASTS.set(Some(toasts.clone()));
     toasts.upcast()
@@ -663,13 +667,12 @@ fn install_actions(app: &adw::Application, window: &adw::ApplicationWindow) {
         }
     }));
     accel(app, "win.player.repeat", &[p("r")]);
-    let add = gio::SimpleAction::new("playlist.add-track", Some(&<(String, String)>::static_variant_type()));
-    add.connect_activate(|_, v| {
-        if let Some((playlist, track)) = v.and_then(glib::Variant::get::<(String, String)>) {
-            crate::ui::components::add_to_playlist::add(playlist, track);
+    let ww = wa.clone();
+    window.add_action(&with_string("playlist.add-track", move |track| {
+        if let Some(w) = ww() {
+            crate::ui::components::add_to_playlist::present(&w, &track);
         }
-    });
-    window.add_action(&add);
+    }));
     window.add_action(&with_string("player.queue-track", queue_track));
     window.add_action(&with_string("player.queue", |p| queue_param(&p, false)));
     window.add_action(&with_string("player.play-next-track", |id| queue_param(&format!("track/{id}"), true)));
@@ -1256,6 +1259,15 @@ pub(crate) async fn lastfm_configure(window: Option<adw::ApplicationWindow>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_is_only_for_the_account_that_asked() {
+        assert!(!session_is(u64::MAX), "another session");
+        let asked = secrets::session_generation();
+        ACCOUNT_CHANGING.set(true);
+        assert!(!session_is(asked), "an account change is running");
+        ACCOUNT_CHANGING.set(false);
+    }
 
     #[test]
     fn overlapping_account_change_reports_that_the_first_is_still_running() {

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
@@ -24,6 +25,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -37,6 +39,7 @@ import com.nichokas.sdat.core.Live
 import com.nichokas.sdat.core.Route
 import com.nichokas.sdat.ui.kit.Button
 import com.nichokas.sdat.ui.kit.ButtonSize
+import com.nichokas.sdat.ui.kit.Emphasis
 import com.nichokas.sdat.ui.kit.IconButton
 import com.nichokas.sdat.ui.kit.MenuAction
 import com.nichokas.sdat.ui.kit.PopupMenu
@@ -61,7 +64,10 @@ fun LoadFailed(message: String, onRetry: () -> Unit) {
     }
 }
 
-/** Album and playlist page: artwork, title, subtitle, Play and Shuffle, the tracks and a footer. */
+/**
+ * Album and playlist page: artwork, title, subtitle, Play and Shuffle, the tracks and a footer. While [reorder] is
+ * set, its rows replace the tracks and [onReordered] ends it.
+ */
 @Composable
 fun DetailPage(
     title: String,
@@ -79,23 +85,34 @@ fun DetailPage(
     onRetry: (() -> Unit)? = null,
     paginationError: String? = null,
     onRetryMore: (() -> Unit)? = null,
-    onCollaborators: (() -> Unit)? = null,
+    menu: List<MenuAction> = emptyList(),
+    reorder: ReorderRows? = null,
+    onReordered: () -> Unit = {},
 ) {
     val player = LocalTrackPlayer.current
     val fav = favourite?.let { (kind, id) -> Fav(kind, id) }
     LaunchedEffect(fav) { fav?.let { Favs.check(it) } }
     val isFav = fav?.let(Favs::known) ?: false
     val toggleFav: () -> Unit = { fav?.let { Favs.set(it, !isFav) } }
+    val listState = rememberLazyListState()
+    val reorderState = remember(listState) { ReorderState(listState) }
     SdatPage(
         title = title,
+        listState = listState,
         onBack = Chrome::pop,
+        listModifier = if (reorder == null) Modifier else Modifier.reorder(reorderState, listOf(reorder), 0.dp, LocalLayoutDirection.current),
+        overlay = { ReorderOverlay(reorderState) { ReorderRowContent(it) } },
         actions = {
+            if (reorder != null) {
+                Button(onReordered, emphasis = Emphasis.Prominent, size = ButtonSize.Medium) { Text("Done") }
+                return@SdatPage
+            }
             if (favourite != null) {
                 IconButton(toggleFav) {
                     SdatIcon(if (isFav) "checkmark" else "plus", if (isFav) "Remove from Collection" else "Add to Collection", size = 20.dp)
                 }
             }
-            val menu = buildList {
+            val items = buildList {
                 // An empty list queues nothing, so it offers nothing to confirm.
                 if (tracks.isNotEmpty()) {
                     add(MenuAction("Play Next", "text.line.first.and.arrowtriangle.forward", onClick = {
@@ -109,9 +126,9 @@ fun DetailPage(
                 if (favourite != null) {
                     add(MenuAction(if (isFav) "Remove from Collection" else "Add to Collection", if (isFav) "star.slash" else "star", separatorBefore = isNotEmpty(), onClick = toggleFav))
                 }
-                if (onCollaborators != null) add(MenuAction("Collaborators", "person.2", separatorBefore = isNotEmpty(), onClick = onCollaborators))
+                menu.forEachIndexed { i, action -> add(if (i == 0) action.copy(separatorBefore = isNotEmpty()) else action) }
             }
-            if (menu.isNotEmpty()) DetailMenu(title, menu)
+            if (items.isNotEmpty()) DetailMenu(title, items)
         },
     ) {
         item(key = "header") {
@@ -142,7 +159,8 @@ fun DetailPage(
                 }
             }
         }
-        trackItems(tracks, source = title, showCover = !numbered, numbered = numbered, ownPlaylistId = ownPlaylistId, onRemoved = onRemoved)
+        if (reorder != null) reorderItems(reorder, reorderState)
+        else trackItems(tracks, source = title, showCover = !numbered, numbered = numbered, ownPlaylistId = ownPlaylistId, onRemoved = onRemoved)
         if (loadingMore) {
             item(key = "loading") {
                 Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {

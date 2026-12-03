@@ -41,6 +41,9 @@ data class NavState(
 
     fun pop() = if (inDetail) copy(stacks = stacks + (tab to stack.dropLast(1))) else this
 
+    /** Takes every page of [route] off every stack. */
+    fun without(route: Route) = copy(stacks = stacks.mapValues { (_, stack) -> stack.filterNot { it.route == route } })
+
     /** Re-selecting the current tab returns it to its root, as on iOS; another tab keeps its stack. */
     fun select(tab: AppTab) = if (tab == this.tab) copy(stacks = stacks - tab) else copy(tab = tab)
 

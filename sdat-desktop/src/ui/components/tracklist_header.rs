@@ -1,4 +1,7 @@
 //! Port of `components/tracklist_header`.
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use adw::prelude::*;
 use gtk::{gdk, gio, pango};
 
@@ -6,7 +9,9 @@ use crate::i18n::{tr, trn};
 use crate::model::{format_duration, Album, Artist, PlaybackSource, Playlist};
 use crate::signals::State;
 use crate::state;
-use crate::ui::dsl::{W, on_state, spacing, hstack, label, vstack};
+use crate::ui::components::add_to_playlist::{self, Access};
+use crate::ui::components::playlist_edit::{self, Change};
+use crate::ui::dsl::{W, on_signal, on_state, spacing, hstack, label, vstack};
 use crate::{global_signal, imgutil, player};
 
 global_signal!(fn controls_available() -> State<bool> = {
@@ -121,12 +126,16 @@ fn layout_mobile(description: &str) -> adw::Layout {
     l
 }
 
-fn template(cover: crate::model::Cover, title: &str, subtitle: &str, description: &str, controls: &gtk::Box, secondary: &gtk::Box) -> gtk::Widget {
-    let layout = adw::MultiLayoutView::new();
-    layout.set_child("cover", &cover_widget(cover));
+fn title_label(title: &str) -> gtk::Label {
     let t = label(title).class("title-2").halign(gtk::Align::Start);
     t.set_ellipsize(pango::EllipsizeMode::End);
-    layout.set_child("title", &t);
+    t
+}
+
+fn template(cover: crate::model::Cover, title: &gtk::Label, subtitle: &str, description: &str, controls: &gtk::Box, secondary: &gtk::Box) -> gtk::Widget {
+    let layout = adw::MultiLayoutView::new();
+    layout.set_child("cover", &cover_widget(cover));
+    layout.set_child("title", title);
     let s = label(subtitle).class("heading").class("dimmed").halign(gtk::Align::Start);
     s.set_ellipsize(pango::EllipsizeMode::End);
     layout.set_child("subtitle", &s);
@@ -158,29 +167,89 @@ fn queue_menu(label: &str, target: &str) -> gtk::PopoverMenu {
     gtk::PopoverMenu::from_model(Some(&queue_model(label, target)))
 }
 
-/// Adds "Collaborators…" to a playlist's menu once the user's playlists show they can edit it.
-fn add_collaborators_item(model: &gio::Menu, popover: &gtk::PopoverMenu, playlist: &Playlist) {
-    if playlist.info.is_mix() {
-        return;
+/// What the menu of a playlist has besides the queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EditItem {
+    Details,
+    Reorder,
+    Collaborators,
+    Delete,
+}
+
+fn edit_items(is_mix: bool, access: Option<Access>) -> &'static [EditItem] {
+    match access {
+        Some(Access::Owned) if !is_mix => &[EditItem::Details, EditItem::Reorder, EditItem::Collaborators, EditItem::Delete],
+        Some(Access::Joined) if !is_mix => &[EditItem::Reorder, EditItem::Collaborators],
+        _ => &[],
     }
-    let section = gio::Menu::new();
-    model.append_section(None, &section);
-    let open = gio::SimpleAction::new("open", None);
-    let shown = playlist.clone();
-    open.connect_activate(move |_, _| {
-        if let Some(window) = crate::ui::window::window() {
-            super::collaborators::present(&window, &shown);
+}
+
+impl EditItem {
+    fn label(self) -> String {
+        match self {
+            EditItem::Details => tr("Edit Details…"),
+            EditItem::Reorder => tr("Reorder Tracks"),
+            EditItem::Collaborators => tr("Collaborators…"),
+            EditItem::Delete => tr("Delete Playlist…"),
         }
-    });
+    }
+
+    fn action(self) -> &'static str {
+        match self {
+            EditItem::Details => "details",
+            EditItem::Reorder => "reorder",
+            EditItem::Collaborators => "collaborators",
+            EditItem::Delete => "delete",
+        }
+    }
+}
+
+/// Adds what the user may do to a playlist to its menu, once their playlists show what that is.
+fn add_edit_items(model: &gio::Menu, popover: &gtk::PopoverMenu, playlist: &Rc<RefCell<Playlist>>, reorder: impl Fn() + 'static) {
     let group = gio::SimpleActionGroup::new();
-    group.add_action(&open);
-    popover.insert_action_group("collaborators", Some(&group));
-    let section = section.downgrade();
-    super::add_to_playlist::when_editable(&playlist.info.id, move |editable| {
-        if editable && let Some(section) = section.upgrade() {
-            section.append(Some(&tr("Collaborators…")), Some("collaborators.open"));
+    let reorder = Rc::new(reorder);
+    for item in [EditItem::Details, EditItem::Reorder, EditItem::Collaborators, EditItem::Delete] {
+        let action = gio::SimpleAction::new(item.action(), None);
+        let (playlist, reorder) = (Rc::clone(playlist), Rc::clone(&reorder));
+        action.connect_activate(move |_, _| {
+            let Some(window) = crate::ui::window::window() else { return };
+            let playlist = playlist.borrow().clone();
+            match item {
+                EditItem::Details => playlist_edit::present_edit(&window, &playlist),
+                EditItem::Reorder => reorder(),
+                EditItem::Collaborators => super::collaborators::present(&window, &playlist),
+                EditItem::Delete => playlist_edit::present_delete(&window, &playlist),
+            }
+        });
+        group.add_action(&action);
+    }
+    popover.insert_action_group("playlist", Some(&group));
+    let (edit, delete) = (gio::Menu::new(), gio::Menu::new());
+    model.append_section(None, &edit);
+    model.append_section(None, &delete);
+    let (edit, delete) = (edit.downgrade(), delete.downgrade());
+    let (id, is_mix) = (playlist.borrow().info.id.clone(), playlist.borrow().info.is_mix());
+    add_to_playlist::with_access(&id, move |access| {
+        let (Some(edit), Some(delete)) = (edit.upgrade(), delete.upgrade()) else { return };
+        for item in edit_items(is_mix, access) {
+            let section = if *item == EditItem::Delete { &delete } else { &edit };
+            section.append(Some(&item.label()), Some(&format!("playlist.{}", item.action())));
         }
     });
+}
+
+/// Right-clicking `header` opens its More menu.
+fn open_on_right_click(header: &gtk::Widget, popover: &gtk::PopoverMenu) {
+    let click = gtk::GestureClick::new();
+    click.set_button(gdk::BUTTON_SECONDARY);
+    let popover = popover.downgrade();
+    click.connect_pressed(move |g, _, _, _| {
+        if let Some(popover) = popover.upgrade() {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            popover.popup();
+        }
+    });
+    header.add_controller(click);
 }
 
 fn year(d: Option<String>) -> String {
@@ -212,7 +281,7 @@ pub fn album(a: &Album, play: impl Fn() + 'static, shuffle: impl Fn() + 'static)
     let desc = trn("%d Track (%s)", "%d Tracks (%s)", a.count, &[&a.count, &format_duration(a.info.duration)]);
     template(
         a.info.cover(154),
-        &a.info.title,
+        &title_label(&a.info.title),
         &format!("{release} • {artists}"),
         &format!("\n{desc}\n"),
         &controls(play, shuffle),
@@ -224,15 +293,15 @@ pub fn artist(a: &Artist, play: impl Fn() + 'static, shuffle: impl Fn() + 'stati
     let fav = super::favourite_button::favourite_button(&state::ARTISTS, &a.info.id);
     let fans = trn("%d Fan", "%d Fans", a.follower_count, &[&a.follower_count]);
     let popover = queue_menu(&tr("Add Top Tracks to Queue"), &format!("artist/{}", a.info.id));
-    template(a.info.cover(154), a.info.title(), &fans, &a.description, &controls(play, shuffle), &secondary(a.info.url(), &popover, vec![fav.upcast()]))
+    template(a.info.cover(154), &title_label(a.info.title()), &fans, &a.description, &controls(play, shuffle), &secondary(a.info.url(), &popover, vec![fav.upcast()]))
 }
 
 pub fn collection(src: &PlaybackSource, play: impl Fn() + 'static, shuffle: impl Fn() + 'static) -> gtk::Widget {
     let popover = queue_menu(&tr("Add My Tracks to Queue"), "my_collection/tracks");
-    template(src.cover(154), &src.title(), &tr("My Collection"), "", &controls(play, shuffle), &secondary(src.url(), &popover, vec![]))
+    template(src.cover(154), &title_label(&src.title()), &tr("My Collection"), "", &controls(play, shuffle), &secondary(src.url(), &popover, vec![]))
 }
 
-pub fn playlist(p: &Playlist, play: impl Fn() + 'static, shuffle: impl Fn() + 'static) -> gtk::Widget {
+pub fn playlist(p: &Playlist, play: impl Fn() + 'static, shuffle: impl Fn() + 'static, reorder: impl Fn() + 'static) -> gtk::Widget {
     let cache = if p.info.is_mix() { &state::MIXES } else { &state::PLAYLISTS };
     let fav = super::favourite_button::favourite_button(cache, &p.info.id);
     let release = year(p.info.created_at.map(|d| d.format("%Y").to_string()));
@@ -242,15 +311,51 @@ pub fn playlist(p: &Playlist, play: impl Fn() + 'static, shuffle: impl Fn() + 's
     } else {
         format!("{} Track ({})", p.count, format_duration(p.info.duration))
     };
+    let title = title_label(&p.info.title);
+    let shown = Rc::new(RefCell::new(p.clone()));
+    let s = Rc::clone(&shown);
+    on_signal(playlist_edit::changes(), &title, move |title, change| {
+        let info = &mut s.borrow_mut().info;
+        if let Change::Edited { id, name, description } = change
+            && *id == info.id
+        {
+            title.set_label(name);
+            info.title.clone_from(name);
+            if let Some(description) = description {
+                info.description.clone_from(description);
+            }
+        }
+    });
     let model = queue_model(&tr("Add Playlist to Queue"), &format!("playlist/{}", p.info.id));
     let popover = gtk::PopoverMenu::from_model(Some(&model));
-    add_collaborators_item(&model, &popover, p);
-    template(
+    add_edit_items(&model, &popover, &shown, reorder);
+    let header = template(
         p.info.cover(154),
-        &p.info.title,
+        &title,
         &format!("{release} • {creator}"),
         &format!("\n{desc}\n"),
         &controls(play, shuffle),
         &secondary(p.info.url(), &popover, vec![fav.upcast()]),
-    )
+    );
+    open_on_right_click(&header, &popover);
+    header
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_owner_may_edit_or_delete_a_playlist() {
+        assert_eq!(edit_items(false, Some(Access::Owned)), [EditItem::Details, EditItem::Reorder, EditItem::Collaborators, EditItem::Delete]);
+        assert_eq!(edit_items(false, Some(Access::Joined)), [EditItem::Reorder, EditItem::Collaborators]);
+        assert_eq!(edit_items(false, None), []);
+    }
+
+    #[test]
+    fn a_mix_is_never_edited() {
+        for access in [None, Some(Access::Owned), Some(Access::Joined)] {
+            assert_eq!(edit_items(true, access), []);
+        }
+    }
 }

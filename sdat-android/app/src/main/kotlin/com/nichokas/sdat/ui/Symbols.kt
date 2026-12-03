@@ -46,6 +46,7 @@ val symbols: Map<String, String> = mapOf(
     "music.note.house.fill" to "library_music",
     "music.note.list" to "queue_music",
     "pause.fill" to "pause",
+    "pencil" to "edit",
     "person.2" to "group",
     "person.badge.plus" to "person_add",
     "play.fill" to "play_arrow",

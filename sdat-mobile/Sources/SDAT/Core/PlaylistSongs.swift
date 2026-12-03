@@ -1,0 +1,98 @@
+import Foundation
+import Observation
+
+/// The songs of a playlist page. Its moves keep going to TIDAL after the page closes.
+@MainActor @Observable
+final class PlaylistSongs {
+    private(set) var order = SongOrder()
+    private(set) var loading = false
+    /// No more pages to ask for.
+    private(set) var finished = false
+    /// Every song is in, so a move has the whole list to land in.
+    private(set) var complete = false
+    private(set) var error: String?
+    private let id: String
+    private let account = OwnPlaylists.shared.account
+    @ObservationIgnored private var pager: TrackPager?
+    @ObservationIgnored private var fetched = 0
+    /// The songs loaded again after a failed move; they replace the list once all are in.
+    @ObservationIgnored private var reloaded: [Track]?
+    /// The moves being sent, by playlist: the same playlist opened again must not load the order before them.
+    private static var sending: [String: Task<Void, Never>] = [:]
+
+    init(id: String) { self.id = id }
+
+    var saving: Bool { !order.waiting.isEmpty }
+
+    func load() async {
+        guard !loading, !finished, error == nil else { return }
+        loading = true
+        defer { loading = false }
+        // A reload is part of sending.
+        if reloaded == nil { await Self.sending[id]?.value }
+        let pager = self.pager ?? playlistTracks(id: id)
+        self.pager = pager
+        do {
+            while !Task.isCancelled {
+                guard let page = try await pager.nextPage() else {
+                    finish(complete: true)
+                    return
+                }
+                if reloaded != nil { reloaded? += page } else { order.append(page) }
+                fetched += page.count
+                if fetched >= 5000 {
+                    finish(complete: false)
+                    return
+                }
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            self.error = friendlyMessage(error)
+        }
+    }
+
+    func clearError() { error = nil }
+
+    func remove(_ itemId: String) {
+        order.remove(itemId)
+        reloaded?.removeAll { $0.playlistItemId == itemId }
+    }
+
+    func move(from: IndexSet, to: Int) {
+        let idle = !saving
+        guard complete, let from = from.first, order.move(from: from, to: to), idle else { return }
+        Self.sending[id] = Task { await send() }
+    }
+
+    private func finish(complete: Bool) {
+        if let reloaded { order = SongOrder(reloaded) }
+        reloaded = nil
+        finished = true
+        self.complete = complete
+    }
+
+    /// One at a time, in order: a move names its place in the list the one before it left.
+    private func send() async {
+        while let move = order.waiting.first {
+            do {
+                try await OwnPlaylists.shared.change(as: account) {
+                    try await moveInPlaylist(playlistId: id, trackId: move.trackId, itemId: move.itemId, beforeItemId: move.before)
+                }
+                order.confirm()
+            } catch {
+                order.rollBack()
+                if error is CancellationError { return }
+                Chrome.shared.flash("Song not moved. \(playlistMessage(error))")
+                // Loaded again, since TIDAL can have made a move whose answer was lost.
+                complete = false
+                finished = false
+                fetched = 0
+                pager = nil
+                reloaded = []
+                await load()
+                return
+            }
+        }
+    }
+}

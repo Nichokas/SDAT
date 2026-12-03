@@ -18,7 +18,9 @@ const val RECENTS_CAP = 100
 
 /** [item] first, without its earlier entry, keeping the newest [RECENTS_CAP]. */
 fun List<LocalRecent>.opened(item: LocalRecent): List<LocalRecent> =
-    (listOf(item) + filterNot { it.kind == item.kind && it.id == item.id }).take(RECENTS_CAP)
+    (listOf(item) + without(item.kind, item.id)).take(RECENTS_CAP)
+
+fun List<LocalRecent>.without(kind: LocalRecent.Kind, id: String): List<LocalRecent> = filterNot { it.kind == kind && it.id == id }
 
 /** The recents file. Blocking. */
 class RecentsStore(private val file: File) {
@@ -95,8 +97,11 @@ object Recents {
         store = RecentsStore(file).also { items = it.load() }
     }
 
-    fun add(item: LocalRecent) {
-        val next = items.opened(item)
+    fun add(item: LocalRecent) = keep(items.opened(item))
+
+    fun remove(kind: LocalRecent.Kind, id: String) = keep(items.without(kind, id))
+
+    private fun keep(next: List<LocalRecent>) {
         items = next
         val s = store ?: return
         val gen = generation
