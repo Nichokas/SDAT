@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -37,15 +38,20 @@ import com.nichokas.sdat.core.ArtistCache
 import com.nichokas.sdat.core.Chrome
 import com.nichokas.sdat.core.PagedLoader
 import com.nichokas.sdat.core.Route
+import com.nichokas.sdat.core.Sort
+import com.nichokas.sdat.core.SortChoice
 import com.nichokas.sdat.core.artistLine
+import com.nichokas.sdat.core.genreChips
 import com.nichokas.sdat.core.year
 import com.nichokas.sdat.ui.kit.Button
 import com.nichokas.sdat.ui.kit.ButtonSize
 import com.nichokas.sdat.ui.kit.Emphasis
+import com.nichokas.sdat.ui.kit.MenuAction
 import com.nichokas.sdat.ui.kit.SdatTheme
 import com.nichokas.sdat.ui.kit.SdatType
 import uniffi.tonearm_ffi.Album
 import uniffi.tonearm_ffi.ArtistRef
+import uniffi.tonearm_ffi.GenreCount
 import uniffi.tonearm_ffi.Playlist
 import uniffi.tonearm_ffi.Track
 
@@ -236,16 +242,15 @@ internal fun RowScope.ReorderRowContent(track: Track, movable: Boolean = true) {
 
 /**
  * The iOS infinite list: rows, then a spinner that loads the next page, an error with Retry, or the empty state.
- * [key] must stay unique across the list's items. [shown] can add rows on top of the loaded ones and hide some.
+ * [key] must stay unique across the list's items. [rows] can have others on top of the loaded ones and leave some out.
  */
 fun <T> LazyListScope.paged(
-    loader: PagedLoader<T>,
+    loader: PagedLoader<*>,
+    rows: List<T>,
     key: (T) -> Any,
-    shown: (List<T>) -> List<T> = { it },
     row: @Composable (items: List<T>, index: Int) -> Unit,
 ) {
     val list = loader.list
-    val rows = shown(list.items)
     itemsIndexed(rows, key = { i, t -> "${key(t)}#$i" }) { i, _ ->
         LaunchedEffect(i, list.items.size, rows.size) { if (list.wantsMore(i + list.items.size - rows.size)) loader.more() }
         if (i > 0) BrowseRowDivider()
@@ -270,18 +275,55 @@ fun <T> LazyListScope.paged(
     }
 }
 
-/** iOS PagedTracks: Play and Shuffle over the tracks loaded so far, then the paged rows. */
-fun LazyListScope.pagedTracks(loader: PagedLoader<Track>, source: String) {
-    val loaded = loader.list.items
-    if (loaded.isNotEmpty()) {
+/** iOS PagedTracks: Play and Shuffle over the [tracks] loaded so far, then the paged rows. */
+fun LazyListScope.pagedTracks(loader: PagedLoader<*>, tracks: List<Track>, source: String) {
+    if (tracks.isNotEmpty()) {
         item(key = "paged-play") {
             val player = LocalTrackPlayer.current
             PlayShuffleButtons(
-                play = { player.playInOrder(loaded, source) },
-                shuffle = { player.playShuffled(loaded, source) },
+                play = { player.playInOrder(tracks, source) },
+                shuffle = { player.playShuffled(tracks, source) },
                 modifier = Modifier.padding(horizontal = ListGutter, vertical = 8.dp),
             )
         }
     }
-    paged(loader, { it.id }) { items, i -> TrackItem(items, i, source) }
+    paged(loader, tracks, { it.id }) { items, i -> TrackItem(items, i, source) }
+}
+
+/** Shows one of [genres]; tapping the [chosen] one again shows them all. Takes no room without genres. */
+@Composable
+fun GenreChips(genres: List<GenreCount>, chosen: GenreCount?, onChoose: (GenreCount?) -> Unit) {
+    val list = rememberLazyListState()
+    val chips = genreChips(genres, chosen)
+    if (chips.isEmpty()) return
+    LazyRow(
+        Modifier.fillMaxWidth(),
+        state = list,
+        contentPadding = PaddingValues(horizontal = ListGutter, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items(chips, key = { it.id }) { genre ->
+            val on = genre.id == chosen?.id
+            Chip(genre.name, selected = on) {
+                onChoose(genre.takeUnless { on })
+                // It moves to the front.
+                list.requestScrollToItem(0)
+            }
+        }
+    }
+}
+
+/** A menu of [choices] to sort a list by, after [first]. */
+@Composable
+fun <K> SortButton(choices: List<SortChoice<K>>, sort: Sort<K>?, first: List<MenuAction> = emptyList(), onSort: (Sort<K>) -> Unit) {
+    val rows = choices.map { choice ->
+        val current = sort?.takeIf { it.by == choice.by }
+        MenuAction(
+            choice.label,
+            "checkmark".takeIf { current != null },
+            subtitle = current?.let { choice.values.label(it.direction) },
+            onClick = { onSort(choice.picked(sort)) },
+        )
+    }
+    DetailMenu("Sort by", first + rows, symbol = "arrow.up.arrow.down", label = "Sort")
 }

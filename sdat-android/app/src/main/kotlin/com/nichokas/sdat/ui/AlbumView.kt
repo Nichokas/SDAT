@@ -1,5 +1,6 @@
 package com.nichokas.sdat.ui
 
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -19,6 +20,7 @@ import com.nichokas.sdat.core.Recents
 import com.nichokas.sdat.core.Route
 import com.nichokas.sdat.core.SongMove
 import com.nichokas.sdat.core.SongMover
+import com.nichokas.sdat.core.Sort
 import com.nichokas.sdat.core.TIMED_OUT
 import com.nichokas.sdat.core.artistLine
 import com.nichokas.sdat.core.friendlyMessage
@@ -27,9 +29,11 @@ import com.nichokas.sdat.core.mosaicCovers
 import com.nichokas.sdat.core.pageThrough
 import com.nichokas.sdat.core.playlistActions
 import com.nichokas.sdat.core.playlistFavourite
+import com.nichokas.sdat.core.songChoices
 import com.nichokas.sdat.core.year
 import com.nichokas.sdat.ui.kit.MenuAction
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.async
@@ -43,7 +47,9 @@ import uniffi.tonearm_ffi.AlbumDetail
 import uniffi.tonearm_ffi.FavouriteKind
 import uniffi.tonearm_ffi.Playlist
 import uniffi.tonearm_ffi.Track
+import uniffi.tonearm_ffi.TrackOrder
 import uniffi.tonearm_ffi.TrackPager
+import uniffi.tonearm_ffi.TrackSort
 import uniffi.tonearm_ffi.album
 import uniffi.tonearm_ffi.moveInPlaylist
 import uniffi.tonearm_ffi.playlist
@@ -121,7 +127,7 @@ fun AlbumView(id: String) {
     }
 }
 
-private data class PlaylistPage(
+internal data class PlaylistPage(
     val playlist: Playlist,
     val loadingMore: Boolean = true,
     val paginationError: String? = null,
@@ -136,8 +142,15 @@ private val songMoves = mutableMapOf<String, Mutex>()
  * A playlist page's data. Its pages keep streaming in while another page is pushed over it, and stop once it is
  * popped.
  */
-private class PlaylistModel(private val id: String) : AutoCloseable {
-    private val scope = MainScope()
+internal class PlaylistModel(
+    private val id: String,
+    private val scope: CoroutineScope = MainScope(),
+    private val moveScope: CoroutineScope = Chrome.actionScope,
+    private val header: suspend () -> Playlist = { playlist(id) },
+    private val open: (TrackOrder?) -> TrackPager = { playlistTracks(id, it) },
+    private val sendMove: suspend (SongMove) -> Unit = { moveInPlaylist(id, it.trackId, it.itemId, it.before) },
+    private val loadOwn: suspend () -> Unit = { OwnPlaylists.load() },
+) : AutoCloseable {
     private val session = OwnPlaylists.session
     private val moves = songMoves.getOrPut(id) { Mutex() }
     private var job: Job? = null
@@ -145,31 +158,43 @@ private class PlaylistModel(private val id: String) : AutoCloseable {
     private var tracksFetched = 0
     private var closed = false
 
-    /** Its moves outlive the page: leaving it right after a drag must not lose the drag. */
-    val mover = SongMover(Chrome.actionScope, ::send, ::reload, Chrome::flash, moves)
+    /** Null for the playlist's own order. */
+    var sort by mutableStateOf<Sort<TrackSort>?>(null)
+        private set
+
+    /** A new one for each order. Its moves outlive it: leaving the list right after a drag must not lose the drag. */
+    var mover by mutableStateOf(newMover())
+        private set
     var state by mutableStateOf<PageLoad<PlaylistPage>>(PageLoad.Loading)
         private set
+
+    /** Songs can only be moved in the playlist's own order. */
+    val canReorder get() = sort == null && (state as? PageLoad.Ready)?.value?.complete == true && !mover.stale && mover.songs.shown.size > 1
+
+    private var lastInOwnOrder = emptyList<Track>()
+
+    /** The songs of the artwork, which doesn't change with the order. */
+    val artwork get() = mover.songs.shown.takeIf { sort == null && it.isNotEmpty() } ?: lastInOwnOrder
 
     /** Starts loading unless a load is running or done. */
     fun load() {
         if (job?.isActive == true || state is PageLoad.Ready) return
         state = PageLoad.Loading
         // Kept out of the job: the ownership lookup has no deadline and must not hold off a Retry.
-        scope.launch { OwnPlaylists.load() }
+        scope.launch { loadOwn() }
         job = scope.launch {
-            if (withTimeoutOrNull(PLAYLIST_DEADLINE_MS) { moves.withLock { } } == null) {
+            val currentPager = openPager()
+            if (currentPager == null) {
                 state = PageLoad.Failed(TIMED_OUT)
                 return@launch
             }
-            val currentPager = playlistTracks(id)
-            pager = currentPager
-            when (val first = loadPlaylist(id, currentPager)) {
+            when (val first = loadPlaylist(header, currentPager)) {
                 is PageLoad.Ready -> {
                     val (header, songs) = first.value
                     mover.songs = PlaylistSongs(songs)
                     tracksFetched = songs.size
                     state = PageLoad.Ready(PlaylistPage(header))
-                    loadMore(currentPager)
+                    loadMore()
                 }
                 is PageLoad.Failed -> {
                     state = first
@@ -180,21 +205,46 @@ private class PlaylistModel(private val id: String) : AutoCloseable {
         }
     }
 
-    fun retryMore() {
-        val currentPager = pager ?: return
-        if (job?.isActive == true || (state as? PageLoad.Ready)?.value?.paginationError == null) return
-        job = scope.launch { loadMore(currentPager) }
+    /** Starts over from the first page of another order. */
+    fun sort(by: Sort<TrackSort>?) {
+        if (by == sort) return
+        job?.cancel()
+        closePager()
+        lastInOwnOrder = artwork
+        sort = by
+        mover = newMover()
+        tracksFetched = 0
+        state = state.mapReady { PlaylistPage(it.playlist) }
+        job = scope.launch { loadMore() }
     }
 
-    private suspend fun loadMore(currentPager: TrackPager) {
+    /** Null when the moves the own order waits for take too long. */
+    private suspend fun openPager(): TrackPager? {
+        if (sort == null && withTimeoutOrNull(PLAYLIST_DEADLINE_MS) { moves.withLock { } } == null) return null
+        return open(sort?.let { TrackOrder(it.by, it.direction) }).also { pager = it }
+    }
+
+    private fun newMover() = SongMover(moveScope, ::send, ::reload, Chrome::flash, moves)
+
+    fun retryMore() {
+        if (job?.isActive == true || (state as? PageLoad.Ready)?.value?.paginationError == null) return
+        job = scope.launch { loadMore() }
+    }
+
+    private suspend fun loadMore() {
         state = state.mapReady { it.copy(loadingMore = true, paginationError = null) }
         var complete = false
         val error = try {
-            complete = pageThrough(tracksFetched, PLAYLIST_CAP, currentPager::nextPage) { page ->
-                tracksFetched += page.size
-                mover.songs = mover.songs.loaded(page)
+            val currentPager = pager ?: openPager()
+            if (currentPager == null) {
+                TIMED_OUT
+            } else {
+                complete = pageThrough(tracksFetched, PLAYLIST_CAP, currentPager::nextPage) { page ->
+                    tracksFetched += page.size
+                    mover.songs = mover.songs.loaded(page)
+                }
+                null
             }
-            null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -211,15 +261,15 @@ private class PlaylistModel(private val id: String) : AutoCloseable {
     private suspend fun send(move: SongMove) {
         // Deleting the playlist also settles the moves behind it.
         if (!OwnPlaylists.changes.isDeleted(id)) {
-            OwnPlaylists.inSession(session) { moveInPlaylist(id, move.trackId, move.itemId, move.before) }
+            OwnPlaylists.inSession(session) { sendMove(move) }
         }
     }
 
     private suspend fun reload(): List<Track>? {
-        if (closed) return null
+        if (closed || sort != null) return null
         return try {
             val songs = mutableListOf<Track>()
-            val all = playlistTracks(id).use { pageThrough(0, PLAYLIST_CAP, it::nextPage) { page -> songs += page } }
+            val all = open(null).use { pageThrough(0, PLAYLIST_CAP, it::nextPage) { page -> songs += page } }
             songs.takeIf { all }
         } catch (e: CancellationException) {
             throw e
@@ -254,12 +304,18 @@ fun PlaylistView(id: String) {
         var showEdit by remember { mutableStateOf(false) }
         var showDelete by remember { mutableStateOf(false) }
         var reordering by remember { mutableStateOf(false) }
+        val list = rememberLazyListState()
+        val sortBy: (Sort<TrackSort>?) -> Unit = {
+            model.sort(it)
+            reordering = false
+            list.requestScrollToItem(0)
+        }
         LaunchedEffect(pl.id, pl.title) {
             Recents.add(LocalRecent(if (pl.isMix) LocalRecent.Kind.Mix else LocalRecent.Kind.Playlist, pl.id, pl.title, pl.creator.orEmpty(), pl.coverUrl))
         }
         val menu = playlistActions(pl.isMix, editable, own).map { action ->
             when (action) {
-                PlaylistAction.Reorder -> MenuAction("Reorder songs", "chevron.up.chevron.down", enabled = page.complete && !model.mover.stale && songs.size > 1, onClick = { reordering = true })
+                PlaylistAction.Reorder -> MenuAction("Reorder songs", "chevron.up.chevron.down", enabled = model.canReorder, onClick = { reordering = true })
                 PlaylistAction.Collaborators -> MenuAction("Collaborators", "person.2", onClick = { showCollaborators = true })
                 PlaylistAction.EditDetails -> MenuAction("Edit details", "pencil", onClick = { showEdit = true })
                 PlaylistAction.Delete -> MenuAction("Delete playlist", "trash", destructive = true, separatorBefore = true, onClick = { showDelete = true })
@@ -270,7 +326,7 @@ fun PlaylistView(id: String) {
             subtitle = if (own) "My playlist" else joinDot(pl.creator, if (pl.isMix) "Mix" else "Playlist"),
             subtitleRoute = null,
             cover = pl.coverUrlLarge ?: pl.coverUrl,
-            mosaic = mosaicCovers(songs.map { it.album?.coverUrl }),
+            mosaic = mosaicCovers(model.artwork.map { it.album?.coverUrl }),
             tracks = songs,
             loadingMore = page.loadingMore,
             footer = listOfNotNull(Fmt.summary(pl.trackCount, pl.durationSecs), Fmt.updated(pl.updatedAt)).joinToString("\n"),
@@ -281,8 +337,15 @@ fun PlaylistView(id: String) {
             paginationError = page.paginationError,
             onRetryMore = model::retryMore,
             menu = menu,
-            reorder = if (reordering && editable && !model.mover.stale) rememberPlaylistRows(songs, model.mover::move) else null,
+            reorder = if (reordering && editable && model.canReorder) rememberPlaylistRows(songs, model.mover::move) else null,
             onReordered = { reordering = false },
+            listState = list,
+            sortButton = {
+                if (!pl.isMix) {
+                    val own = MenuAction("Playlist order", "checkmark".takeIf { model.sort == null }, onClick = { sortBy(null) })
+                    SortButton(songChoices, model.sort, first = listOf(own), onSort = sortBy)
+                }
+            },
         )
         if (showCollaborators) CollaboratorsSheet(pl) { showCollaborators = false }
         if (showEdit) EditPlaylistSheet(pl) { showEdit = false }
@@ -293,9 +356,9 @@ fun PlaylistView(id: String) {
 private fun <T> PageLoad<T>.mapReady(f: (T) -> T): PageLoad<T> = if (this is PageLoad.Ready) PageLoad.Ready(f(value)) else this
 
 /** The header and the first songs. */
-private suspend fun loadPlaylist(id: String, pager: TrackPager): PageLoad<Pair<Playlist, List<Track>>> = coroutineScope {
+private suspend fun loadPlaylist(header: suspend () -> Playlist, pager: TrackPager): PageLoad<Pair<Playlist, List<Track>>> = coroutineScope {
     val first = async { loadWithin(PLAYLIST_DEADLINE_MS) { pager.nextPage().orEmpty() } }
-    val header = when (val result = loadWithin(PLAYLIST_DEADLINE_MS) { playlist(id) }) {
+    val playlist = when (val result = loadWithin(PLAYLIST_DEADLINE_MS) { header() }) {
         is PageLoad.Ready -> result.value
         is PageLoad.Failed -> {
             first.cancel()
@@ -304,7 +367,7 @@ private suspend fun loadPlaylist(id: String, pager: TrackPager): PageLoad<Pair<P
         PageLoad.Loading -> return@coroutineScope PageLoad.Loading
     }
     when (val result = first.await()) {
-        is PageLoad.Ready -> PageLoad.Ready(header to result.value)
+        is PageLoad.Ready -> PageLoad.Ready(playlist to result.value)
         is PageLoad.Failed -> result
         PageLoad.Loading -> PageLoad.Loading
     }

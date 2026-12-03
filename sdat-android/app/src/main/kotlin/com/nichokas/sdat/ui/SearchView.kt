@@ -113,10 +113,10 @@ fun SearchView() {
         }
         item(key = "search-filters") { Filters(filter) { filter = it } }
         when {
-            tracks != null -> pagedTracks(tracks, "Search")
-            artists != null -> paged(artists, { it.id }) { items, i -> ArtistRow(items[i]) }
-            albums != null -> paged(albums, { it.id }) { items, i -> AlbumRow(items[i]) }
-            playlists != null -> paged(playlists, { it.id }, OwnPlaylists.changes::apply) { items, i -> PlaylistRow(items[i]) }
+            tracks != null -> pagedTracks(tracks, tracks.list.items, "Search")
+            artists != null -> paged(artists, artists.list.items, { it.id }) { items, i -> ArtistRow(items[i]) }
+            albums != null -> paged(albums, albums.list.items, { it.id }) { items, i -> AlbumRow(items[i]) }
+            playlists != null -> paged(playlists, OwnPlaylists.changes.apply(playlists.list.items), { it.id }) { items, i -> PlaylistRow(items[i]) }
             else -> topResults(state)
         }
     }

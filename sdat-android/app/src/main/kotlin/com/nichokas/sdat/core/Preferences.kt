@@ -3,6 +3,7 @@ package com.nichokas.sdat.core
 import android.content.Context
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.edit
 import java.io.File
@@ -82,6 +83,7 @@ class Preferences(context: Context) {
     private val liveDelay = mutableIntStateOf(0)
     private val crash = mutableStateOf(CrashReports.Unset)
     private val accentState = mutableStateOf(Accent.System)
+    private val sorts = mutableStateMapOf<String, String>()
 
     var streamingQuality: Quality
         get() = quality.value
@@ -124,6 +126,14 @@ class Preferences(context: Context) {
         get() = crash.value
         set(c) { crash.value = c; d.edit { if (c.key == null) remove("crash_reports") else putString("crash_reports", c.key) } }
 
+    fun <K : Enum<K>> sort(list: CollectionSorting<K>): Sort<K> = list.restore(sorts[list.key])
+
+    fun <K : Enum<K>> setSort(list: CollectionSorting<K>, sort: Sort<K>) {
+        val saved = list.save(sort)
+        sorts[list.key] = saved
+        d.edit { putString(list.key, saved) }
+    }
+
     /** This install as a player of the TIDAL account (Handoff), made once. */
     val handoffInstallationKey: String
         get() = d.getString("handoffInstallationKey", null)
@@ -144,6 +154,8 @@ class Preferences(context: Context) {
         liveDelay.intValue = d.getInt("liveExtraLatencyMsV2", 0)
         crash.value = CrashReports.of(d.getString("crash_reports", null))
         accentState.value = d.getString("accent", null).let { key -> Accent.entries.firstOrNull { it.key == key } } ?: Accent.System
+        sorts.clear()
+        listOf(songSorting, albumSorting, artistSorting, playlistSorting).forEach { list -> d.getString(list.key, null)?.let { sorts[list.key] = it } }
     }
 
     fun clear() { d.edit(commit = true) { clear() }; load() }
