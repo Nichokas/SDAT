@@ -84,7 +84,7 @@ fun OfflinePill(prefs: Preferences, secrets: Secrets, modifier: Modifier = Modif
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                for (s in shown) ServiceGlyph(s, red, Modifier.graphicsLayer { alpha = pulse() }.slashed(red))
+                for (s in shown) ServiceGlyph(s, red, Modifier.graphicsLayer { alpha = pulse() })
             }
         }
     }

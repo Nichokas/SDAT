@@ -132,7 +132,7 @@ pub fn slashed(child: &impl IsA<gtk::Widget>) -> gtk::Overlay {
     let slash = gtk::DrawingArea::new();
     slash.add_css_class("offline-slash");
     slash.set_can_target(false);
-    slash.set_draw_func(|a, cr, w, h| draw_slash(cr, &a.color(), f64::from(w), f64::from(h), false));
+    slash.set_draw_func(|a, cr, w, h| draw_slash(cr, &a.color(), f64::from(w), f64::from(h)));
     let o = gtk::Overlay::new();
     o.set_child(Some(child));
     o.add_overlay(&slash);
@@ -173,8 +173,8 @@ fn fill(cr: &cairo::Context) {
     }
 }
 
-fn stroke(cr: &cairo::Context, preserve: bool) {
-    if let Err(e) = if preserve { cr.stroke_preserve() } else { cr.stroke() } {
+fn stroke(cr: &cairo::Context) {
+    if let Err(e) = cr.stroke() {
         log::debug!("offline glyph stroke error={e}");
     }
 }
@@ -215,30 +215,22 @@ fn draw_glyph(cr: &cairo::Context, service: Service, color: &gdk::RGBA, w: f64, 
                     cr.arc(12.0, 12.0, radius, side - PI / 4.0, side + PI / 4.0);
                 }
             }
-            stroke(cr, false);
+            stroke(cr);
         }
     }
     cr.set_matrix(saved);
-    draw_slash(cr, color, w, h, true);
 }
 
-/// A diagonal slash, top left to bottom right. With `cut` it is first cut out
-/// of what is drawn, so it reads on any colour.
-fn draw_slash(cr: &cairo::Context, color: &gdk::RGBA, w: f64, h: f64, cut: bool) {
+/// A diagonal slash, top left to bottom right.
+fn draw_slash(cr: &cairo::Context, color: &gdk::RGBA, w: f64, h: f64) {
     let reach = w.min(h) * 0.38;
     let width = (w.min(h) / 10.0).max(1.5);
     cr.set_line_cap(cairo::LineCap::Round);
     cr.move_to(w / 2.0 - reach, h / 2.0 - reach);
     cr.line_to(w / 2.0 + reach, h / 2.0 + reach);
-    if cut {
-        cr.set_operator(cairo::Operator::Clear);
-        cr.set_line_width(width * 2.4);
-        stroke(cr, true);
-        cr.set_operator(cairo::Operator::Over);
-    }
     cr.set_source_color(color);
     cr.set_line_width(width);
-    stroke(cr, false);
+    stroke(cr);
 }
 
 /// The commands of an SVG path, each with its numbers. A minus or a second

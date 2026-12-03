@@ -39,7 +39,7 @@ struct OfflinePill: View {
             if !services.isEmpty {
                 Button { chrome.flash("Offline: \(names)") } label: {
                     VStack(spacing: 14) {
-                        ForEach(services, id: \.self) { ServiceGlyph(service: $0).frame(width: 20, height: 20).slashed(true).blinking(true) }
+                        ForEach(services, id: \.self) { ServiceGlyph(service: $0).frame(width: 20, height: 20).blinking(true) }
                     }
                     .padding(.leading, 8).padding(.trailing, 10).padding(.vertical, 12)
                     .contentShape(.rect)
