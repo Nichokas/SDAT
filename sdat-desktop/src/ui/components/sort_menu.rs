@@ -140,16 +140,17 @@ fn next<K: Choice>(order: Option<Order<K>>, choice: Option<K>) -> Option<Order<K
     Some(Order { by, direction: if descending { SortDirection::Descending } else { SortDirection::Ascending } })
 }
 
-/// The order a list shows and the one picked last. They differ while the list loads.
+/// The order a list shows and the one picked last.
 struct Sorting<K> {
     shown: Option<Order<K>>,
     picked: Option<Order<K>>,
     loads: u64,
+    loading: bool,
 }
 
 impl<K: Choice> Sorting<K> {
     fn new(order: Option<Order<K>>) -> Self {
-        Sorting { shown: order, picked: order, loads: 0 }
+        Sorting { shown: order, picked: order, loads: 0, loading: false }
     }
 
     /// Whether `choice` asks for another order.
@@ -160,12 +161,14 @@ impl<K: Choice> Sorting<K> {
 
     fn start(&mut self) -> u64 {
         self.loads += 1;
+        self.loading = true;
         self.loads
     }
 
     /// Whether the answer to this load counts: not once a later one started.
     fn end(&mut self, load: u64, loaded: bool) -> bool {
         let last = load == self.loads;
+        self.loading &= !last;
         if last && loaded {
             self.shown = self.picked;
         } else if last {
@@ -250,10 +253,10 @@ impl<K: Choice, P: Clone + 'static> Sorted<K, P> {
         self.sorting.borrow().shown
     }
 
-    /// Whether the list shows in its default order, and no other is loading.
+    /// Whether the list shows in its default order, and is not loading.
     pub fn is_default(&self) -> bool {
         let sorting = self.sorting.borrow();
-        sorting.shown == self.list.default && sorting.picked == self.list.default
+        !sorting.loading && sorting.shown == self.list.default
     }
 
     pub fn shown(&self) -> P {
@@ -459,6 +462,21 @@ mod tests {
             assert!(page.sorted.is_default());
             page.pick("");
             assert_eq!(page.asked.borrow().len(), 3, "the own order picked again changes nothing");
+        });
+    }
+
+    #[test]
+    fn the_default_order_picked_again_counts_only_once_it_is_loaded() {
+        run_gtk_test(|| {
+            let _session = secrets::session_for_test();
+            let page = Page::open();
+            page.pick("title");
+            page.pick("");
+            assert!(!page.sorted.is_default(), "songs cannot be moved while the list loads");
+            page.answer(0, Ok(answer("title")));
+            assert!(!page.sorted.is_default());
+            page.answer(1, Ok(answer("own")));
+            assert!(page.sorted.is_default());
         });
     }
 
