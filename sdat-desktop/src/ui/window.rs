@@ -1261,6 +1261,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_answer_is_only_for_the_account_that_asked() {
+        assert!(!session_is(u64::MAX), "another session");
+        let asked = secrets::session_generation();
+        ACCOUNT_CHANGING.set(true);
+        assert!(!session_is(asked), "an account change is running");
+        ACCOUNT_CHANGING.set(false);
+    }
+
+    #[test]
     fn overlapping_account_change_reports_that_the_first_is_still_running() {
         ACCOUNT_CHANGING.set(true);
         let _active = AccountChangeGuard::default();

@@ -201,7 +201,6 @@ impl Form {
                 }
             })
             .await;
-            form.saving.set(false);
             match answer {
                 Ok(saved) => {
                     if let Some(dialog) = form.dialog.upgrade() {
@@ -213,11 +212,17 @@ impl Form {
                 }
                 Err(e) => {
                     log::error!("saving a playlist failed error={e:#}");
-                    form.failure.replace(Some(e.to_string()));
-                    form.render();
+                    form.failed(e.to_string());
                 }
             }
         });
+    }
+
+    /// Keeps what the user typed, for another try.
+    fn failed(&self, reason: String) {
+        self.saving.set(false);
+        self.failure.replace(Some(reason));
+        self.render();
     }
 
     fn saved(&self, created: Option<OwnPlaylist>, name: String, description: Option<String>) {
@@ -249,7 +254,7 @@ pub fn present_edit(window: &adw::ApplicationWindow, playlist: &Playlist) {
     present(window, &tr("Edit Details"), &info.title, &info.description, Purpose::Edit(info.id.clone()));
 }
 
-fn present(window: &adw::ApplicationWindow, title: &str, name: &str, description: &str, purpose: Purpose) {
+fn present(window: &adw::ApplicationWindow, title: &str, name: &str, description: &str, purpose: Purpose) -> Rc<Form> {
     let name_row = adw::EntryRow::builder().title(tr("Name")).text(name).activates_default(true).build();
     let names = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
     names.append(&name_row);
@@ -314,8 +319,10 @@ fn present(window: &adw::ApplicationWindow, title: &str, name: &str, description
         }
     });
     // The dialog is the form's only strong owner, so the form lives exactly as long as it.
-    dialog.connect_closed(move |_| drop(Rc::clone(&form)));
+    let owned = Rc::clone(&form);
+    dialog.connect_closed(move |_| drop(Rc::clone(&owned)));
     dialog.present(Some(window));
+    form
 }
 
 // ------------------------------------------------------------------ deleting
@@ -365,6 +372,7 @@ pub fn present_delete(window: &adw::ApplicationWindow, playlist: &Playlist) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::components::tracklist::run_gtk_test;
 
     #[test]
     fn a_name_is_needed() {
@@ -399,6 +407,48 @@ mod tests {
         assert_eq!(Problem::NoName.message(), None);
         assert_eq!(Problem::LongName.message().as_deref(), Some("A playlist name can have at most 250 characters."));
         assert_eq!(Problem::LongDescription.message().as_deref(), Some("A playlist description can have at most 500 characters."));
+    }
+
+    #[test]
+    fn cards_follow_the_changes_of_their_own_playlist() {
+        run_gtk_test(|| {
+            let card = |id: &str| {
+                let (card, title) = (gtk::Button::new(), gtk::Label::new(Some("Old name")));
+                follow(&card, &title, id);
+                (card, title)
+            };
+            let ((edited, name), (other, other_name)) = (card("card-edited"), card("card-other"));
+            publish(&Change::Edited { id: "card-edited".into(), name: "New name".into(), description: None });
+            assert_eq!((name.label().as_str(), other_name.label().as_str()), ("New name", "Old name"));
+            publish(&Change::Deleted("card-edited".into()));
+            assert!(!edited.is_visible() && other.is_visible());
+            assert!(!card("card-edited").0.is_visible(), "a list loaded later");
+        });
+    }
+
+    #[test]
+    fn a_form_can_only_be_saved_once_it_has_a_name_and_not_twice() {
+        run_gtk_test(|| {
+            let window = adw::ApplicationWindow::builder().build();
+            let form = present(&window, "New Playlist", "", "", Purpose::Create(Box::new(|_| panic!("nothing was created"))));
+            assert!(!form.save.is_sensitive());
+            form.name.set_text("  ");
+            assert!(!form.save.is_sensitive());
+            form.name.set_text("Focus");
+            assert!(form.save.is_sensitive());
+            form.name.set_text(&"x".repeat(251));
+            assert!(!form.save.is_sensitive() && form.message.get_visible());
+            form.name.set_text("Focus");
+            assert!(!form.message.get_visible());
+            // The request is never polled, so it stays off the network.
+            glib::MainContext::new().with_thread_default(|| form.save()).expect("thread default context");
+            assert!(form.saving.get() && !form.save.is_sensitive() && !form.name.is_sensitive());
+            form.failed("offline".into());
+            assert_eq!((form.name.text().as_str(), form.message.label().as_str()), ("Focus", "offline"));
+            assert!(form.save.is_sensitive() && form.message.get_visible());
+            form.name.set_text("Focus 2");
+            assert!(!form.message.get_visible(), "typing starts over");
+        });
     }
 
     #[test]

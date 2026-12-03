@@ -178,6 +178,7 @@ impl Reorder {
                 Err(e) if session_is(session) => self.failed(&e).await,
                 Ok(None) | Err(_) => {
                     self.order.borrow_mut().roll_back();
+                    self.show();
                     self.set_mode(Mode::Off);
                 }
             }
@@ -209,5 +210,46 @@ impl Reorder {
         if self.mode.get() == Mode::Loading {
             self.set_mode(Mode::On);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::components::tracklist::run_gtk_test;
+
+    fn ids(list: &TrackList) -> Vec<String> {
+        list.tracks().iter().map(|t| t.id().to_owned()).collect()
+    }
+
+    #[test]
+    fn a_move_shows_at_once_and_one_of_a_past_session_is_taken_back_unsent() {
+        run_gtk_test(|| {
+            let reorder = Reorder::new("p");
+            let list = TrackList::new(vec![reorder.handle_column(), Col::title()]);
+            reorder.set_list(&list);
+            let tracks = ["a", "b", "c"].map(|id| {
+                let mut track = Track::default();
+                track.info.id = id.into();
+                track.playlist_item_id = Some(format!("item-{id}"));
+                track
+            });
+            reorder.order.borrow_mut().reset(tracks.to_vec());
+            reorder.show();
+            reorder.session.set(u64::MAX);
+            reorder.set_mode(Mode::On);
+            assert!(reorder.banner().is_revealed());
+
+            reorder.dropped(0, 2);
+            assert_eq!(ids(&list), ["b", "c", "a"]);
+
+            let ctx = glib::MainContext::default();
+            while reorder.sending.get() {
+                ctx.iteration(true);
+            }
+            assert_eq!(ids(&list), ["a", "b", "c"]);
+            assert!(!reorder.is_on());
+            assert!(!reorder.banner().is_revealed());
+        });
     }
 }
