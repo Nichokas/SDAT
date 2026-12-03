@@ -10,9 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -195,13 +193,9 @@ private fun RecentTile(item: ShelfItem, modifier: Modifier) {
     }
 }
 
-/** A new order restarts [list] from its top. */
 @Composable
-private fun <K : Enum<K>> CollectionSortButton(prefs: Preferences, sorting: CollectionSorting<K>, list: LazyListState) =
-    SortButton(sorting.choices, prefs.sort(sorting)) {
-        prefs.setSort(sorting, it)
-        list.requestScrollToItem(0)
-    }
+private fun <K : Enum<K>> CollectionSortButton(prefs: Preferences, sorting: CollectionSorting<K>) =
+    SortButton(sorting.choices, prefs.sort(sorting)) { prefs.setSort(sorting, it) }
 
 /** iOS PagedTracks with favourites: every listed track is a favourite, so their menus say so without asking. */
 @Composable
@@ -212,10 +206,9 @@ fun CollectionTracksView(prefs: Preferences, open: (TrackOrder?) -> FavouriteTra
     var genre by key("genre") { rememberRetained { mutableStateOf<GenreCount?>(null) } }
     val items = songs.loader.list.items
     val shown = remember(items, genre) { items.ofGenre(genre) }
-    val list = rememberLazyListState()
     LaunchedEffect(songs, items.size) { Favs.mark(items.map { it.track.id }) }
     LaunchedEffect(songs, genre) { songs.loader.loadsAll = genre != null }
-    SdatPage("Tracks", listState = list, onBack = Chrome::pop, actions = { CollectionSortButton(prefs, songSorting, list) }) {
+    SdatPage("Tracks", onBack = Chrome::pop, actions = { CollectionSortButton(prefs, songSorting) }) {
         item(key = "genres") { GenreChips(songs.genres, genre) { genre = it } }
         pagedTracks(songs.loader, shown, "Tracks")
     }
@@ -225,8 +218,7 @@ fun CollectionTracksView(prefs: Preferences, open: (TrackOrder?) -> FavouriteTra
 fun CollectionAlbumsView(prefs: Preferences) {
     val order = albumSorting.request(prefs.sort(albumSorting))?.let { AlbumOrder(it.by, it.direction) }
     val loader = rememberRetained(Favs.revision, order) { collectionAlbums(order).let { p -> PagedLoader(pager = p, next = p::nextPage) } }
-    val list = rememberLazyListState()
-    SdatPage("Albums", listState = list, onBack = Chrome::pop, actions = { CollectionSortButton(prefs, albumSorting, list) }) {
+    SdatPage("Albums", onBack = Chrome::pop, actions = { CollectionSortButton(prefs, albumSorting) }) {
         paged(loader, loader.list.items, { it.id }) { items, i -> AlbumRow(items[i]) }
     }
 }
@@ -235,8 +227,7 @@ fun CollectionAlbumsView(prefs: Preferences) {
 fun CollectionArtistsView(prefs: Preferences) {
     val order = artistSorting.request(prefs.sort(artistSorting))?.let { ArtistOrder(it.by, it.direction) }
     val loader = rememberRetained(Favs.revision, order) { collectionArtists(order).let { p -> PagedLoader(pager = p, next = p::nextPage) } }
-    val list = rememberLazyListState()
-    SdatPage("Artists", listState = list, onBack = Chrome::pop, actions = { CollectionSortButton(prefs, artistSorting, list) }) {
+    SdatPage("Artists", onBack = Chrome::pop, actions = { CollectionSortButton(prefs, artistSorting) }) {
         paged(loader, loader.list.items, { it.id }) { items, i -> ArtistRow(items[i]) }
     }
 }
@@ -245,15 +236,13 @@ fun CollectionArtistsView(prefs: Preferences) {
 fun CollectionPlaylistsView(prefs: Preferences) {
     val order = playlistSorting.request(prefs.sort(playlistSorting))?.let { PlaylistOrder(it.by, it.direction) }
     val loader = rememberRetained(Favs.revision, order) { collectionPlaylists(order).let { p -> PagedLoader(pager = p, next = p::nextPage) } }
-    val list = rememberLazyListState()
     var showJoin by remember { mutableStateOf(false) }
     var showNew by remember { mutableStateOf(false) }
     SdatPage(
         "Playlists",
-        listState = list,
         onBack = Chrome::pop,
         actions = {
-            CollectionSortButton(prefs, playlistSorting, list)
+            CollectionSortButton(prefs, playlistSorting)
             IconButton({ showNew = true }) { SdatIcon("plus", "New playlist", size = 20.dp, tint = SdatTheme.colors.accent) }
             IconButton({ showJoin = true }) { SdatIcon("person.2", "Join a shared playlist", size = 20.dp, tint = SdatTheme.colors.accent) }
         },
