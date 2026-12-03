@@ -3,6 +3,8 @@
 use crate::error::{bail, CoreError, CoreResult as Result};
 
 use crate::api::{self, openapi};
+use crate::genres::{FavouriteTrack, resolve_favourite_tracks};
+use crate::sort::{AlbumSort, ArtistSort, CollectionKey, Order, PlaylistSort, TrackSort};
 use crate::model::{Track, track_from_openapi, Album, album_from_openapi, AlbumInfo, album_info_from_openapi, Artist, artist_page_from_v2, ArtistInfo, artist_from_openapi, Playlist, playlist_from_openapi, PlaylistInfo, playlist_info_from_openapi, TrackManifest, TrackQuality, manifest_from_openapi};
 
 pub const CURSOR_END: &str = "END_REACHED";
@@ -105,9 +107,10 @@ pub fn get_playlist(id: &str) -> Result<Playlist> {
 pub fn get_playlist_info(id: &str) -> Result<PlaylistInfo> {
     Ok(playlist_info_from_openapi(&api::playlist(id, &["coverArt"])?))
 }
-pub fn get_playlist_tracks(id: &str) -> Paginator<Track> {
+/// `None` is the playlist's own order.
+pub fn get_playlist_tracks(id: &str, order: Option<Order<TrackSort>>) -> Paginator<Track> {
     let id = id.to_string();
-    Paginator::new(Box::new(move |c| api::playlist_items(&id, c, &TRACK_INCLUDES)), Box::new(resolve_playlist_tracks))
+    Paginator::new(Box::new(move |c| api::playlist_items(&id, order, c, &TRACK_INCLUDES)), Box::new(resolve_playlist_tracks))
 }
 
 const ONE_TRACK_INCLUDES: [&str; 2] = ["albums.coverArt", "artists.profileArt"];
@@ -162,34 +165,38 @@ pub fn get_track_radio(id: &str) -> Result<Option<PlaylistInfo>> {
     Ok(r.included.playlists(&r.data).first().map(playlist_info_from_openapi))
 }
 
-fn collection<T: Clone + 'static>(
-    kind: &'static str,
-    user_id: String,
+fn collection<T: Clone + 'static, K: CollectionKey + Send + Sync + 'static>(
+    user_id: &str,
+    order: Order<K>,
     include: &'static [&'static str],
     resolve: fn(&openapi::Relationships) -> Vec<T>,
 ) -> Paginator<T> {
-    Paginator::new(Box::new(move |c| api::user_collection_items(kind, &user_id, c, include)), Box::new(resolve))
-}
-
-pub fn user_collection_tracks(user_id: &str) -> Paginator<Track> {
-    // Newest favourites first (TIDAL's `sort=-addedAt`).
     let user_id = user_id.to_string();
-    Paginator::new(
-        Box::new(move |c| api::user_collection_items_sorted("Tracks", &user_id, c, &["items.artists", "items.albums.coverArt"], "-addedAt")),
-        Box::new(resolve_tracks),
-    )
+    Paginator::new(Box::new(move |c| api::user_collection_items(&user_id, order, c, include)), Box::new(resolve))
 }
 
-pub fn user_collection_albums(user_id: &str) -> Paginator<Album> {
-    collection("Albums", user_id.to_string(), &["items.coverArt", "items.artists"], |r| r.included.albums(&r.data).iter().map(album_from_openapi).collect())
+/// Newest favourites first.
+pub fn user_collection_tracks(user_id: &str) -> Paginator<Track> {
+    collection(user_id, Order::<TrackSort>::default(), &["items.artists", "items.albums.coverArt"], resolve_tracks)
 }
 
-pub fn user_collection_artists(user_id: &str) -> Paginator<ArtistInfo> {
-    collection("Artists", user_id.to_string(), &["items.profileArt"], |r| r.included.artists(&r.data).iter().map(artist_from_openapi).collect())
+pub(crate) const FAVOURITE_TRACK_INCLUDES: [&str; 3] = ["items.artists", "items.albums.coverArt", "items.genres"];
+
+/// Favourite tracks with their genres; [`crate::genres::tally`] counts the ones loaded so far.
+pub fn favourite_tracks(user_id: &str, order: Order<TrackSort>) -> Paginator<FavouriteTrack> {
+    collection(user_id, order, &FAVOURITE_TRACK_INCLUDES, resolve_favourite_tracks)
 }
 
-pub fn user_collection_playlists(user_id: &str) -> Paginator<Playlist> {
-    collection("Playlists", user_id.to_string(), &["items.coverArt", "items.ownerProfiles"], |r| {
+pub fn user_collection_albums(user_id: &str, order: Order<AlbumSort>) -> Paginator<Album> {
+    collection(user_id, order, &["items.coverArt", "items.artists"], |r| r.included.albums(&r.data).iter().map(album_from_openapi).collect())
+}
+
+pub fn user_collection_artists(user_id: &str, order: Order<ArtistSort>) -> Paginator<ArtistInfo> {
+    collection(user_id, order, &["items.profileArt"], |r| r.included.artists(&r.data).iter().map(artist_from_openapi).collect())
+}
+
+pub fn user_collection_playlists(user_id: &str, order: Order<PlaylistSort>) -> Paginator<Playlist> {
+    collection(user_id, order, &["items.coverArt", "items.ownerProfiles"], |r| {
         r.included.playlists(&r.data).iter().map(playlist_from_openapi).collect()
     })
 }

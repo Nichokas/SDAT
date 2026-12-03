@@ -4,10 +4,10 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tonearm_core::service::{self, Paginator, SearchTarget};
-use tonearm_core::{api, discover, explore, model, state};
+use tonearm_core::{api, discover, explore, genres, model, playlists, state};
 
 use crate::convert::tracks;
-use crate::{Album, Artist, ArtistRef, FfiError, Mix, Playlist, Track, run};
+use crate::{Album, AlbumOrder, Artist, ArtistOrder, ArtistRef, FavouriteTrack, FfiError, GenreCount, Mix, Playlist, PlaylistOrder, Track, TrackOrder, run};
 
 macro_rules! pager {
     ($(#[$m:meta])* $name:ident, $core:ty, $rec:ty) => {
@@ -50,10 +50,10 @@ pub async fn home_mixes() -> Result<Vec<Mix>, FfiError> {
     Ok(run(discover::get_home_mixes).await?.iter().map(Mix::from).collect())
 }
 
-/// Songs of a mix or playlist.
-#[uniffi::export]
-pub fn playlist_tracks(id: String) -> Arc<TrackPager> {
-    TrackPager::new(service::get_playlist_tracks(&id))
+/// Songs of a mix or playlist; without `order`, in its own.
+#[uniffi::export(default(order = None))]
+pub fn playlist_tracks(id: String, order: Option<TrackOrder>) -> Arc<TrackPager> {
+    TrackPager::new(service::get_playlist_tracks(&id, order.map(Into::into)))
 }
 
 // ---- Search
@@ -104,21 +104,61 @@ pub fn search_playlists(query: String) -> Arc<PlaylistPager> {
 
 // ---- My Collection
 
+/// The newest favourite songs first; the list with orders and genres is [`favourite_tracks`].
 #[uniffi::export]
 pub fn collection_tracks() -> Arc<TrackPager> {
     TrackPager::new(service::user_collection_tracks("me"))
 }
-#[uniffi::export]
-pub fn collection_albums() -> Arc<AlbumPager> {
-    AlbumPager::new(service::user_collection_albums("me"))
+/// Without `order`, the newest first.
+#[uniffi::export(default(order = None))]
+pub fn collection_albums(order: Option<AlbumOrder>) -> Arc<AlbumPager> {
+    AlbumPager::new(service::user_collection_albums("me", order.map_or_default(Into::into)))
 }
-#[uniffi::export]
-pub fn collection_artists() -> Arc<ArtistPager> {
-    ArtistPager::new(service::user_collection_artists("me"))
+/// Without `order`, the newest first.
+#[uniffi::export(default(order = None))]
+pub fn collection_artists(order: Option<ArtistOrder>) -> Arc<ArtistPager> {
+    ArtistPager::new(service::user_collection_artists("me", order.map_or_default(Into::into)))
 }
+/// Without `order`, the newest first.
+#[uniffi::export(default(order = None))]
+pub fn collection_playlists(order: Option<PlaylistOrder>) -> Arc<PlaylistPager> {
+    PlaylistPager::new(service::user_collection_playlists("me", order.map_or_default(Into::into)))
+}
+
+/// Favourite songs with their genres; without `order`, the newest first.
+#[uniffi::export(default(order = None))]
+pub fn favourite_tracks(order: Option<TrackOrder>) -> Arc<FavouriteTracksPager> {
+    Arc::new(FavouriteTracksPager(Arc::new(Mutex::new(service::favourite_tracks("me", order.map_or_default(Into::into))))))
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FavouriteTracksPage {
+    pub tracks: Vec<FavouriteTrack>,
+    /// The genres of this page and the ones before it, the most common first.
+    pub genres: Vec<GenreCount>,
+}
+
+#[derive(Debug, uniffi::Object)]
+pub struct FavouriteTracksPager(Arc<Mutex<Paginator<genres::FavouriteTrack>>>);
+
 #[uniffi::export]
-pub fn collection_playlists() -> Arc<PlaylistPager> {
-    PlaylistPager::new(service::user_collection_playlists("me"))
+impl FavouriteTracksPager {
+    /// The next page, `None` when there are no more.
+    pub async fn next_page(&self) -> Result<Option<FavouriteTracksPage>, FfiError> {
+        let p = Arc::clone(&self.0);
+        run(move || {
+            let mut p = p.lock().unwrap_or_else(PoisonError::into_inner);
+            if p.is_consumed() {
+                return Ok(None);
+            }
+            let page = p.next_page()?;
+            Ok(Some(FavouriteTracksPage {
+                tracks: page.iter().map(FavouriteTrack::from).collect(),
+                genres: genres::tally(p.items()).iter().map(GenreCount::from).collect(),
+            }))
+        })
+        .await
+    }
 }
 
 // ---- Album / Playlist / Artist
@@ -239,10 +279,41 @@ pub struct OwnPlaylist {
     pub owned: bool,
 }
 
+impl From<api::OwnPlaylist> for OwnPlaylist {
+    fn from(p: api::OwnPlaylist) -> Self {
+        OwnPlaylist { id: p.id, name: p.name, track_count: p.number_of_items, owned: p.owned }
+    }
+}
+
 /// The playlists the user can edit, its own then those it joined as a collaborator (targets of "Add to playlist").
 #[uniffi::export]
 pub async fn own_playlists() -> Result<Vec<OwnPlaylist>, FfiError> {
-    Ok(run(api::own_playlists).await?.into_iter().map(|p| OwnPlaylist { id: p.id, name: p.name, track_count: p.number_of_items, owned: p.owned }).collect())
+    Ok(run(api::own_playlists).await?.into_iter().map(OwnPlaylist::from).collect())
+}
+
+/// Creates an empty private playlist.
+#[uniffi::export]
+pub async fn create_playlist(name: String, description: String) -> Result<OwnPlaylist, FfiError> {
+    Ok(run(move || playlists::create(&name, &description)).await?.into())
+}
+
+/// Renames a playlist the user owns; without `description`, its description stays.
+#[uniffi::export]
+pub async fn update_playlist(playlist_id: String, name: String, description: Option<String>) -> Result<(), FfiError> {
+    run(move || playlists::update(&playlist_id, &name, description.as_deref())).await
+}
+
+/// Deletes a playlist the user owns.
+#[uniffi::export]
+pub async fn delete_playlist(playlist_id: String) -> Result<(), FfiError> {
+    run(move || playlists::delete(&playlist_id)).await
+}
+
+/// Moves one occurrence of a song, named by its `playlist_item_id`, to just before the
+/// occurrence `before_item_id`, or to the end without one.
+#[uniffi::export]
+pub async fn move_in_playlist(playlist_id: String, track_id: String, item_id: String, before_item_id: Option<String>) -> Result<(), FfiError> {
+    run(move || playlists::move_item(&playlist_id, &track_id, &item_id, before_item_id.as_deref())).await
 }
 
 #[uniffi::export]

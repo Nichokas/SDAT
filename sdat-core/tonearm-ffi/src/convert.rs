@@ -1,7 +1,7 @@
 //! Records shared by the screens and their conversion from core models.
 
 use tonearm_core::discover::MixRef;
-use tonearm_core::model;
+use tonearm_core::{genres, model};
 
 /// Cover sizes: list rows / grids and the player / headers.
 const SMALL: i32 = 320;
@@ -108,6 +108,33 @@ impl From<&model::Track> for Track {
     }
 }
 
+/// A genre of the favourite songs loaded so far. Its name is TIDAL's, in English.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct GenreCount {
+    pub id: String,
+    pub name: String,
+    pub track_count: u32,
+}
+
+impl From<&genres::GenreCount> for GenreCount {
+    fn from(c: &genres::GenreCount) -> Self {
+        GenreCount { id: c.genre.id.clone(), name: c.genre.name.clone(), track_count: u32::try_from(c.tracks).unwrap_or(u32::MAX) }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FavouriteTrack {
+    pub track: Track,
+    /// Every genre the song has: it belongs under each of them.
+    pub genre_ids: Vec<String>,
+}
+
+impl From<&genres::FavouriteTrack> for FavouriteTrack {
+    fn from(f: &genres::FavouriteTrack) -> Self {
+        FavouriteTrack { track: Track::from(&f.track), genre_ids: f.genres.iter().map(|g| g.id.clone()).collect() }
+    }
+}
+
 pub(crate) fn tracks(v: &[model::Track]) -> Vec<Track> {
     v.iter().map(Track::from).collect()
 }
@@ -144,6 +171,8 @@ impl From<&model::Album> for Album {
 pub struct Playlist {
     pub id: String,
     pub title: String,
+    /// Empty if none.
+    pub description: String,
     /// TIDAL mixes and radios are read-only playlists.
     pub is_mix: bool,
     pub creator: Option<String>,
@@ -160,6 +189,7 @@ impl From<&model::Playlist> for Playlist {
         Playlist {
             id: p.info.id.clone(),
             title: p.info.title.clone(),
+            description: p.info.description.clone(),
             is_mix: p.info.is_mix(),
             creator: p.creator.as_ref().map(|c| c.name.clone()),
             cover_url: opt(p.info.cover(SMALL).static_),

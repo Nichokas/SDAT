@@ -55,7 +55,7 @@ pub fn paginator_source(mut p: Paginator<Track>) -> PageSource {
 
 /// The radio of `track_id` as a [`PageSource`].
 pub fn track_radio_source(track_id: &str) -> Result<Option<PageSource>> {
-    Ok(service::get_track_radio(track_id)?.map(|r| paginator_source(service::get_playlist_tracks(&r.id))))
+    Ok(service::get_track_radio(track_id)?.map(|r| paginator_source(service::get_playlist_tracks(&r.id, None))))
 }
 
 /// A source opened on its first turn (`None` from `open` = empty source); a failed open is retried on the next.
@@ -121,7 +121,7 @@ impl InfiniteShuffle {
     /// favourite tracks — round-robined so sources interleave. Every library
     /// source is lazy (nothing is fetched until its first turn).
     pub fn from_mixes_and_library(mixes: &[MixRef]) -> Self {
-        let mut sources: Vec<PageSource> = mixes.iter().map(|m| paginator_source(service::get_playlist_tracks(&m.id))).collect();
+        let mut sources: Vec<PageSource> = mixes.iter().map(|m| paginator_source(service::get_playlist_tracks(&m.id, None))).collect();
         sources.push(lazy(|| {
             let user_id = crate::auth::tokens().user_id();
             if user_id.is_empty() {
@@ -174,7 +174,7 @@ impl InfiniteShuffle {
 
     /// Shuffle over the songs of `mixes`, then their radios.
     pub fn from_mixes(mixes: &[MixRef]) -> Self {
-        let sources = mixes.iter().map(|m| paginator_source(service::get_playlist_tracks(&m.id))).collect();
+        let sources = mixes.iter().map(|m| paginator_source(service::get_playlist_tracks(&m.id, None))).collect();
         Self::new(sources, Box::new(track_radio_source))
     }
 

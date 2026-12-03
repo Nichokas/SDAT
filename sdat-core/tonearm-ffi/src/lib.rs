@@ -21,6 +21,7 @@ mod link;
 mod live;
 mod playback;
 mod scrobbling;
+mod sort;
 mod stats;
 mod transfer;
 
@@ -37,6 +38,7 @@ pub use link::*;
 pub use live::*;
 pub use playback::*;
 pub use scrobbling::*;
+pub use sort::*;
 pub use stats::*;
 pub use transfer::*;
 
