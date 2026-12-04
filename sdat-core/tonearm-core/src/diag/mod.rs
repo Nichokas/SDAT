@@ -19,7 +19,7 @@ mod redact;
 mod report;
 mod store;
 
-pub use net::{NetCategory, NetStat, ServiceHealth, reset_service_health, send, service_health};
+pub use net::{NetCategory, NetStat, ServiceHealth, reset_service_health, send, service_health, set_service_health_listener};
 
 use store::Store;
 

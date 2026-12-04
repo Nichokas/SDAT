@@ -4,10 +4,11 @@
 use std::cell::Cell;
 use std::f64::consts::{PI, TAU};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use adw::prelude::*;
 use gtk::{cairo, gdk};
-use tonearm_core::diag::{ServiceHealth, service_health};
+use tonearm_core::diag::{ServiceHealth, service_health, set_service_health_listener};
 
 use crate::i18n::{tr, trf};
 use crate::ui::dsl::on_state;
@@ -70,9 +71,9 @@ fn load_style() {
     gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
 }
 
-/// The pill, hidden while everything is reachable. The core only records
-/// failures, so it is polled once a second; the network and the Listen
-/// Together lock update it at once.
+/// The pill, hidden while everything is reachable. Updates immediately on
+/// network changes, Listen Together peer changes, service-health transitions
+/// and scrobbler setting changes.
 pub fn pill() -> gtk::Revealer {
     load_style();
     let column = gtk::Box::new(gtk::Orientation::Vertical, 12);
@@ -105,14 +106,36 @@ pub fn pill() -> gtk::Revealer {
         }
         r.set_reveal_child(!offline.is_empty());
     });
-    let (r1, r2) = (Rc::clone(&refresh), Rc::clone(&refresh));
+    let (r1, r2, r3, r4) = (Rc::clone(&refresh), Rc::clone(&refresh), Rc::clone(&refresh), Rc::clone(&refresh));
     on_state(crate::connectivity::online(), &revealer, move |r, _| r1(r));
     on_state(crate::live::peer_offline(), &revealer, move |r, _| r2(r));
+    let scrobbling = crate::settings::scrobbling();
+    let weak_settings = revealer.downgrade();
+    let settings_handler = scrobbling.connect_changed(None, move |_, key| {
+        if matches!(key, "enable-lastfm" | "lastfm-token" | "enable-listenbrainz" | "listenbrainz-token")
+            && let Some(r) = weak_settings.upgrade()
+        {
+            r3(&r);
+        }
+    });
+    let (tx, rx) = async_channel::unbounded::<()>();
+    set_service_health_listener(Some(Arc::new(move || {
+        let _ = tx.try_send(());
+    })));
     let weak = revealer.downgrade();
-    glib::timeout_add_seconds_local(1, move || {
-        let Some(r) = weak.upgrade() else { return glib::ControlFlow::Break };
-        refresh(&r);
-        glib::ControlFlow::Continue
+    glib::spawn_future_local(async move {
+        while rx.recv().await.is_ok() {
+            let Some(r) = weak.upgrade() else { break };
+            r4(&r);
+        }
+    });
+    refresh(&revealer);
+    let settings_handler = Cell::new(Some(settings_handler));
+    revealer.connect_destroy(move |_| {
+        if let Some(id) = settings_handler.take() {
+            scrobbling.disconnect(id);
+        }
+        set_service_health_listener(None);
     });
     revealer
 }

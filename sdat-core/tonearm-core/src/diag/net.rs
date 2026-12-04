@@ -1,4 +1,5 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use reqwest::blocking::{RequestBuilder, Response};
@@ -87,27 +88,47 @@ pub(super) fn classify(host: Option<&str>) -> NetCategory {
     }
 }
 
-fn record(c: &Counter, elapsed_ms: u64, outcome: &reqwest::Result<Response>) {
+type HealthListener = Arc<dyn Fn() + Send + Sync>;
+
+static HEALTH_LISTENER: Mutex<Option<HealthListener>> = Mutex::new(None);
+
+/// Registers a callback invoked (with no lock held) whenever [`service_health`] changes.
+pub fn set_service_health_listener(listener: Option<HealthListener>) {
+    *HEALTH_LISTENER.lock().unwrap_or_else(PoisonError::into_inner) = listener;
+}
+
+fn notify_service_health() {
+    let listener = HEALTH_LISTENER.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    if let Some(listener) = listener {
+        listener();
+    }
+}
+
+const HEALTH_CATEGORIES: [NetCategory; 3] = [NetCategory::Tidal, NetCategory::LastFm, NetCategory::ListenBrainz];
+
+fn record(category: NetCategory, elapsed_ms: u64, outcome: &reqwest::Result<Response>) {
+    let c = &COUNTERS[category.index()];
     c.requests.fetch_add(1, Relaxed);
     c.total_ms.fetch_add(elapsed_ms, Relaxed);
     c.max_ms.fetch_max(elapsed_ms, Relaxed);
-    match outcome {
-        Ok(resp) => {
-            let status = resp.status();
-            let code = status.as_u16();
-            c.last_status.store(u32::from(code), Relaxed);
-            c.unreachable.store(code >= 500, Relaxed);
-            if code >= 400 {
-                c.failures.fetch_add(1, Relaxed);
-            }
-            if let Some(len) = resp.content_length() {
-                c.bytes_in.fetch_add(len, Relaxed);
-            }
-        }
-        Err(_) => {
+    let next_unreachable = if let Ok(resp) = outcome {
+        let status = resp.status();
+        let code = status.as_u16();
+        c.last_status.store(u32::from(code), Relaxed);
+        if code >= 400 {
             c.failures.fetch_add(1, Relaxed);
-            c.unreachable.store(true, Relaxed);
         }
+        if let Some(len) = resp.content_length() {
+            c.bytes_in.fetch_add(len, Relaxed);
+        }
+        code >= 500
+    } else {
+        c.failures.fetch_add(1, Relaxed);
+        true
+    };
+    let prev = c.unreachable.swap(next_unreachable, Relaxed);
+    if prev != next_unreachable && HEALTH_CATEGORIES.contains(&category) {
+        notify_service_health();
     }
 }
 
@@ -122,14 +143,14 @@ pub fn send(rb: RequestBuilder) -> reqwest::Result<Response> {
             log::warn!("HTTP request could not be built: {e}");
             let category = classify(e.url().and_then(reqwest::Url::host_str));
             let outcome = Err(e);
-            record(&COUNTERS[category.index()], 0, &outcome);
+            record(category, 0, &outcome);
             return outcome;
         }
     };
-    let counter = &COUNTERS[classify(request.url().host_str()).index()];
+    let category = classify(request.url().host_str());
     let started = Instant::now();
     let outcome = client.execute(request);
-    record(counter, u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), &outcome);
+    record(category, u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), &outcome);
     outcome
 }
 
@@ -147,8 +168,15 @@ pub fn service_health() -> ServiceHealth {
 
 /// Clears stale offline flags when OS connectivity recovers.
 pub fn reset_service_health() {
-    for c in &COUNTERS {
-        c.unreachable.store(false, Relaxed);
+    let mut changed = false;
+    for cat in NetCategory::ALL {
+        let was = COUNTERS[cat.index()].unreachable.swap(false, Relaxed);
+        if was && HEALTH_CATEGORIES.contains(&cat) {
+            changed = true;
+        }
+    }
+    if changed {
+        notify_service_health();
     }
 }
 
@@ -243,23 +271,34 @@ mod tests {
         reset_service_health();
         assert_eq!(service_health(), ServiceHealth::default());
 
+        struct ClearListener;
+        impl Drop for ClearListener {
+            fn drop(&mut self) {
+                set_service_health_listener(None);
+            }
+        }
+        let _clear = ClearListener;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_cb = Arc::clone(&seen);
+        set_service_health_listener(Some(Arc::new(move || seen_cb.lock().expect("seen").push(service_health()))));
+
         let client = reqwest::blocking::Client::new();
-        let tidal = &COUNTERS[NetCategory::Tidal.index()];
-        let lastfm = &COUNTERS[NetCategory::LastFm.index()];
-        let lb = &COUNTERS[NetCategory::ListenBrainz.index()];
 
         let ok = client.get(serve_once("200 OK", "")).send();
-        record(tidal, 1, &ok);
+        record(NetCategory::Tidal, 1, &ok);
         assert!(!service_health().tidal_offline);
 
         // 4xx still proves the service is reachable on the network.
         let forbidden = client.get(serve_once("403 Forbidden", "")).send();
-        record(tidal, 1, &forbidden);
+        record(NetCategory::Tidal, 1, &forbidden);
         assert!(!service_health().tidal_offline);
+        assert!(seen.lock().expect("seen").is_empty(), "unchanged health does not notify");
 
-        // 5xx marks the service offline.
+        // 5xx marks the service offline and notifies once.
         let err503 = client.get(serve_once("503 Service Unavailable", "")).send();
-        record(lastfm, 1, &err503);
+        record(NetCategory::LastFm, 1, &err503);
+        let err503_again = client.get(serve_once("503 Service Unavailable", "")).send();
+        record(NetCategory::LastFm, 1, &err503_again);
         assert!(service_health().lastfm_offline);
         assert!(!service_health().tidal_offline);
 
@@ -268,17 +307,28 @@ mod tests {
         let dead_url = format!("http://{}/", dead.local_addr().expect("addr"));
         drop(dead);
         let transport_err = client.get(dead_url).send();
-        record(lb, 1, &transport_err);
+        record(NetCategory::ListenBrainz, 1, &transport_err);
         assert!(service_health().listenbrainz_offline);
 
         // A <500 response clears that category without touching others.
         let recovered = client.get(serve_once("200 OK", "")).send();
-        record(lastfm, 1, &recovered);
+        record(NetCategory::LastFm, 1, &recovered);
         assert!(!service_health().lastfm_offline);
         assert!(service_health().listenbrainz_offline);
 
         // OS-level reconnect reset clears every category.
         reset_service_health();
         assert_eq!(service_health(), ServiceHealth::default());
+        reset_service_health();
+
+        assert_eq!(
+            *seen.lock().expect("seen"),
+            vec![
+                ServiceHealth { tidal_offline: false, lastfm_offline: true, listenbrainz_offline: false },
+                ServiceHealth { tidal_offline: false, lastfm_offline: true, listenbrainz_offline: true },
+                ServiceHealth { tidal_offline: false, lastfm_offline: false, listenbrainz_offline: true },
+                ServiceHealth::default(),
+            ]
+        );
     }
 }

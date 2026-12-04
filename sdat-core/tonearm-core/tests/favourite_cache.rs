@@ -139,11 +139,16 @@ fn reset_bust_and_concurrent_fetches_behave_consistently() {
                     assert_eq!(if_none_match, None);
                     write_response(&mut stream, "200 OK", Some("\"album-e3\""), r#"{"ALBUM":["album-3"]}"#);
                 }
-                // 9: Account switch without reset() omits the previous account's ETag.
+                // 9: Account switch without reset() omits the previous account's ETag and populates all four v1 kinds.
                 9 => {
                     assert!(request_line.starts_with("GET /v1/users/account-c/favorites/ids?"), "got {request_line}");
                     assert_eq!(if_none_match, None);
-                    write_response(&mut stream, "200 OK", Some("\"album-c1\""), r#"{"ALBUM":["album-c"]}"#);
+                    write_response(
+                        &mut stream,
+                        "200 OK",
+                        Some("\"album-c1\""),
+                        r#"{"ALBUM":["album-c"],"ARTIST":["artist-c"],"PLAYLIST":["playlist-c"],"TRACK":["track-c"]}"#,
+                    );
                 }
                 // 10-11: Same-account bust() during HTTP -> discards stale 200 and retries without ETag.
                 10 => {
@@ -166,13 +171,13 @@ fn reset_bust_and_concurrent_fetches_behave_consistently() {
                     gate_release_rx.recv().expect("release exhaustion call");
                     write_response(&mut stream, "200 OK", Some("\"artist-stale\""), r#"{"ARTIST":["artist-stale"]}"#);
                 }
-                // 15: Concurrent cold-cache get() calls coalesce into a single HTTP request.
+                // 15: Concurrent cold-cache get() calls across kinds coalesce into a single HTTP request.
                 15 => {
                     assert!(request_line.starts_with("GET /v1/users/account-c/favorites/ids?"), "got {request_line}");
                     assert_eq!(if_none_match, None);
                     gate_entered_tx.send(15).expect("signal call 15");
                     gate_release_rx.recv().expect("release call 15");
-                    write_response(&mut stream, "200 OK", Some("\"pl-1\""), r#"{"PLAYLIST":["playlist-1"]}"#);
+                    write_response(&mut stream, "200 OK", Some("\"pl-1\""), r#"{"PLAYLIST":["playlist-1"],"TRACK":["track-1"]}"#);
                 }
                 // 16-17: Coalesced callers with bust() omit stale ETag and both receive the newer response, never stale.
                 16 => {
@@ -244,12 +249,18 @@ fn reset_bust_and_concurrent_fetches_behave_consistently() {
     assert!(err.to_string().contains("not modified"), "unexpected error: {err}");
     assert_eq!(state::ALBUMS.get().expect("fresh albums after reset"), ["album-3"]);
 
-    // 5. Account switch without reset() omits the previous account's ETag.
+    // 5. Account switch without reset() omits the previous account's ETag, and one v1 fetch serves all four kinds.
     *account.lock().expect("account lock") = "account-c".to_owned();
     assert_eq!(state::ALBUMS.get().expect("account-c albums"), ["album-c"]);
     assert_eq!(state::ALBUMS.get().expect("cached account-c albums"), ["album-c"]);
+    assert!(state::ARTISTS.contains("artist-c").expect("shared artist hit"));
+    assert!(state::PLAYLISTS.contains("playlist-c").expect("shared playlist hit"));
+    assert!(state::TRACKS.contains("track-c").expect("shared track hit"));
+    assert!(!state::TRACKS.contains("missing").expect("shared track miss"));
+    assert_eq!(state::TRACKS.random().expect("shared random track").as_deref(), Some("track-c"));
 
     // 6. Same-account bust() during HTTP discards stale response and retries.
+    state::ARTISTS.reset();
     let fetch_stale = std::thread::spawn(|| state::ARTISTS.get());
     assert_eq!(gate_entered_rx.recv_timeout(Duration::from_secs(5)).expect("call 10"), 10);
     let started = Instant::now();
@@ -285,7 +296,7 @@ fn reset_bust_and_concurrent_fetches_behave_consistently() {
         let tx = started_tx.clone();
         std::thread::spawn(move || {
             tx.send(()).expect("signal third");
-            state::PLAYLISTS.get()
+            state::TRACKS.get()
         })
     };
     started_rx.recv_timeout(Duration::from_secs(5)).expect("second started");
@@ -294,7 +305,7 @@ fn reset_bust_and_concurrent_fetches_behave_consistently() {
     gate_release_tx.send(()).expect("release call 15");
     assert_eq!(first.join().expect("first thread").expect("first result"), ["playlist-1"]);
     assert_eq!(second.join().expect("second thread").expect("second result"), ["playlist-1"]);
-    assert_eq!(third.join().expect("third thread").expect("third result"), ["playlist-1"]);
+    assert_eq!(third.join().expect("third thread").expect("third result"), ["track-1"]);
 
     // 9. Concurrent callers during a mid-flight bust() both receive the newer response without blocking bust().
     state::PLAYLISTS.bust();

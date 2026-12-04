@@ -7,7 +7,7 @@
 //! All functions are blocking; UI code runs them on a worker thread.
 
 use std::io::Read;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::auth::UserCredentials;
@@ -107,12 +107,97 @@ impl CachedUserToken {
     }
 }
 
-static USER_TOKEN: Mutex<CachedUserToken> = Mutex::new(CachedUserToken {
-    cached: CachedToken { token: String::new(), expiry: None, generation: 0 },
-    owner: None,
-    session_generation: 0,
-});
-static OPENAPI_TOKEN: Mutex<CachedToken> = Mutex::new(CachedToken { token: String::new(), expiry: None, generation: 0 });
+/// Shares one in-flight refresh result (success or failure) with concurrent waiters so a timeout
+/// never queues up one full timeout per caller.
+struct InFlight<T> {
+    result: Mutex<Option<T>>,
+    done: Condvar,
+}
+
+impl<T: Clone> InFlight<T> {
+    fn new() -> Arc<Self> {
+        Arc::new(Self { result: Mutex::new(None), done: Condvar::new() })
+    }
+
+    fn finish(&self, value: T) {
+        self.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert(value);
+        self.done.notify_all();
+    }
+
+    fn wait(&self) -> T {
+        let mut r = self.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            if let Some(value) = r.as_ref() {
+                return value.clone();
+            }
+            r = self.done.wait(r).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
+
+#[derive(Default)]
+struct TokenState {
+    cached: CachedToken,
+    in_flight: Option<Arc<InFlight<Result<String>>>>,
+}
+
+#[derive(Default)]
+struct TokenCache {
+    state: Mutex<TokenState>,
+}
+
+impl TokenCache {
+    const fn new(cached: CachedToken) -> Self {
+        Self { state: Mutex::new(TokenState { cached, in_flight: None }) }
+    }
+
+    fn reset(&self) {
+        let mut s = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        s.cached = CachedToken { generation: s.cached.generation + 1, ..CachedToken::default() };
+    }
+}
+
+type UserFlight = (u64, UserCredentials, Arc<InFlight<Result<Option<String>>>>);
+
+#[derive(Default)]
+struct UserTokenState {
+    cached: CachedUserToken,
+    in_flight: Option<UserFlight>,
+}
+
+#[derive(Default)]
+struct UserTokenCache {
+    state: Mutex<UserTokenState>,
+}
+
+impl UserTokenCache {
+    const fn new() -> Self {
+        Self {
+            state: Mutex::new(UserTokenState {
+                cached: CachedUserToken {
+                    cached: CachedToken { token: String::new(), expiry: None, generation: 0 },
+                    owner: None,
+                    session_generation: 0,
+                },
+                in_flight: None,
+            }),
+        }
+    }
+
+    fn reset_session(&self) {
+        let mut s = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        s.cached.reset_session();
+        s.in_flight = None;
+    }
+
+    fn reset_token(&self) {
+        let mut s = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        s.cached.reset_token();
+    }
+}
+
+static USER_TOKEN: UserTokenCache = UserTokenCache::new();
+static OPENAPI_TOKEN: TokenCache = TokenCache::new(CachedToken { token: String::new(), expiry: None, generation: 0 });
 enum CountryLookup {
     Found(String),
     RetryAfter(Instant),
@@ -128,16 +213,17 @@ impl CountryLookup {
     }
 }
 
-static COUNTRY: Mutex<Option<CountryLookup>> = Mutex::new(None);
+struct CountryState {
+    lookup: Option<CountryLookup>,
+    in_flight: Option<(u64, Arc<InFlight<String>>)>,
+    epoch: u64,
+}
+
+static COUNTRY: Mutex<CountryState> = Mutex::new(CountryState { lookup: None, in_flight: None, epoch: 0 });
 
 /// Forget the cached user access token (after sign-in/out).
 pub fn reset_user_token() {
-    USER_TOKEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).reset_session();
-}
-
-fn reset(cache: &Mutex<CachedToken>) {
-    let mut t = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    *t = CachedToken { generation: t.generation + 1, ..CachedToken::default() };
+    USER_TOKEN.reset_session();
 }
 
 /// [`crate::diag::net::send`] that forgets the cached access tokens on a 401, so the next
@@ -145,8 +231,8 @@ fn reset(cache: &Mutex<CachedToken>) {
 pub(crate) fn send(rb: RequestBuilder) -> reqwest::Result<Response> {
     let resp = crate::diag::net::send(rb)?;
     if resp.status() == StatusCode::UNAUTHORIZED {
-        USER_TOKEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).reset_token();
-        reset(&OPENAPI_TOKEN);
+        USER_TOKEN.reset_token();
+        OPENAPI_TOKEN.reset();
     }
     Ok(resp)
 }
@@ -186,33 +272,94 @@ fn exchange_token(form: &[(&str, &str)]) -> Result<AccessToken> {
     Ok(resp.json()?)
 }
 
-fn fetch_access_token(cache: &Mutex<CachedToken>, form: &[(&str, &str)]) -> Result<String> {
-    // Release the lock before the (slow) token request.
-    let (cached, generation) = {
-        let c = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        (c.valid(), c.generation)
+fn fetch_access_token_with(cache: &TokenCache, exchange: impl FnOnce() -> Result<AccessToken>) -> Result<String> {
+    struct FlightGuard<'a> {
+        cache: &'a TokenCache,
+        flight: Arc<InFlight<Result<String>>>,
+        finished: bool,
+    }
+    impl Drop for FlightGuard<'_> {
+        fn drop(&mut self) {
+            if !self.finished {
+                let mut s = self.cache.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if s.in_flight.as_ref().is_some_and(|f| Arc::ptr_eq(f, &self.flight)) {
+                    s.in_flight = None;
+                }
+                drop(s);
+                self.flight.finish(Err(CoreError::Other("token refresh aborted".into())));
+            }
+        }
+    }
+
+    // Release `state` before the (slow) token request.
+    let (flight, generation) = {
+        let mut s = cache.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(t) = s.cached.valid() {
+            return Ok(t);
+        }
+        if let Some(running) = s.in_flight.as_ref() {
+            let running = Arc::clone(running);
+            drop(s);
+            return running.wait();
+        }
+        let flight = InFlight::new();
+        s.in_flight = Some(Arc::clone(&flight));
+        (flight, s.cached.generation)
     };
-    if let Some(t) = cached {
-        return Ok(t);
+    let mut guard = FlightGuard { cache, flight: Arc::clone(&flight), finished: false };
+    let outcome = exchange().map(|t| {
+        let mut s = cache.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if s.in_flight.as_ref().is_some_and(|f| Arc::ptr_eq(f, &flight)) {
+            s.in_flight = None;
+        }
+        if s.cached.generation == generation {
+            let ttl = Duration::from_secs(t.expires_in);
+            s.cached = CachedToken { token: t.access_token.clone(), expiry: Some((Instant::now() + ttl, SystemTime::now() + ttl)), generation };
+        }
+        t.access_token
+    });
+    if outcome.is_err() {
+        let mut s = cache.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if s.in_flight.as_ref().is_some_and(|f| Arc::ptr_eq(f, &flight)) {
+            s.in_flight = None;
+        }
     }
-    let t = exchange_token(form)?;
-    let mut c = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if c.generation == generation {
-        let ttl = Duration::from_secs(t.expires_in);
-        *c = CachedToken { token: t.access_token.clone(), expiry: Some((Instant::now() + ttl, SystemTime::now() + ttl)), generation };
-    }
-    Ok(t.access_token)
+    guard.finished = true;
+    flight.finish(outcome.clone());
+    outcome
+}
+
+fn fetch_access_token(cache: &TokenCache, form: &[(&str, &str)]) -> Result<String> {
+    fetch_access_token_with(cache, || exchange_token(form))
 }
 
 fn fetch_user_access_token(
-    cache: &Mutex<CachedUserToken>,
+    cache: &UserTokenCache,
     store: &dyn crate::auth::TokenStore,
     expected_user: Option<&str>,
     exchange: impl FnOnce(&str) -> Result<AccessToken>,
 ) -> Result<Option<String>> {
+    struct FlightGuard<'a> {
+        cache: &'a UserTokenCache,
+        flight: Arc<InFlight<Result<Option<String>>>>,
+        finished: bool,
+    }
+    impl Drop for FlightGuard<'_> {
+        fn drop(&mut self) {
+            if !self.finished {
+                let mut s = self.cache.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if s.in_flight.as_ref().is_some_and(|(_, _, f)| Arc::ptr_eq(f, &self.flight)) {
+                    s.in_flight = None;
+                }
+                drop(s);
+                self.flight.finish(Err(CoreError::Other("token refresh aborted".into())));
+            }
+        }
+    }
+
     // Snapshot the session generation before reading the store, so an account switch
     // (and its `reset_user_token`) before the cache lock cannot pass as the new session.
-    let session_gen = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).session_generation;
+    let session_gen = cache.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).cached.session_generation;
 
     let Some(creds) = store.credentials() else { return Ok(None) };
     if let Some(expected) = expected_user
@@ -221,50 +368,83 @@ fn fetch_user_access_token(
         return Err(CoreError::NotSignedIn);
     }
 
-    // Release the lock before the (slow) token request.
-    let cache_gen = {
-        let c = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if c.session_generation != session_gen {
+    // Release `state` before the (slow) token request.
+    let (flight, cache_gen) = {
+        let mut s = cache.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if s.cached.session_generation != session_gen {
             return Err(CoreError::NotSignedIn);
         }
-        if let Some(token) = c.valid_for(&creds) {
+        if let Some(token) = s.cached.valid_for(&creds) {
             return Ok(Some(token));
         }
-        c.cached.generation
+        if let Some((fg, fc, running)) = s.in_flight.as_ref()
+            && *fg == session_gen
+            && *fc == creds
+        {
+            let running = Arc::clone(running);
+            drop(s);
+            let res = running.wait();
+            if res.is_ok() {
+                let still_same_session = cache.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).cached.session_generation == session_gen;
+                if !still_same_session || store.credentials().as_ref() != Some(&creds) {
+                    return Err(CoreError::NotSignedIn);
+                }
+            }
+            return res;
+        }
+        let flight = InFlight::new();
+        s.in_flight = Some((session_gen, creds.clone(), Arc::clone(&flight)));
+        (flight, s.cached.cached.generation)
     };
+    let mut guard = FlightGuard { cache, flight: Arc::clone(&flight), finished: false };
 
-    let t = exchange(&creds.refresh_token)?;
-    if let Some(token_user_id) = t.user_id()
-        && token_user_id != creds.user_id
-    {
-        return Err(CoreError::NotSignedIn);
-    }
-
-    // Re-check credentials before locking the cache (never hold the mutex across store I/O).
-    if store.credentials().as_ref() != Some(&creds) {
-        return Err(CoreError::NotSignedIn);
-    }
-    {
-        let mut c = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if c.session_generation != session_gen {
+    let outcome = (|| -> Result<Option<String>> {
+        let t = exchange(&creds.refresh_token)?;
+        if let Some(token_user_id) = t.user_id()
+            && token_user_id != creds.user_id
+        {
             return Err(CoreError::NotSignedIn);
         }
-        if c.cached.generation == cache_gen {
-            let ttl = Duration::from_secs(t.expires_in);
-            c.cached = CachedToken {
-                token: t.access_token.clone(),
-                expiry: Some((Instant::now() + ttl, SystemTime::now() + ttl)),
-                generation: cache_gen,
-            };
-            c.owner = Some(creds.clone());
+
+        // Re-check credentials before locking the cache (never hold the mutex across store I/O).
+        if store.credentials().as_ref() != Some(&creds) {
+            return Err(CoreError::NotSignedIn);
+        }
+        {
+            let mut s = cache.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if s.in_flight.as_ref().is_some_and(|(_, _, f)| Arc::ptr_eq(f, &flight)) {
+                s.in_flight = None;
+            }
+            if s.cached.session_generation != session_gen {
+                return Err(CoreError::NotSignedIn);
+            }
+            if s.cached.cached.generation == cache_gen {
+                let ttl = Duration::from_secs(t.expires_in);
+                s.cached.cached = CachedToken {
+                    token: t.access_token.clone(),
+                    expiry: Some((Instant::now() + ttl, SystemTime::now() + ttl)),
+                    generation: cache_gen,
+                };
+                s.cached.owner = Some(creds.clone());
+            }
+        }
+        // Catch a store-updated-before-reset switch that landed between the pre-lock check and
+        // acquiring `cache`; `c.owner` is bound to `creds` so a replacement account still can't read it.
+        if store.credentials().as_ref() != Some(&creds) {
+            return Err(CoreError::NotSignedIn);
+        }
+        Ok(Some(t.access_token))
+    })();
+
+    {
+        let mut s = cache.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if s.in_flight.as_ref().is_some_and(|(_, _, f)| Arc::ptr_eq(f, &flight)) {
+            s.in_flight = None;
         }
     }
-    // Catch a store-updated-before-reset switch that landed between the pre-lock check and
-    // acquiring `cache`; `c.owner` is bound to `creds` so a replacement account still can't read it.
-    if store.credentials().as_ref() != Some(&creds) {
-        return Err(CoreError::NotSignedIn);
-    }
-    Ok(Some(t.access_token))
+    guard.finished = true;
+    flight.finish(outcome.clone());
+    outcome
 }
 
 /// secrets.AuthStrategy: user's refresh token.
@@ -330,13 +510,44 @@ pub fn country_code() -> String {
 /// The account's session country, else the IP-based context (Go used only the
 /// latter, which can be wrong). Successful lookups are cached until [`reset_country_code`].
 pub fn automatic_country_code() -> String {
-    let lock = || COUNTRY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(c) = lock().as_ref().and_then(CountryLookup::cached_code) {
-        return c.to_owned();
+    struct CountryFlightGuard {
+        flight: Arc<InFlight<String>>,
+        finished: bool,
     }
+    impl Drop for CountryFlightGuard {
+        fn drop(&mut self) {
+            if !self.finished {
+                let mut g = COUNTRY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if g.in_flight.as_ref().is_some_and(|(_, f)| Arc::ptr_eq(f, &self.flight)) {
+                    g.in_flight = None;
+                }
+                drop(g);
+                self.flight.finish("WW".to_owned());
+            }
+        }
+    }
+
+    let lock = || COUNTRY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (epoch, flight) = {
+        let mut g = lock();
+        if let Some(c) = g.lookup.as_ref().and_then(CountryLookup::cached_code) {
+            return c.to_owned();
+        }
+        if let Some((fg, running)) = g.in_flight.as_ref()
+            && *fg == g.epoch
+        {
+            let running = Arc::clone(running);
+            drop(g);
+            return running.wait();
+        }
+        let flight = InFlight::new();
+        let epoch = g.epoch;
+        g.in_flight = Some((epoch, Arc::clone(&flight)));
+        (epoch, flight)
+    };
+    let mut guard = CountryFlightGuard { flight: Arc::clone(&flight), finished: false };
     // The network lookup runs without holding COUNTRY, so `reset_country_code`
     // (called on the UI thread at login/logout) never waits on HTTP.
-    let epoch = COUNTRY_GEN.load(std::sync::atomic::Ordering::SeqCst);
     let c = match session_country_code().or_else(|e| {
         log::debug!("session country unavailable: {e:#}");
         fetch_country_code()
@@ -350,24 +561,32 @@ pub fn automatic_country_code() -> String {
             CountryLookup::RetryAfter(Instant::now() + Duration::from_secs(2))
         }
     };
-    let mut g = lock();
-    let code = c.cached_code().unwrap_or("WW").to_owned();
-    if COUNTRY_GEN.load(std::sync::atomic::Ordering::SeqCst) != epoch {
-        return code;
-    }
-    if let Some(CountryLookup::Found(code)) = g.as_ref() {
-        return code.clone();
-    }
-    *g = Some(c);
+    let code = {
+        let mut g = lock();
+        if g.in_flight.as_ref().is_some_and(|(_, f)| Arc::ptr_eq(f, &flight)) {
+            g.in_flight = None;
+        }
+        let code = c.cached_code().unwrap_or("WW").to_owned();
+        if g.epoch != epoch {
+            code
+        } else if let Some(CountryLookup::Found(existing)) = g.lookup.as_ref() {
+            existing.clone()
+        } else {
+            g.lookup = Some(c);
+            code
+        }
+    };
+    guard.finished = true;
+    flight.finish(code.clone());
     code
 }
 
-static COUNTRY_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// Forgets the discovered country (e.g. after login/logout or a preference change).
 pub fn reset_country_code() {
-    COUNTRY_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    *COUNTRY.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    let mut g = COUNTRY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    g.epoch = g.epoch.wrapping_add(1);
+    g.lookup = None;
+    g.in_flight = None;
 }
 
 fn utc_offset() -> String {
@@ -441,12 +660,24 @@ fn get_json<T: DeserializeOwned>(path: &str, query: &[(&str, String)]) -> Result
     decode_json(send(request(Method::GET, path, query)?)?, path)
 }
 
+fn get_openapi_json<T: DeserializeOwned>(path: &str, query: &[(&str, String)]) -> Result<T> {
+    decode_openapi_json(send(request(Method::GET, path, query)?)?, path)
+}
+
 fn decode_json<T: DeserializeOwned>(resp: Response, context: &str) -> Result<T> {
     if resp.status() != StatusCode::OK {
         return Err(read_http_error(resp));
     }
     let bytes = resp.bytes()?;
     openapi::from_slice_lenient(&bytes).with_context(|| format!("decoding {context}"))
+}
+
+fn decode_openapi_json<T: DeserializeOwned>(resp: Response, context: &str) -> Result<T> {
+    if resp.status() != StatusCode::OK {
+        return Err(read_http_error(resp));
+    }
+    let bytes = resp.bytes()?;
+    serde_json::from_slice(&bytes).with_context(|| format!("decoding {context}"))
 }
 
 fn read_http_error(resp: Response) -> CoreError {
@@ -529,12 +760,12 @@ pub(crate) fn user_bearer_for(expected_user: &str) -> Result<String> {
         .ok_or(CoreError::NotSignedIn)
 }
 
-fn cached_user_token_in(cache: &Mutex<CachedUserToken>, store: &dyn crate::auth::TokenStore, expected_user: &str) -> Option<String> {
+fn cached_user_token_in(cache: &UserTokenCache, store: &dyn crate::auth::TokenStore, expected_user: &str) -> Option<String> {
     let creds = store.credentials()?;
     if creds.user_id != expected_user {
         return None;
     }
-    cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).valid_for(&creds)
+    cache.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).cached.valid_for(&creds)
 }
 
 /// The user access token for `expected_user` if one is cached and valid; never a network call.
@@ -616,16 +847,16 @@ fn openapi(path: &str) -> String {
 // ---------------- OpenAPI v2 ----------------
 
 pub fn album(id: &str, include: &[&str]) -> Result<openapi::Album> {
-    get_json(&openapi(&format!("/v2/albums/{id}")), &include_q(include))
+    get_openapi_json(&openapi(&format!("/v2/albums/{id}")), &include_q(include))
 }
 pub fn artist(id: &str, include: &[&str]) -> Result<openapi::Artist> {
-    get_json(&openapi(&format!("/v2/artists/{id}")), &include_q(include))
+    get_openapi_json(&openapi(&format!("/v2/artists/{id}")), &include_q(include))
 }
 pub fn playlist(id: &str, include: &[&str]) -> Result<openapi::Playlist> {
-    get_json(&openapi(&format!("/v2/playlists/{id}")), &include_q(include))
+    get_openapi_json(&openapi(&format!("/v2/playlists/{id}")), &include_q(include))
 }
 pub fn track(id: &str, include: &[&str]) -> Result<openapi::Track> {
-    get_json(&openapi(&format!("/v2/tracks/{id}")), &include_q(include))
+    get_openapi_json(&openapi(&format!("/v2/tracks/{id}")), &include_q(include))
 }
 
 /// Most ids TIDAL takes in one [`tracks`] request.
@@ -636,12 +867,12 @@ pub const TRACKS_PER_REQUEST: usize = 20;
 pub fn tracks(ids: &[String], include: &[&str]) -> Result<openapi::Response<Vec<openapi::TrackData>>> {
     let mut q = vec![("filter[id]", ids.join(","))];
     q.extend(include_q(include));
-    get_json(&openapi("/v2/tracks"), &q)
+    get_openapi_json(&openapi("/v2/tracks"), &q)
 }
 
 /// GET of a paginated relationship (`.../relationships/<x>`).
 pub fn relationship(path: &str, cursor: &str, include: &[&str]) -> Result<openapi::Relationships> {
-    get_json(&openapi(path), &relationship_q(cursor, include))
+    get_openapi_json(&openapi(path), &relationship_q(cursor, include))
 }
 
 fn relationship_q(cursor: &str, include: &[&str]) -> Vec<(&'static str, String)> {
@@ -660,7 +891,7 @@ pub fn album_items(id: &str, cursor: &str, include: &[&str]) -> Result<openapi::
 pub fn playlist_items(id: &str, order: Option<Order<TrackSort>>, cursor: &str, include: &[&str]) -> Result<openapi::Relationships> {
     let mut q = relationship_q(cursor, include);
     q.extend(order.map(|o| ("sort", o.to_string())));
-    get_json(&openapi(&format!("/v2/playlists/{id}/relationships/items")), &q)
+    get_openapi_json(&openapi(&format!("/v2/playlists/{id}/relationships/items")), &q)
 }
 pub fn track_radio(id: &str, cursor: &str, include: &[&str]) -> Result<openapi::Relationships> {
     relationship(&format!("/v2/tracks/{id}/relationships/radio"), cursor, include)
@@ -669,7 +900,7 @@ pub fn track_radio(id: &str, cursor: &str, include: &[&str]) -> Result<openapi::
 pub fn user_collection_items<K: CollectionKey>(user_id: &str, order: Order<K>, cursor: &str, include: &[&str]) -> Result<openapi::Relationships> {
     let mut q = vec![("sort", order.to_string())];
     q.extend(relationship_q(cursor, include));
-    get_json(&openapi(&format!("/v2/userCollection{}/{user_id}/relationships/items", K::COLLECTION)), &q)
+    get_openapi_json(&openapi(&format!("/v2/userCollection{}/{user_id}/relationships/items", K::COLLECTION)), &q)
 }
 
 fn search_json<T: DeserializeOwned>(path: &str, query: &[(&str, String)], operation: &str) -> Result<T> {
@@ -677,7 +908,7 @@ fn search_json<T: DeserializeOwned>(path: &str, query: &[(&str, String)], operat
     if resp.status() == StatusCode::BAD_REQUEST {
         log::error!("TIDAL search {operation} failed: HTTP 400");
     }
-    decode_json(resp, operation)
+    decode_openapi_json(resp, operation)
 }
 
 pub fn search(query: &str, include: &[&str]) -> Result<openapi::SearchResultSingle> {
@@ -707,13 +938,13 @@ pub fn manifest_query(formats: &[&str], manifest_type: &str) -> Vec<(&'static st
 
 /// MPEG-DASH manifest (desktop, `GStreamer`).
 pub fn track_manifest(id: &str, formats: &[&str]) -> Result<openapi::TrackManifest> {
-    get_json(&openapi(&format!("/v2/trackManifests/{id}")), &manifest_query(formats, openapi::MANIFEST_TYPE_MPEG_DASH))
+    get_openapi_json(&openapi(&format!("/v2/trackManifests/{id}")), &manifest_query(formats, openapi::MANIFEST_TYPE_MPEG_DASH))
 }
 
 /// HLS manifest: `attributes.uri` is a master playlist with unencrypted fMP4
 /// segments, playable by `AVPlayer` for AAC, FLAC and `FLAC_HIRES`.
 pub fn track_manifest_hls(id: &str, formats: &[&str]) -> Result<openapi::TrackManifest> {
-    get_json(&openapi(&format!("/v2/trackManifests/{id}")), &manifest_query(formats, openapi::MANIFEST_TYPE_HLS))
+    get_openapi_json(&openapi(&format!("/v2/trackManifests/{id}")), &manifest_query(formats, openapi::MANIFEST_TYPE_HLS))
 }
 
 // ---------------- v1 ----------------
@@ -764,7 +995,7 @@ pub fn favourite_ids(user_id: &str, if_none_match: &str) -> Result<Option<(legac
         return Err(read_http_error(resp));
     }
     let etag = resp.headers().get("etag").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-    Ok(Some((openapi::from_slice_lenient(&resp.bytes()?)?, etag)))
+    Ok(Some((serde_json::from_slice(&resp.bytes()?)?, etag)))
 }
 
 /// kind: tracks | albums | playlists | artists
@@ -842,7 +1073,7 @@ fn next_cursor<D>(r: &openapi::Response<D>) -> Option<String> {
 
 /// Turns a `GET /v2/playlists?filter[owners.id]=me` page into playlists plus the next cursor.
 pub fn parse_own_playlists(bytes: &[u8]) -> Result<CursorPage<openapi::PlaylistData>> {
-    let r: openapi::Response<Vec<openapi::PlaylistData>> = openapi::from_slice_lenient(bytes).context("decoding playlists")?;
+    let r: openapi::Response<Vec<openapi::PlaylistData>> = serde_json::from_slice(bytes).context("decoding playlists")?;
     let next = next_cursor(&r);
     Ok((r.data.into_iter().filter(|p| p.type_ == "playlists" && !p.id.is_empty()).collect(), next))
 }
@@ -890,7 +1121,7 @@ pub fn own_playlists() -> Result<Vec<OwnPlaylist>> {
 
 /// One page of the IDs of the tracks in a playlist, in playlist order; videos are left out.
 pub fn playlist_track_ids_page(account: &Account, playlist_id: &str, cursor: Option<String>) -> Result<CursorPage<String>> {
-    let r: openapi::Relationships = account.get_json(&openapi(&format!("/v2/playlists/{playlist_id}/relationships/items")), &cursor_query(cursor))?;
+    let r: openapi::Relationships = account.get_openapi_json(&openapi(&format!("/v2/playlists/{playlist_id}/relationships/items")), &cursor_query(cursor))?;
     let next = next_cursor(&r);
     Ok((r.data.into_iter().filter(|item| item.type_ == "tracks").map(|item| item.id).collect(), next))
 }
@@ -943,7 +1174,7 @@ pub fn playlist_add_track(playlist_id: &str, track_id: &str) -> Result<()> {
 pub struct Account {
     refresh_token: String,
     // A run can outlast an access token, so the account renews its own.
-    token: Mutex<CachedToken>,
+    token: TokenCache,
     user_id: String,
     country: String,
 }
@@ -975,7 +1206,7 @@ impl Account {
     fn with_token<T>(&self, call: impl Fn(&str) -> Result<T>) -> Result<T> {
         match call(&self.bearer()?) {
             Err(CoreError::Http { status: 401, .. }) => {
-                reset(&self.token);
+                self.token.reset();
                 call(&self.bearer()?)
             }
             result => result,
@@ -996,6 +1227,10 @@ impl Account {
 
     fn get_json<T: DeserializeOwned>(&self, path: &str, query: &[(&str, String)]) -> Result<T> {
         decode_json(self.send(&Method::GET, path, query, |rb| rb)?, path)
+    }
+
+    fn get_openapi_json<T: DeserializeOwned>(&self, path: &str, query: &[(&str, String)]) -> Result<T> {
+        decode_openapi_json(self.send(&Method::GET, path, query, |rb| rb)?, path)
     }
 
     /// Like [`openapi_call`], for this account in its country.
@@ -1019,8 +1254,8 @@ pub fn account() -> Result<Account> {
         Err(e) => return Err(e),
     }
     let token = {
-        let cached = USER_TOKEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        cached.clone_for(&creds)
+        let s = USER_TOKEN.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        s.cached.clone_for(&creds)
     };
     let country = country_code();
     // The token request can outlast a sign-out or an account switch, and its token would
@@ -1028,13 +1263,13 @@ pub fn account() -> Result<Account> {
     if crate::auth::tokens().credentials().as_ref() != Some(&creds) {
         return Err(CoreError::Other("The signed-in account changed. Try again.".into()));
     }
-    Ok(Account { refresh_token: creds.refresh_token, token: Mutex::new(token), user_id: creds.user_id, country })
+    Ok(Account { refresh_token: creds.refresh_token, token: TokenCache::new(token), user_id: creds.user_id, country })
 }
 
 /// Another TIDAL account, signed in with its refresh token for this run only: neither
 /// the token nor its access token is stored.
 pub fn linked_account(refresh_token: &str) -> Result<Account> {
-    let account = Account { refresh_token: refresh_token.to_owned(), token: Mutex::default(), user_id: String::new(), country: String::new() };
+    let account = Account { refresh_token: refresh_token.to_owned(), token: TokenCache::default(), user_id: String::new(), country: String::new() };
     let session = account.with_token(session)?;
     if session.user_id == 0 {
         return Err(CoreError::Decode("TIDAL returned no user for the other account".into()));
@@ -1085,7 +1320,7 @@ pub fn tracks_by_isrc(isrcs: &[&str]) -> Result<Vec<openapi::TrackData>> {
         if !cursor.is_empty() {
             q.push(("page[cursor]", cursor));
         }
-        let page: openapi::Response<Vec<openapi::TrackData>> = get_json(&openapi("/v2/tracks"), &q)?;
+        let page: openapi::Response<Vec<openapi::TrackData>> = get_openapi_json(&openapi("/v2/tracks"), &q)?;
         out.extend(page.data);
         match page.links.meta.and_then(|m| m.next_cursor).filter(|c| !c.is_empty()) {
             Some(next) => cursor = next,
@@ -1292,7 +1527,7 @@ mod tests {
         let _sending = crate::diag::net::SENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let far = std::time::Duration::from_secs(3600);
         let creds = super::UserCredentials { user_id: "user-a".into(), refresh_token: "refresh-a".into() };
-        *super::USER_TOKEN.lock().expect("lock") = super::CachedUserToken {
+        super::USER_TOKEN.state.lock().expect("lock").cached = super::CachedUserToken {
             cached: super::CachedToken {
                 token: "stale".into(),
                 expiry: Some((std::time::Instant::now() + far, std::time::SystemTime::now() + far)),
@@ -1301,12 +1536,12 @@ mod tests {
             owner: Some(creds.clone()),
             session_generation: 0,
         };
-        assert_eq!(super::USER_TOKEN.lock().expect("lock").valid_for(&creds).as_deref(), Some("stale"));
+        assert_eq!(super::USER_TOKEN.state.lock().expect("lock").cached.valid_for(&creds).as_deref(), Some("stale"));
         let resp = super::send(super::http().get(format!("http://{addr}/"))).expect("send");
         assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED);
-        let after = super::USER_TOKEN.lock().expect("lock");
-        assert_eq!(after.valid_for(&creds), None, "a 401 drops the token so the next request refreshes");
-        assert_eq!(after.session_generation, 0, "a 401 must not bump session_generation");
+        let after = super::USER_TOKEN.state.lock().expect("lock");
+        assert_eq!(after.cached.valid_for(&creds), None, "a 401 drops the token so the next request refreshes");
+        assert_eq!(after.cached.session_generation, 0, "a 401 must not bump session_generation");
     }
 
     struct MemStore {
@@ -1346,26 +1581,26 @@ mod tests {
 
     #[test]
     fn generation_bump_rejects_in_flight_token() {
-        let cache = std::sync::Mutex::new(super::CachedUserToken::default());
+        let cache = super::UserTokenCache::default();
         let store = MemStore::new("user-a", "refresh-a");
 
         let result = super::fetch_user_access_token(&cache, &store, None, |refresh| {
             assert_eq!(refresh, "refresh-a");
             // Simulate session_changed() / reset_user_token() running while the refresh is in flight.
-            cache.lock().expect("cache").reset_session();
+            cache.reset_session();
             access("stale-token-a")
         });
 
         assert!(matches!(result, Err(super::CoreError::NotSignedIn)), "expected NotSignedIn, got {result:?}");
         let creds_a = super::UserCredentials { user_id: "user-a".into(), refresh_token: "refresh-a".into() };
-        assert_eq!(cache.lock().expect("cache").valid_for(&creds_a), None, "stale token must not be cached");
+        assert_eq!(cache.state.lock().expect("cache").cached.valid_for(&creds_a), None, "stale token must not be cached");
     }
 
     #[test]
     fn account_switch_between_credential_read_and_cache_lock_cannot_poison_new_account() {
         struct RacingStore<'a> {
             inner: MemStore,
-            cache: &'a std::sync::Mutex<super::CachedUserToken>,
+            cache: &'a super::UserTokenCache,
         }
 
         impl crate::auth::TokenStore for RacingStore<'_> {
@@ -1378,12 +1613,12 @@ mod tests {
             fn credentials(&self) -> Option<super::UserCredentials> {
                 let snapshot = self.inner.credentials();
                 self.inner.switch("user-b", "refresh-b");
-                self.cache.lock().expect("cache").reset_session();
+                self.cache.reset_session();
                 snapshot
             }
         }
 
-        let cache = std::sync::Mutex::new(super::CachedUserToken::default());
+        let cache = super::UserTokenCache::default();
         let store = RacingStore { inner: MemStore::new("user-a", "refresh-a"), cache: &cache };
 
         let result = super::fetch_user_access_token(&cache, &store, None, |_| {
@@ -1402,7 +1637,7 @@ mod tests {
 
     #[test]
     fn account_switch_during_exchange_without_reset_cannot_poison_new_account() {
-        let cache = std::sync::Mutex::new(super::CachedUserToken::default());
+        let cache = super::UserTokenCache::default();
         let store = MemStore::new("user-a", "refresh-a");
 
         let result = super::fetch_user_access_token(&cache, &store, None, |refresh| {
@@ -1423,7 +1658,7 @@ mod tests {
 
     #[test]
     fn store_updated_before_reset_never_reuses_previous_accounts_cached_token() {
-        let cache = std::sync::Mutex::new(super::CachedUserToken::default());
+        let cache = super::UserTokenCache::default();
         let store = MemStore::new("user-a", "refresh-a");
 
         let tok_a = super::fetch_user_access_token(&cache, &store, Some("user-a"), |refresh| {
@@ -1469,29 +1704,29 @@ mod tests {
 
     #[test]
     fn same_account_401_during_refresh_still_returns_fresh_token_without_caching() {
-        let cache = std::sync::Mutex::new(super::CachedUserToken::default());
+        let cache = super::UserTokenCache::default();
         let store = MemStore::new("user-a", "refresh-a");
 
         let tok = super::fetch_user_access_token(&cache, &store, Some("user-a"), |refresh| {
             assert_eq!(refresh, "refresh-a");
             // Another request on the same account got 401 and cleared the cache, without ending the session.
-            cache.lock().expect("cache").reset_token();
+            cache.reset_token();
             access("fresh-token-a")
         })
         .expect("same-account 401 must not look like sign-out");
         assert_eq!(tok.as_deref(), Some("fresh-token-a"));
 
         let creds_a = super::UserCredentials { user_id: "user-a".into(), refresh_token: "refresh-a".into() };
-        assert_eq!(cache.lock().expect("cache").valid_for(&creds_a), None, "token racing a 401 is not cached");
+        assert_eq!(cache.state.lock().expect("cache").cached.valid_for(&creds_a), None, "token racing a 401 is not cached");
 
         let next = super::fetch_user_access_token(&cache, &store, Some("user-a"), |_| access("cached-token-a")).expect("next refresh");
         assert_eq!(next.as_deref(), Some("cached-token-a"));
-        assert_eq!(cache.lock().expect("cache").valid_for(&creds_a).as_deref(), Some("cached-token-a"));
+        assert_eq!(cache.state.lock().expect("cache").cached.valid_for(&creds_a).as_deref(), Some("cached-token-a"));
     }
 
     #[test]
     fn token_response_for_other_account_is_rejected_and_not_cached() {
-        let cache = std::sync::Mutex::new(super::CachedUserToken::default());
+        let cache = super::UserTokenCache::default();
         // Simulate a torn/mixed credential pair where user_id is 100 but the refresh token belongs to 200.
         let store = MemStore::new("100", "refresh-200");
         let creds = super::UserCredentials { user_id: "100".into(), refresh_token: "refresh-200".into() };
@@ -1500,7 +1735,7 @@ mod tests {
             Ok(super::AccessToken { access_token: "token-200".into(), expires_in: 3600, user_id: Some(200), user: None })
         });
         assert!(matches!(err_top, Err(crate::error::CoreError::NotSignedIn)));
-        assert_eq!(cache.lock().expect("cache").valid_for(&creds), None);
+        assert_eq!(cache.state.lock().expect("cache").cached.valid_for(&creds), None);
 
         let err_nested = super::fetch_user_access_token(&cache, &store, Some("100"), |_| {
             Ok(super::AccessToken {
@@ -1511,14 +1746,228 @@ mod tests {
             })
         });
         assert!(matches!(err_nested, Err(crate::error::CoreError::NotSignedIn)));
-        assert_eq!(cache.lock().expect("cache").valid_for(&creds), None);
+        assert_eq!(cache.state.lock().expect("cache").cached.valid_for(&creds), None);
 
         let ok = super::fetch_user_access_token(&cache, &store, Some("100"), |_| {
             Ok(super::AccessToken { access_token: "token-100".into(), expires_in: 3600, user_id: Some(100), user: None })
         })
         .expect("matching account token");
         assert_eq!(ok.as_deref(), Some("token-100"));
-        assert_eq!(cache.lock().expect("cache").valid_for(&creds).as_deref(), Some("token-100"));
+        assert_eq!(cache.state.lock().expect("cache").cached.valid_for(&creds).as_deref(), Some("token-100"));
+    }
+
+    fn wait_until(mut ready: impl FnMut() -> bool) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if ready() {
+                return true;
+            }
+            std::thread::yield_now();
+        }
+        ready()
+    }
+
+    fn run_within(f: impl FnOnce() + Send + 'static) -> bool {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            f();
+            let _ = tx.send(());
+        });
+        let done = rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok();
+        if done {
+            handle.join().expect("worker");
+        }
+        done
+    }
+
+    #[test]
+    fn concurrent_token_refreshes_coalesce_without_blocking_reset() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, mpsc};
+        use std::time::Duration;
+
+        let user_cache = Arc::new(super::UserTokenCache::default());
+        let store = Arc::new(MemStore::new("user-a", "refresh-a"));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+
+        let first = {
+            let (cache, store, calls) = (Arc::clone(&user_cache), Arc::clone(&store), Arc::clone(&calls));
+            std::thread::spawn(move || {
+                super::fetch_user_access_token(&cache, store.as_ref(), Some("user-a"), |_| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    entered_tx.send(()).expect("entered");
+                    release_rx.recv().expect("release");
+                    access("tok-shared")
+                })
+            })
+        };
+        entered_rx.recv_timeout(Duration::from_secs(5)).expect("first entered exchange");
+
+        // A second 401 on the same account while the first refresh runs must neither block nor detach the flight.
+        let reset_done = {
+            let cache = Arc::clone(&user_cache);
+            run_within(move || cache.reset_token())
+        };
+        if !reset_done {
+            let _ = release_tx.send(());
+            panic!("reset_token blocked on an in-flight user refresh");
+        }
+
+        let mut waiters = Vec::new();
+        for _ in 0..4 {
+            let (cache, store, calls) = (Arc::clone(&user_cache), Arc::clone(&store), Arc::clone(&calls));
+            waiters.push(std::thread::spawn(move || {
+                super::fetch_user_access_token(&cache, store.as_ref(), Some("user-a"), |_| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    access("unexpected-second-exchange")
+                })
+            }));
+        }
+        // Leader holds 3 refs (in_flight + local + guard); wait until every follower holds a ref too.
+        let joined = wait_until(|| {
+            user_cache.state.try_lock().ok().is_some_and(|s| s.in_flight.as_ref().is_some_and(|(_, _, f)| Arc::strong_count(f) >= 3 + waiters.len()))
+        });
+
+        release_tx.send(()).expect("release");
+        assert!(joined, "followers did not join the active user token flight before deadline");
+        assert_eq!(first.join().expect("first").expect("first ok").as_deref(), Some("tok-shared"));
+        for w in waiters {
+            assert_eq!(w.join().expect("waiter").expect("waiter ok").as_deref(), Some("tok-shared"));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "concurrent misses and 401 bursts must share one refresh");
+
+        // Same coalescing for client-credentials / account tokens (including a mid-flight 401 reset).
+        let app_cache = Arc::new(super::TokenCache::default());
+        let app_calls = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = mpsc::channel();
+        let (rel_tx, rel_rx) = mpsc::channel();
+        let lead = {
+            let (c, n) = (Arc::clone(&app_cache), Arc::clone(&app_calls));
+            std::thread::spawn(move || {
+                super::fetch_access_token_with(&c, || {
+                    n.fetch_add(1, Ordering::SeqCst);
+                    tx.send(()).expect("lead entered");
+                    rel_rx.recv().expect("lead release");
+                    access("app-tok")
+                })
+            })
+        };
+        rx.recv_timeout(Duration::from_secs(5)).expect("lead entered");
+        let app_reset_done = {
+            let cache = Arc::clone(&app_cache);
+            run_within(move || cache.reset())
+        };
+        if !app_reset_done {
+            let _ = rel_tx.send(());
+            panic!("TokenCache::reset blocked on an in-flight app refresh");
+        }
+        let follow = {
+            let (c, n) = (Arc::clone(&app_cache), Arc::clone(&app_calls));
+            std::thread::spawn(move || {
+                super::fetch_access_token_with(&c, || {
+                    n.fetch_add(1, Ordering::SeqCst);
+                    access("unexpected")
+                })
+            })
+        };
+        let joined = wait_until(|| app_cache.state.try_lock().ok().is_some_and(|s| s.in_flight.as_ref().is_some_and(|f| Arc::strong_count(f) >= 4)));
+        rel_tx.send(()).expect("release lead");
+        assert!(joined, "follower did not join the active app token flight before deadline");
+        assert_eq!(lead.join().expect("lead").expect("lead ok"), "app-tok");
+        assert_eq!(follow.join().expect("follow").expect("follow ok"), "app-tok");
+        assert_eq!(app_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn concurrent_failing_token_refreshes_share_the_error_and_retry_later() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, mpsc};
+        use std::time::Duration;
+
+        let user_cache = Arc::new(super::UserTokenCache::default());
+        let store = Arc::new(MemStore::new("user-a", "refresh-a"));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+
+        let lead = {
+            let (c, s, n) = (Arc::clone(&user_cache), Arc::clone(&store), Arc::clone(&calls));
+            std::thread::spawn(move || {
+                super::fetch_user_access_token(&c, s.as_ref(), Some("user-a"), |_| {
+                    n.fetch_add(1, Ordering::SeqCst);
+                    entered_tx.send(()).expect("entered");
+                    release_rx.recv().expect("release");
+                    Err(super::CoreError::Network("timed out".into()))
+                })
+            })
+        };
+        entered_rx.recv_timeout(Duration::from_secs(5)).expect("entered");
+        let mut waiters = Vec::new();
+        for _ in 0..3 {
+            let (c, s, n) = (Arc::clone(&user_cache), Arc::clone(&store), Arc::clone(&calls));
+            waiters.push(std::thread::spawn(move || {
+                super::fetch_user_access_token(&c, s.as_ref(), Some("user-a"), |_| {
+                    n.fetch_add(1, Ordering::SeqCst);
+                    access("unexpected-retry")
+                })
+            }));
+        }
+        let joined = wait_until(|| {
+            user_cache.state.try_lock().ok().is_some_and(|s| s.in_flight.as_ref().is_some_and(|(_, _, f)| Arc::strong_count(f) >= 3 + waiters.len()))
+        });
+        release_tx.send(()).expect("release");
+        assert!(joined, "followers did not join the failing user token flight before deadline");
+
+        assert!(matches!(lead.join().expect("lead"), Err(super::CoreError::Network(_))));
+        for w in waiters {
+            assert!(matches!(w.join().expect("waiter"), Err(super::CoreError::Network(_))));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "waiters must receive the shared failure without retrying serially");
+
+        // A later call after the failure retries fresh and succeeds.
+        let retry = super::fetch_user_access_token(&user_cache, store.as_ref(), Some("user-a"), |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            access("recovered")
+        })
+        .expect("retry ok");
+        assert_eq!(retry.as_deref(), Some("recovered"));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // Same error sharing for TokenCache.
+        let app_cache = Arc::new(super::TokenCache::default());
+        let app_calls = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = mpsc::channel();
+        let (rel_tx, rel_rx) = mpsc::channel();
+        let app_lead = {
+            let (c, n) = (Arc::clone(&app_cache), Arc::clone(&app_calls));
+            std::thread::spawn(move || {
+                super::fetch_access_token_with(&c, || {
+                    n.fetch_add(1, Ordering::SeqCst);
+                    tx.send(()).expect("app entered");
+                    rel_rx.recv().expect("app release");
+                    Err(super::CoreError::Network("timed out".into()))
+                })
+            })
+        };
+        rx.recv_timeout(Duration::from_secs(5)).expect("app entered");
+        let app_wait = {
+            let (c, n) = (Arc::clone(&app_cache), Arc::clone(&app_calls));
+            std::thread::spawn(move || {
+                super::fetch_access_token_with(&c, || {
+                    n.fetch_add(1, Ordering::SeqCst);
+                    access("unexpected")
+                })
+            })
+        };
+        let joined = wait_until(|| app_cache.state.try_lock().ok().is_some_and(|s| s.in_flight.as_ref().is_some_and(|f| Arc::strong_count(f) >= 4)));
+        rel_tx.send(()).expect("app release");
+        assert!(joined, "follower did not join the failing app token flight before deadline");
+        assert!(matches!(app_lead.join().expect("lead"), Err(super::CoreError::Network(_))));
+        assert!(matches!(app_wait.join().expect("wait"), Err(super::CoreError::Network(_))));
+        assert_eq!(app_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(super::fetch_access_token_with(&app_cache, || access("ok")).expect("retry"), "ok");
     }
 }
 
@@ -1548,7 +1997,7 @@ mod search_live {
         let hits = &r.data.relationships.top_hits.data;
         let (ar, al, pl, tr) = (r.included.artists(hits).len(), r.included.albums(hits).len(), r.included.playlists(hits).len(), r.included.tracks(hits).len());
         let mut c = std::collections::BTreeMap::new();
-        for o in r.included.0.iter() { *c.entry(o.type_.clone()).or_insert(0) += 1; }
+        for o in r.included.iter() { *c.entry(o.type_.clone()).or_insert(0) += 1; }
         let mut h = std::collections::BTreeMap::new();
         for o in hits { *h.entry(o.type_.clone()).or_insert(0) += 1; }
         eprintln!("included {c:?} hits {h:?}");

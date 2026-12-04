@@ -69,15 +69,34 @@ pub struct ServiceHealth {
     pub listenbrainz_offline: bool,
 }
 
+impl From<core::ServiceHealth> for ServiceHealth {
+    fn from(h: core::ServiceHealth) -> Self {
+        Self {
+            tidal_offline: h.tidal_offline,
+            lastfm_offline: h.lastfm_offline,
+            listenbrainz_offline: h.listenbrainz_offline,
+        }
+    }
+}
+
+/// Implemented by the app. Called on any thread, with no core lock held, whenever [`service_health`] changes.
+#[uniffi::export(with_foreign)]
+pub trait ServiceHealthListener: Send + Sync {
+    fn on_change(&self);
+}
+
 /// Current reachability of external services from the core's latest HTTP attempts.
 #[uniffi::export]
 pub fn service_health() -> ServiceHealth {
-    let h = core::service_health();
-    ServiceHealth {
-        tidal_offline: h.tidal_offline,
-        lastfm_offline: h.lastfm_offline,
-        listenbrainz_offline: h.listenbrainz_offline,
-    }
+    core::service_health().into()
+}
+
+/// Registers a listener for [`service_health`] transitions, replacing any previous one.
+#[uniffi::export]
+pub fn set_service_health_listener(listener: Option<Arc<dyn ServiceHealthListener>>) {
+    core::set_service_health_listener(listener.map(|l| -> Arc<dyn Fn() + Send + Sync> {
+        Arc::new(move || l.on_change())
+    }));
 }
 
 /// Clears stale service-offline flags when OS connectivity comes back.
@@ -267,5 +286,16 @@ mod tests {
 
         assert_eq!(diag_stats().net.len(), 5);
         assert!(diag_report("SDAT test".into()).starts_with("SDAT test"));
+    }
+
+    #[test]
+    fn service_health_listener_can_be_registered_and_cleared() {
+        struct Noop;
+        impl ServiceHealthListener for Noop {
+            fn on_change(&self) {}
+        }
+        set_service_health_listener(Some(Arc::new(Noop)));
+        assert_eq!(service_health(), ServiceHealth { tidal_offline: false, lastfm_offline: false, listenbrainz_offline: false });
+        set_service_health_listener(None);
     }
 }

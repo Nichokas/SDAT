@@ -3,7 +3,7 @@
 
 use std::collections::{HashSet, VecDeque};
 
-use rand::seq::{IndexedRandom, SliceRandom};
+use rand::seq::SliceRandom;
 
 use crate::api::{self, legacy};
 use crate::error::{CoreError, CoreResult as Result};
@@ -73,7 +73,7 @@ fn lazy(mut open: impl FnMut() -> Result<Option<PageSource>> + Send + 'static) -
 }
 
 fn random_favourite(cache: &state::FavouriteCache) -> Result<Option<String>> {
-    Ok(cache.get()?.choose(&mut rand::rng()).cloned())
+    cache.random()
 }
 
 struct Source {

@@ -2,7 +2,7 @@
 
 pub mod hls;
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -25,6 +25,8 @@ const TRIES: u32 = 3;
 const PROTECTED: usize = 2;
 /// Far more than a segment or playlist: a bigger body is not one, and must not fill the memory.
 const MAX_RESPONSE: usize = 64 << 20;
+/// Parallel HLS media-segment downloads after the init and first media segment succeed; also caps buffered segments.
+const SEGMENT_CONCURRENCY: usize = 4;
 
 /// A TIDAL track id: digits only, because it becomes a file name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -278,6 +280,8 @@ struct State {
     /// The last tracks a player looked up: their files are never deleted while they are here, even by `purge` or
     /// `remove`. Files nothing indexes go when their track leaves.
     recent: VecDeque<String>,
+    /// Deferred file generations of protected tracks to unlink once they leave `recent`.
+    unindexed: HashMap<String, Vec<u64>>,
     fills: HashMap<String, Arc<Fill>>,
 }
 
@@ -304,12 +308,20 @@ impl Store {
     /// missing or truncated, and files no entry names are deleted. Opening twice changes nothing more.
     pub fn open(dir: PathBuf, limit: u64, upstream: Box<dyn Upstream>) -> CoreResult<Self> {
         fs::create_dir_all(&dir)?;
-        let index = fs::read(dir.join(INDEX)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        let index = reconcile(&dir, index)?;
-        let store = Self { dir, upstream, state: Mutex::new(State { index, limit, recent: VecDeque::new(), fills: HashMap::new() }) };
+        let loaded = fs::read(dir.join(INDEX)).ok().and_then(|b| serde_json::from_slice::<Index>(&b).ok());
+        let mut dirty = loaded.is_none();
+        let (index, reconciled) = reconcile(&dir, loaded.unwrap_or_default())?;
+        dirty |= reconciled;
+        let store = Self {
+            dir,
+            upstream,
+            state: Mutex::new(State { index, limit, recent: VecDeque::new(), unindexed: HashMap::new(), fills: HashMap::new() }),
+        };
         let mut st = store.lock();
-        store.evict(&mut st, None);
-        store.save(&st);
+        dirty |= store.evict(&mut st, None);
+        if dirty {
+            store.save(&st);
+        }
         drop(st);
         Ok(store)
     }
@@ -345,41 +357,48 @@ impl Store {
         }
     }
 
-    fn delete_files(&self, st: &State, id: &str, file: u64) {
-        if st.protected(id) {
-            return;
-        }
+    fn remove_pair(&self, id: &str, file: u64) {
         let stem = stem(id, file);
         for ext in ["mp4", "m3u8"] {
             let _ = fs::remove_file(self.dir.join(format!("{stem}.{ext}")));
         }
     }
 
-    /// Files of `id` that a purge, a removal or a newer fill left on disk while it played.
-    fn delete_unindexed_files(&self, st: &State, id: &str) {
-        let keep = st.index.entries.get(id).map(|e| format!("{}.", stem(id, e.file)));
-        let Ok(dir) = fs::read_dir(&self.dir) else { return };
-        for f in dir.flatten() {
-            let name = f.file_name();
-            let Some(name) = name.to_str() else { continue };
-            let ours = name.strip_prefix(id).is_some_and(|rest| rest.starts_with('-'));
-            let done = matches!(Path::new(name).extension().and_then(|e| e.to_str()), Some("mp4" | "m3u8"));
-            if ours && done && !keep.as_ref().is_some_and(|k| name.starts_with(k.as_str())) {
-                let _ = fs::remove_file(f.path());
+    fn delete_files(&self, st: &mut State, id: &str, file: u64) {
+        if st.protected(id) {
+            st.unindexed.entry(id.to_owned()).or_default().push(file);
+            return;
+        }
+        self.remove_pair(id, file);
+    }
+
+    /// Unlinks deferred copies of `id` directly without scanning the cache directory.
+    fn delete_deferred_files(&self, st: &mut State, id: &str) {
+        let Some(files) = st.unindexed.remove(id) else { return };
+        let keep = st.index.entries.get(id).map(|e| e.file);
+        for file in files {
+            if keep != Some(file) {
+                self.remove_pair(id, file);
             }
         }
     }
 
-    fn evict(&self, st: &mut State, filled: Option<&str>) {
+    fn evict(&self, st: &mut State, filled: Option<&str>) -> bool {
+        let total = st.index.entries.values().fold(0u64, |t, e| t.saturating_add(e.bytes));
+        if total <= st.limit {
+            return false;
+        }
         let entries: Vec<(&str, u64, u64)> = st.index.entries.iter().map(|(id, e)| (id.as_str(), e.bytes, e.last_used)).collect();
         let mut protect: Vec<&str> = st.recent.iter().map(String::as_str).collect();
         protect.extend(filled);
         let gone: Vec<String> = evictions(&entries, st.limit, &protect).into_iter().map(str::to_owned).collect();
+        let evicted = !gone.is_empty();
         for id in gone {
             if let Some(e) = st.index.entries.remove(&id) {
                 self.delete_files(st, &id, e.file);
             }
         }
+        evicted
     }
 
     /// The entry of `id` that serves `wanted`. One whose files are missing or truncated is dropped.
@@ -405,19 +424,26 @@ impl Store {
         st.recent.push_front(track_id.to_owned());
         let released = if st.recent.len() > PROTECTED { st.recent.split_off(PROTECTED) } else { VecDeque::new() };
         for id in &released {
-            self.delete_unindexed_files(&st, id);
+            self.delete_deferred_files(&mut st, id);
         }
         // A track that just lost its protection may be over the limit.
-        self.evict(&mut st, None);
+        let mut dirty = self.evict(&mut st, None);
+        let entries_before = st.index.entries.len();
         let c = self.hit(&mut st, track_id, wanted);
+        if st.index.entries.len() != entries_before {
+            dirty = true;
+        }
         if c.is_some() {
             st.index.clock += 1;
             let clock = st.index.clock;
             if let Some(e) = st.index.entries.get_mut(track_id) {
                 e.last_used = clock;
             }
+            dirty = true;
         }
-        self.save(&st);
+        if dirty {
+            self.save(&st);
+        }
         c
     }
 
@@ -494,8 +520,158 @@ impl Store {
         }
     }
 
-    fn download(&self, id: &TrackId, quality: TrackQuality, label: Vec<u8>, fill: &Fill, part: &Path) -> CoreResult<Cached> {
+    fn write_segment(&self, id: &TrackId, out: &mut fs::File, body: &[u8], sizes: &mut Vec<u64>, total: &mut u64) -> CoreResult<()> {
         use std::io::Write;
+        out.write_all(body)?;
+        let len = body.len() as u64;
+        sizes.push(len);
+        *total = total.saturating_add(len);
+        if *total > self.lock().limit {
+            return Err(CoreError::Cancelled(format!("track {} is larger than the audio cache", id.as_str())));
+        }
+        Ok(())
+    }
+
+    fn download_rest(
+        &self,
+        id: &TrackId,
+        rest: &[hls::Segment],
+        cancel: &AtomicBool,
+        out: &mut fs::File,
+        sizes: &mut Vec<u64>,
+        total: &mut u64,
+    ) -> CoreResult<()> {
+        struct Window {
+            next_fetch: usize,
+            next_write: usize,
+            active_workers: usize,
+            ready: BTreeMap<usize, Vec<u8>>,
+            error: Option<CoreError>,
+        }
+        struct WorkerExit<'a>(&'a Mutex<Window>, &'a Condvar);
+        impl Drop for WorkerExit<'_> {
+            fn drop(&mut self) {
+                let mut w = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+                w.active_workers = w.active_workers.saturating_sub(1);
+                self.1.notify_all();
+            }
+        }
+
+        if rest.is_empty() {
+            return Ok(());
+        }
+        if rest.len() == 1 {
+            let (body, _) = self.get_with_retry(&rest[0].uri, cancel)?;
+            return self.write_segment(id, out, &body, sizes, total);
+        }
+
+        let workers = rest.len().min(SEGMENT_CONCURRENCY);
+        // Combined stop flag passed into every worker's upstream read: set immediately on
+        // worker/write errors and limit hits, and synced from the fill's `cancel` by the writer.
+        let abort = AtomicBool::new(cancel.load(Ordering::Relaxed));
+        let state = Mutex::new(Window {
+            next_fetch: 0,
+            next_write: 0,
+            active_workers: workers,
+            ready: BTreeMap::new(),
+            error: None,
+        });
+        let cv = Condvar::new();
+
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                let state = &state;
+                let cv = &cv;
+                let abort = &abort;
+                scope.spawn(move || {
+                    let _exit = WorkerExit(state, cv);
+                    loop {
+                        let idx = {
+                            let mut w = state.lock().unwrap_or_else(PoisonError::into_inner);
+                            loop {
+                                if cancel.load(Ordering::Relaxed) {
+                                    abort.store(true, Ordering::Relaxed);
+                                }
+                                if w.error.is_some() || abort.load(Ordering::Relaxed) || w.next_fetch >= rest.len() {
+                                    return;
+                                }
+                                if w.next_fetch < w.next_write + workers {
+                                    let i = w.next_fetch;
+                                    w.next_fetch += 1;
+                                    break i;
+                                }
+                                w = cv.wait(w).unwrap_or_else(PoisonError::into_inner);
+                            }
+                        };
+                        let fetched = self.get_with_retry(&rest[idx].uri, abort);
+                        let mut w = state.lock().unwrap_or_else(PoisonError::into_inner);
+                        match fetched {
+                            Ok((body, _)) => {
+                                if w.error.is_none() {
+                                    w.ready.insert(idx, body);
+                                }
+                            }
+                            Err(e) => {
+                                abort.store(true, Ordering::Relaxed);
+                                w.error.get_or_insert(e);
+                            }
+                        }
+                        cv.notify_all();
+                    }
+                });
+            }
+
+            let mut result: CoreResult<()> = Ok(());
+            for expected in 0..rest.len() {
+                let next = {
+                    let mut w = state.lock().unwrap_or_else(PoisonError::into_inner);
+                    loop {
+                        if cancel.load(Ordering::Relaxed) {
+                            abort.store(true, Ordering::Relaxed);
+                            break Err(cancelled());
+                        }
+                        if let Some(body) = w.ready.remove(&expected) {
+                            break Ok(body);
+                        }
+                        if let Some(err) = w.error.clone() {
+                            break Err(err);
+                        }
+                        if w.active_workers == 0 {
+                            break Err(CoreError::Other("audio cache worker stopped unexpectedly".into()));
+                        }
+                        w = cv.wait_timeout(w, Duration::from_millis(50)).unwrap_or_else(PoisonError::into_inner).0;
+                    }
+                };
+                let body = match next {
+                    Ok(body) => body,
+                    Err(e) => {
+                        abort.store(true, Ordering::Relaxed);
+                        let mut w = state.lock().unwrap_or_else(PoisonError::into_inner);
+                        w.error.get_or_insert_with(|| e.clone());
+                        w.ready.clear();
+                        cv.notify_all();
+                        result = Err(e);
+                        break;
+                    }
+                };
+                let step = self.write_segment(id, out, &body, sizes, total);
+                let mut w = state.lock().unwrap_or_else(PoisonError::into_inner);
+                w.next_write = expected + 1;
+                if let Err(e) = step {
+                    abort.store(true, Ordering::Relaxed);
+                    w.error.get_or_insert_with(|| e.clone());
+                    w.ready.clear();
+                    cv.notify_all();
+                    result = Err(e);
+                    break;
+                }
+                cv.notify_all();
+            }
+            result
+        })
+    }
+
+    fn download(&self, id: &TrackId, quality: TrackQuality, label: Vec<u8>, fill: &Fill, part: &Path) -> CoreResult<Cached> {
         let cancel = &fill.cancel;
         if cancel.load(Ordering::Relaxed) {
             return Err(cancelled());
@@ -521,14 +697,14 @@ impl Store {
         fs::create_dir_all(&self.dir)?;
         let mut out = fs::File::create(part)?;
         let mut sizes = Vec::with_capacity(media.segments.len() + 1);
-        for url in std::iter::once(&media.map).chain(media.segments.iter().map(|s| &s.uri)) {
-            let (body, _) = self.get_with_retry(url, cancel)?;
-            out.write_all(&body)?;
-            sizes.push(body.len() as u64);
-            if sizes.iter().sum::<u64>() > self.lock().limit {
-                return Err(CoreError::Cancelled(format!("track {} is larger than the audio cache", id.as_str())));
-            }
-        }
+        let mut total = 0u64;
+        // Fetch the init segment and the first media segment before fanning out, so an early
+        // cancel, failure or size-limit hit does not start unnecessary parallel CDN requests.
+        let (init, _) = self.get_with_retry(&media.map, cancel)?;
+        self.write_segment(id, &mut out, &init, &mut sizes, &mut total)?;
+        let (first, _) = self.get_with_retry(&media.segments[0].uri, cancel)?;
+        self.write_segment(id, &mut out, &first, &mut sizes, &mut total)?;
+        self.download_rest(id, &media.segments[1..], cancel, &mut out, &mut sizes, &mut total)?;
         drop(out);
         let stem = stem(id.as_str(), fill.file);
         let mp4 = format!("{stem}.mp4");
@@ -536,7 +712,7 @@ impl Store {
         fs::write(&playlist_tmp, hls::local_playlist(&mp4, &media.segments, &sizes))?;
 
         let mut st = self.lock();
-        if cancel.load(Ordering::Relaxed) || st.limit == 0 || sizes.iter().sum::<u64>() > st.limit {
+        if cancel.load(Ordering::Relaxed) || st.limit == 0 || total > st.limit {
             let _ = fs::remove_file(playlist_tmp);
             return Err(cancelled());
         }
@@ -550,13 +726,13 @@ impl Store {
             formats: manifest.formats,
             track_norm: manifest.track_normalization,
             album_norm: manifest.album_normalization,
-            bytes: sizes.iter().sum(),
+            bytes: total,
             last_used: st.index.clock,
             label,
         };
         let cached = self.cached(id.as_str(), &entry);
         if let Some(old) = st.index.entries.insert(id.0.clone(), entry) {
-            self.delete_files(&st, id.as_str(), old.file);
+            self.delete_files(&mut st, id.as_str(), old.file);
         }
         self.evict(&mut st, Some(id.as_str()));
         self.save(&st);
@@ -592,8 +768,9 @@ impl Store {
                 f.cancel.store(true, Ordering::Relaxed);
             }
         }
-        self.evict(&mut st, None);
-        self.save(&st);
+        if self.evict(&mut st, None) {
+            self.save(&st);
+        }
     }
 
     /// Also stops a running fill of `track_id`, so it does not come back.
@@ -603,7 +780,7 @@ impl Store {
             f.cancel.store(true, Ordering::Relaxed);
         }
         if let Some(e) = st.index.entries.remove(track_id) {
-            self.delete_files(&st, track_id, e.file);
+            self.delete_files(&mut st, track_id, e.file);
             self.save(&st);
         }
     }
@@ -615,13 +792,19 @@ impl Store {
         for f in st.fills.values() {
             f.cancel.store(true, Ordering::Relaxed);
         }
-        let released = if keep_playing { VecDeque::new() } else { std::mem::take(&mut st.recent) };
+        if !keep_playing {
+            st.recent.clear();
+        }
         let entries = std::mem::take(&mut st.index.entries);
         for (id, e) in entries {
-            self.delete_files(&st, &id, e.file);
+            self.delete_files(&mut st, &id, e.file);
         }
-        for id in &released {
-            self.delete_unindexed_files(&st, id);
+        if !keep_playing {
+            for (id, files) in std::mem::take(&mut st.unindexed) {
+                for file in files {
+                    self.remove_pair(&id, file);
+                }
+            }
         }
         self.save(&st);
     }
@@ -643,26 +826,29 @@ fn intact(c: &Cached) -> bool {
     fs::metadata(&c.mp4).is_ok_and(|m| m.len() == c.bytes) && c.playlist.is_file()
 }
 
-fn reconcile(dir: &Path, mut index: Index) -> CoreResult<Index> {
-    let mut keep = vec![INDEX.to_owned()];
+fn reconcile(dir: &Path, mut index: Index) -> CoreResult<(Index, bool)> {
+    let before = index.entries.len();
+    let mut keep = HashSet::with_capacity(before * 2 + 1);
+    keep.insert(INDEX.to_owned());
     index.entries.retain(|id, e| {
         let stem = stem(id, e.file);
         let ok = TrackId::parse(id).is_ok()
             && fs::metadata(dir.join(format!("{stem}.mp4"))).is_ok_and(|m| m.len() == e.bytes)
             && dir.join(format!("{stem}.m3u8")).is_file();
         if ok {
-            keep.push(format!("{stem}.mp4"));
-            keep.push(format!("{stem}.m3u8"));
+            keep.insert(format!("{stem}.mp4"));
+            keep.insert(format!("{stem}.m3u8"));
         }
         ok
     });
     for f in fs::read_dir(dir)?.flatten() {
         let name = f.file_name();
-        if name.to_str().is_some_and(ours) && !keep.iter().any(|k| name == k.as_str()) {
+        if name.to_str().is_some_and(|n| ours(n) && !keep.contains(n)) {
             let _ = fs::remove_file(f.path());
         }
     }
-    Ok(index)
+    let changed = index.entries.len() != before;
+    Ok((index, changed))
 }
 
 static STORE: OnceLock<Store> = OnceLock::new();

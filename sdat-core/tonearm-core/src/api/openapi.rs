@@ -3,8 +3,13 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
+
+fn de_null_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
 
 /// Removes `null` object members recursively so `#[serde(default)]` fills them in,
 /// matching Go's encoding/json where null leaves the zero value.
@@ -29,10 +34,12 @@ pub fn from_slice_lenient<T: DeserializeOwned>(b: &[u8]) -> serde_json::Result<T
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, bound(deserialize = "D: Default + Deserialize<'de>"))]
 pub struct Response<D> {
+    #[serde(deserialize_with = "de_null_default")]
     pub data: D,
     pub included: IncludedObjects,
+    #[serde(deserialize_with = "de_null_default")]
     pub links: Links,
 }
 
@@ -41,7 +48,7 @@ pub struct Response<D> {
 pub struct Links {
     pub meta: Option<LinksMeta>,
     pub next: Option<String>,
-    #[serde(rename = "self")]
+    #[serde(rename = "self", deserialize_with = "de_null_default")]
     pub self_: String,
 }
 
@@ -51,15 +58,13 @@ pub struct LinksMeta {
     pub next_cursor: Option<String>,
 }
 
-impl<D> Response<D> {
-}
-
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Relationship {
+    #[serde(deserialize_with = "de_null_default")]
     pub id: String,
     pub meta: Option<serde_json::Map<String, Value>>,
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "de_null_default")]
     pub type_: String,
 }
 
@@ -72,11 +77,18 @@ pub struct IncludedObject {
     pub raw: Value,
 }
 
+#[derive(Debug, Default)]
+struct IncludedIndex {
+    objects: Vec<IncludedObject>,
+    /// Grouped by object type then id for O(1) dedup and zero-allocation lookups.
+    by_type: HashMap<String, HashMap<String, usize>>,
+}
+
 /// Included objects, de-duplicated by (type, id) with their JSON deep-merged,
 /// mirroring the Go implementation (jsons.Merge). Shared, because every object
 /// read out of a response carries all of its included objects.
 #[derive(Debug, Clone, Default)]
-pub struct IncludedObjects(pub Arc<[IncludedObject]>);
+pub struct IncludedObjects(Arc<IncludedIndex>);
 
 fn merge_json(a: &mut Value, b: Value) {
     match (a, b) {
@@ -102,18 +114,22 @@ fn merge_json(a: &mut Value, b: Value) {
 impl<'de> Deserialize<'de> for IncludedObjects {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw: Option<Vec<Value>> = Option::deserialize(deserializer)?;
-        let mut out: Vec<IncludedObject> = Vec::new();
-        for mut v in raw.unwrap_or_default() {
-            strip_nulls(&mut v);
+        let raw = raw.unwrap_or_default();
+        let mut objects: Vec<IncludedObject> = Vec::with_capacity(raw.len());
+        let mut by_type: HashMap<String, HashMap<String, usize>> = HashMap::new();
+        for v in raw {
             let id = v.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
             let type_ = v.get("type").and_then(Value::as_str).unwrap_or_default().to_string();
-            if let Some(existing) = out.iter_mut().find(|o| o.id == id && o.type_ == type_) {
-                merge_json(&mut existing.raw, v);
+            let bucket = by_type.entry(type_.clone()).or_default();
+            if let Some(&idx) = bucket.get(&id) {
+                merge_json(&mut objects[idx].raw, v);
             } else {
-                out.push(IncludedObject { id, type_, raw: v });
+                let idx = objects.len();
+                bucket.insert(id.clone(), idx);
+                objects.push(IncludedObject { id, type_, raw: v });
             }
         }
-        Ok(IncludedObjects(out.into()))
+        Ok(IncludedObjects(Arc::new(IncludedIndex { objects, by_type })))
     }
 }
 
@@ -125,14 +141,51 @@ pub const OBJECT_TYPE_LYRICS: &str = "lyrics";
 pub const OBJECT_TYPE_PLAYLISTS: &str = "playlists";
 pub const OBJECT_TYPE_TRACKS: &str = "tracks";
 
+impl<'a> IntoIterator for &'a IncludedObjects {
+    type Item = &'a IncludedObject;
+    type IntoIter = std::slice::Iter<'a, IncludedObject>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
 impl IncludedObjects {
+    pub fn iter(&self) -> std::slice::Iter<'_, IncludedObject> {
+        self.0.objects.iter()
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.objects.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.objects.is_empty()
+    }
+
     pub fn from_relationships(&self, rels: &[Relationship], t: &str) -> Vec<&IncludedObject> {
-        let mut found = Vec::new();
-        for rel in rels {
-            for obj in self.0.iter() {
-                if obj.id == rel.id && (rel.type_.is_empty() || obj.type_ == rel.type_) && (t.is_empty() || obj.type_ == t) {
-                    found.push(obj);
+        let mut found = Vec::with_capacity(rels.len());
+        if !t.is_empty() {
+            let Some(bucket) = self.0.by_type.get(t) else { return found };
+            for rel in rels {
+                if !rel.type_.is_empty() && rel.type_ != t {
+                    continue;
                 }
+                if let Some(&idx) = bucket.get(&rel.id) {
+                    found.push(&self.0.objects[idx]);
+                }
+            }
+            return found;
+        }
+        for rel in rels {
+            if rel.type_.is_empty() {
+                for obj in &self.0.objects {
+                    if obj.id == rel.id {
+                        found.push(obj);
+                    }
+                }
+            } else if let Some(&idx) = self.0.by_type.get(&rel.type_).and_then(|b| b.get(&rel.id)) {
+                found.push(&self.0.objects[idx]);
             }
         }
         found
@@ -233,14 +286,16 @@ pub fn de_date_only<'de, D: Deserializer<'de>>(d: D) -> Result<Option<chrono::Na
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct ExternalLink {
+    #[serde(deserialize_with = "de_null_default")]
     pub href: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub meta: ExternalLinkMeta,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct ExternalLinkMeta {
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "de_null_default")]
     pub type_: String,
 }
 
@@ -251,42 +306,59 @@ pub type Album = Response<AlbumData>;
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct AlbumData {
+    #[serde(deserialize_with = "de_null_default")]
     pub attributes: AlbumAttributes,
+    #[serde(deserialize_with = "de_null_default")]
     pub id: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub relationships: AlbumRelationships,
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "de_null_default")]
     pub type_: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AlbumAttributes {
+    #[serde(deserialize_with = "de_null_default")]
     pub access_type: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub ai: bool,
+    #[serde(deserialize_with = "de_null_default")]
     pub availability: Vec<String>,
+    #[serde(deserialize_with = "de_null_default")]
     pub barcode_id: String,
     #[serde(deserialize_with = "de_iso_duration")]
     pub duration: Duration,
+    #[serde(deserialize_with = "de_null_default")]
     pub explicit: bool,
+    #[serde(deserialize_with = "de_null_default")]
     pub external_links: Vec<ExternalLink>,
-    #[serde(rename = "media_tags")]
+    #[serde(rename = "media_tags", deserialize_with = "de_null_default")]
     pub media_tags: Vec<String>,
+    #[serde(deserialize_with = "de_null_default")]
     pub number_of_items: i64,
+    #[serde(deserialize_with = "de_null_default")]
     pub number_of_volumes: i64,
+    #[serde(deserialize_with = "de_null_default")]
     pub popularity: f64,
     #[serde(deserialize_with = "de_date_only")]
     pub release_date: Option<chrono::NaiveDate>,
+    #[serde(deserialize_with = "de_null_default")]
     pub title: String,
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "de_null_default")]
     pub type_: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AlbumRelationships {
+    #[serde(deserialize_with = "de_null_default")]
     pub artists: Relationships,
+    #[serde(deserialize_with = "de_null_default")]
     pub cover_art: Relationships,
+    #[serde(deserialize_with = "de_null_default")]
     pub genres: Relationships,
+    #[serde(deserialize_with = "de_null_default")]
     pub items: Relationships,
 }
 
@@ -297,30 +369,43 @@ pub type Artist = Response<ArtistData>;
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct ArtistData {
+    #[serde(deserialize_with = "de_null_default")]
     pub attributes: ArtistAttributes,
+    #[serde(deserialize_with = "de_null_default")]
     pub id: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub relationships: ArtistRelationships,
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "de_null_default")]
     pub type_: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ArtistAttributes {
+    #[serde(deserialize_with = "de_null_default")]
     pub contributions_enabled: bool,
+    #[serde(deserialize_with = "de_null_default")]
     pub external_links: Vec<ExternalLink>,
+    #[serde(deserialize_with = "de_null_default")]
     pub name: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub popularity: f64,
+    #[serde(deserialize_with = "de_null_default")]
     pub spotlighted: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ArtistRelationships {
+    #[serde(deserialize_with = "de_null_default")]
     pub albums: Relationships,
+    #[serde(deserialize_with = "de_null_default")]
     pub profile_art: Relationships,
+    #[serde(deserialize_with = "de_null_default")]
     pub radio: Relationships,
+    #[serde(deserialize_with = "de_null_default")]
     pub similar_artists: Relationships,
+    #[serde(deserialize_with = "de_null_default")]
     pub tracks: Relationships,
 }
 
@@ -332,51 +417,70 @@ pub const ARTWORK_MEDIA_TYPE_VIDEO: &str = "VIDEO";
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct ArtworkData {
+    #[serde(deserialize_with = "de_null_default")]
     pub attributes: ArtworkAttributes,
+    #[serde(deserialize_with = "de_null_default")]
     pub id: String,
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "de_null_default")]
     pub type_: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ArtworkAttributes {
+    #[serde(deserialize_with = "de_null_default")]
     pub files: Vec<ArtworkFile>,
+    #[serde(deserialize_with = "de_null_default")]
     pub media_type: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct ArtworkFile {
+    #[serde(deserialize_with = "de_null_default")]
     pub href: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub meta: ArtworkFileMeta,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct ArtworkFileMeta {
+    #[serde(deserialize_with = "de_null_default")]
     pub height: i64,
+    #[serde(deserialize_with = "de_null_default")]
     pub width: i64,
+}
+
+fn files_at_least_ref(files: &[ArtworkFile], size: i64) -> Option<&ArtworkFile> {
+    if files.is_empty() {
+        return None;
+    }
+    let has_square = files.iter().any(|f| f.meta.height == f.meta.width);
+    let key = |f: &ArtworkFile| {
+        let (h, w) = (f.meta.height, f.meta.width);
+        (h.min(w), h.max(w), h, w)
+    };
+    let mut smallest_enough: Option<&ArtworkFile> = None;
+    let mut largest: Option<&ArtworkFile> = None;
+    for f in files {
+        if has_square && f.meta.height != f.meta.width {
+            continue;
+        }
+        let k = key(f);
+        if k.0 >= size && smallest_enough.is_none_or(|best| k < key(best)) {
+            smallest_enough = Some(f);
+        }
+        if largest.is_none_or(|best| k >= key(best)) {
+            largest = Some(f);
+        }
+    }
+    smallest_enough.or(largest)
 }
 
 /// Selects the smallest square artwork at least `size`, or the largest available.
 pub fn files_at_least(files: &[ArtworkFile], size: i64) -> Option<ArtworkFile> {
-    if files.is_empty() {
-        return None;
-    }
-    let mut square: Vec<ArtworkFile> = files.iter().filter(|f| f.meta.height == f.meta.width).cloned().collect();
-    if square.is_empty() {
-        square = files.to_vec();
-    }
-    square.sort_by_key(|a| {
-        let (h, w) = (a.meta.height, a.meta.width);
-        (h.min(w), h.max(w), h, w)
-    });
-    square
-        .iter()
-        .find(|f| f.meta.height.min(f.meta.width) >= size)
-        .or_else(|| square.last())
-        .cloned()
+    files_at_least_ref(files, size).cloned()
 }
 
 #[derive(Debug, Clone, Default)]
@@ -386,9 +490,10 @@ impl Artworks {
     pub fn at_least(&self, size: i64, media_type: &str) -> String {
         for a in &self.0 {
             if a.attributes.media_type == media_type
-                && let Some(f) = files_at_least(&a.attributes.files, size) {
-                    return f.href;
-                }
+                && let Some(f) = files_at_least_ref(&a.attributes.files, size)
+            {
+                return f.href.clone();
+            }
         }
         String::new()
     }
@@ -399,13 +504,16 @@ impl Artworks {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct GenreData {
+    #[serde(deserialize_with = "de_null_default")]
     pub attributes: GenreAttributes,
+    #[serde(deserialize_with = "de_null_default")]
     pub id: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct GenreAttributes {
+    #[serde(deserialize_with = "de_null_default")]
     pub genre_name: String,
 }
 
@@ -414,26 +522,37 @@ pub struct GenreAttributes {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct LyricsData {
+    #[serde(deserialize_with = "de_null_default")]
     pub attributes: LyricsAttributes,
+    #[serde(deserialize_with = "de_null_default")]
     pub id: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LyricsAttributes {
+    #[serde(deserialize_with = "de_null_default")]
     pub direction: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub lrc_text: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub provider: LyricsProvider,
+    #[serde(deserialize_with = "de_null_default")]
     pub technical_status: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub text: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LyricsProvider {
+    #[serde(deserialize_with = "de_null_default")]
     pub common_track_id: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub lyrics_id: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub name: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub source: String,
 }
 
@@ -444,38 +563,53 @@ pub type Playlist = Response<PlaylistData>;
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct PlaylistData {
+    #[serde(deserialize_with = "de_null_default")]
     pub attributes: PlaylistAttributes,
+    #[serde(deserialize_with = "de_null_default")]
     pub id: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub relationships: PlaylistRelationships,
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "de_null_default")]
     pub type_: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PlaylistAttributes {
+    #[serde(deserialize_with = "de_null_default")]
     pub access_type: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub bounded: bool,
     #[serde(deserialize_with = "de_datetime")]
     pub created_at: Option<DateTime>,
+    #[serde(deserialize_with = "de_null_default")]
     pub description: String,
     #[serde(deserialize_with = "de_opt_iso_duration")]
     pub duration: Option<Duration>,
+    #[serde(deserialize_with = "de_null_default")]
     pub external_links: Vec<ExternalLink>,
     #[serde(deserialize_with = "de_datetime")]
     pub last_modified_at: Option<DateTime>,
+    #[serde(deserialize_with = "de_null_default")]
     pub name: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub number_of_followers: i64,
+    #[serde(deserialize_with = "de_null_default")]
     pub number_of_items: i64,
+    #[serde(deserialize_with = "de_null_default")]
     pub playlist_type: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PlaylistRelationships {
+    #[serde(deserialize_with = "de_null_default")]
     pub cover_art: Relationships,
+    #[serde(deserialize_with = "de_null_default")]
     pub items: Relationships,
+    #[serde(deserialize_with = "de_null_default")]
     pub owner_profiles: Relationships,
+    #[serde(deserialize_with = "de_null_default")]
     pub owners: Relationships,
 }
 
@@ -486,27 +620,39 @@ pub type SearchResult = Response<Vec<SearchResultData>>;
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct SearchResultData {
+    #[serde(deserialize_with = "de_null_default")]
     pub attributes: SearchResultAttributes,
+    #[serde(deserialize_with = "de_null_default")]
     pub id: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub relationships: SearchResultRelationships,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SearchResultAttributes {
+    #[serde(deserialize_with = "de_null_default")]
     pub did_you_mean: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub query: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub tracking_id: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SearchResultRelationships {
+    #[serde(deserialize_with = "de_null_default")]
     pub albums: Relationships,
+    #[serde(deserialize_with = "de_null_default")]
     pub artists: Relationships,
+    #[serde(deserialize_with = "de_null_default")]
     pub playlists: Relationships,
+    #[serde(deserialize_with = "de_null_default")]
     pub top_hits: Relationships,
+    #[serde(deserialize_with = "de_null_default")]
     pub tracks: Relationships,
+    #[serde(deserialize_with = "de_null_default")]
     pub videos: Relationships,
 }
 
@@ -524,41 +670,63 @@ pub type Track = Response<TrackData>;
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct TrackData {
+    #[serde(deserialize_with = "de_null_default")]
     pub attributes: TrackAttributes,
+    #[serde(deserialize_with = "de_null_default")]
     pub id: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub relationships: TrackRelationships,
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "de_null_default")]
     pub type_: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TrackAttributes {
+    #[serde(deserialize_with = "de_null_default")]
     pub access_type: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub ai: bool,
+    #[serde(deserialize_with = "de_null_default")]
     pub availability: Vec<String>,
+    #[serde(deserialize_with = "de_null_default")]
     pub bpm: f64,
     #[serde(deserialize_with = "de_iso_duration")]
     pub duration: Duration,
+    #[serde(deserialize_with = "de_null_default")]
     pub explicit: bool,
+    #[serde(deserialize_with = "de_null_default")]
     pub external_links: Vec<ExternalLink>,
+    #[serde(deserialize_with = "de_null_default")]
     pub isrc: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub key: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub key_scale: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub popularity: f64,
+    #[serde(deserialize_with = "de_null_default")]
     pub spotlighted: bool,
+    #[serde(deserialize_with = "de_null_default")]
     pub title: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub version: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TrackRelationships {
+    #[serde(deserialize_with = "de_null_default")]
     pub albums: Relationships,
+    #[serde(deserialize_with = "de_null_default")]
     pub artists: Relationships,
+    #[serde(deserialize_with = "de_null_default")]
     pub genres: Relationships,
+    #[serde(deserialize_with = "de_null_default")]
     pub lyrics: Relationships,
+    #[serde(deserialize_with = "de_null_default")]
     pub radio: Relationships,
+    #[serde(deserialize_with = "de_null_default")]
     pub similar_tracks: Relationships,
 }
 
@@ -569,7 +737,9 @@ pub type TrackManifest = Response<TrackManifestData>;
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct TrackManifestData {
+    #[serde(deserialize_with = "de_null_default")]
     pub attributes: TrackManifestAttributes,
+    #[serde(deserialize_with = "de_null_default")]
     pub id: String,
 }
 
@@ -577,18 +747,25 @@ pub struct TrackManifestData {
 #[serde(default, rename_all = "camelCase")]
 pub struct TrackManifestAttributes {
     pub album_audio_normalization_data: Option<AudioNormalizationData>,
+    #[serde(deserialize_with = "de_null_default")]
     pub formats: Vec<String>,
+    #[serde(deserialize_with = "de_null_default")]
     pub hash: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub preview_reason: String,
     pub track_audio_normalization_data: Option<AudioNormalizationData>,
+    #[serde(deserialize_with = "de_null_default")]
     pub track_presentation: String,
+    #[serde(deserialize_with = "de_null_default")]
     pub uri: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AudioNormalizationData {
+    #[serde(deserialize_with = "de_null_default")]
     pub peak_amplitude: f32,
+    #[serde(deserialize_with = "de_null_default")]
     pub replay_gain: f32,
 }
 
@@ -650,6 +827,32 @@ mod tests {
     }
 
     #[test]
+    fn direct_json_decode_tolerates_null_fields_and_indexes_relationships() {
+        let j = r#"{
+            "data": [{"id": "1", "type": "tracks", "meta": null}],
+            "included": [
+                {"id": "1", "type": "tracks", "attributes": {"title": "Song", "version": null, "key": null, "bpm": null, "explicit": null, "availability": null, "duration": "PT3M10S"}, "relationships": {"albums": {"data": [{"id": "2", "type": "albums"}]}, "artists": null}},
+                {"id": "2", "type": "albums", "attributes": {"title": "Alb", "numberOfItems": null, "releaseDate": null}, "relationships": {"coverArt": {"data": [{"id": "3", "type": "artworks"}]}}},
+                {"id": "3", "type": "artworks", "attributes": {"mediaType": "IMAGE", "files": [{"href": "u320", "meta": {"width": 320, "height": 320}}, {"href": "u80", "meta": {"width": 80, "height": 80}}]}}
+            ],
+            "links": {"self": null, "next": null, "meta": {"nextCursor": null}}
+        }"#;
+        let r: Relationships = serde_json::from_slice(j.as_bytes()).expect("direct decode");
+        assert_eq!(r.included.len(), 3);
+        let tracks = r.included.tracks(&r.data);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].data.attributes.title, "Song");
+        assert_eq!(tracks[0].data.attributes.version, "");
+        let albums = tracks[0].included.albums(&tracks[0].data.relationships.albums.data);
+        assert_eq!(albums.len(), 1);
+        assert_eq!(albums[0].included.plain_artworks(&albums[0].data.relationships.cover_art.data).at_least(200, ARTWORK_MEDIA_TYPE_IMAGE), "u320");
+        // Empty type filter / empty relationship type still resolves via index or fallback.
+        let by_id_only = r.included.from_relationships(&[Relationship { id: "2".into(), meta: None, type_: String::new() }], "");
+        assert_eq!(by_id_only.len(), 1);
+        assert_eq!(by_id_only[0].type_, OBJECT_TYPE_ALBUMS);
+    }
+
+    #[test]
     fn null_fields_do_not_drop_objects() {
         let j = r#"{"data":[{"id":"1","type":"tracks"}],"included":[{"id":"1","type":"tracks","attributes":{"title":"Take Me Out","version":null,"key":null,"duration":"PT3M57S"}}]}"#;
         for r in [super::from_slice_lenient::<super::Relationships>(j.as_bytes()), serde_json::from_str(j)] {
@@ -678,7 +881,7 @@ mod tests {
             {"id":"1","type":"tracks","relationships":{"albums":{"data":[{"id":"9","type":"albums"}]}}}
         ]}"#;
         let r: Relationships = serde_json::from_str(json).unwrap();
-        assert_eq!(r.included.0.len(), 1);
+        assert_eq!(r.included.len(), 1);
         let t = r.included.tracks(&[Relationship { id: "1".into(), meta: None, type_: "tracks".into() }]);
         assert_eq!(t[0].data.attributes.title, "a");
         assert_eq!(t[0].data.relationships.albums.data[0].id, "9");

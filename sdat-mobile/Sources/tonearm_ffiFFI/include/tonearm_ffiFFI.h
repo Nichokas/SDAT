@@ -285,6 +285,13 @@ typedef void (*UniffiCallbackInterfaceDiagSinkMethod0)(uint64_t, RustBuffer, voi
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_SERVICE_HEALTH_LISTENER_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_SERVICE_HEALTH_LISTENER_METHOD0
+typedef void (*UniffiCallbackInterfaceServiceHealthListenerMethod0)(uint64_t, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_HANDOFF_OBSERVER_METHOD0
 #define UNIFFI_FFIDEF_CALLBACK_INTERFACE_HANDOFF_OBSERVER_METHOD0
 typedef void (*UniffiCallbackInterfaceHandoffObserverMethod0)(uint64_t, RustBuffer, void* _Nonnull, 
@@ -362,6 +369,15 @@ typedef struct UniffiVTableCallbackInterfaceDiagSink {
     UniffiCallbackInterfaceClone _Nonnull uniffiClone;
     UniffiCallbackInterfaceDiagSinkMethod0 _Nonnull onEvent;
 } UniffiVTableCallbackInterfaceDiagSink;
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_SERVICE_HEALTH_LISTENER
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_SERVICE_HEALTH_LISTENER
+typedef struct UniffiVTableCallbackInterfaceServiceHealthListener {
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+    UniffiCallbackInterfaceClone _Nonnull uniffiClone;
+    UniffiCallbackInterfaceServiceHealthListenerMethod0 _Nonnull onChange;
+} UniffiVTableCallbackInterfaceServiceHealthListener;
 
 #endif
 #ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_HANDOFF_OBSERVER
@@ -527,6 +543,26 @@ void uniffi_tonearm_ffi_fn_init_callback_vtable_diagsink(const UniffiVTableCallb
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_DIAGSINK_ON_EVENT
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_DIAGSINK_ON_EVENT
 void uniffi_tonearm_ffi_fn_method_diagsink_on_event(uint64_t ptr, RustBuffer event, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_CLONE_SERVICEHEALTHLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_CLONE_SERVICEHEALTHLISTENER
+uint64_t uniffi_tonearm_ffi_fn_clone_servicehealthlistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FREE_SERVICEHEALTHLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FREE_SERVICEHEALTHLISTENER
+void uniffi_tonearm_ffi_fn_free_servicehealthlistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_INIT_CALLBACK_VTABLE_SERVICEHEALTHLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_INIT_CALLBACK_VTABLE_SERVICEHEALTHLISTENER
+void uniffi_tonearm_ffi_fn_init_callback_vtable_servicehealthlistener(const UniffiVTableCallbackInterfaceServiceHealthListener* _Nonnull vtable
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_SERVICEHEALTHLISTENER_ON_CHANGE
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_SERVICEHEALTHLISTENER_ON_CHANGE
+void uniffi_tonearm_ffi_fn_method_servicehealthlistener_on_change(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_CLONE_HANDOFF
@@ -1237,6 +1273,11 @@ void uniffi_tonearm_ffi_fn_func_reset_service_health(RustCallStatus *_Nonnull ou
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_SERVICE_HEALTH
 RustBuffer uniffi_tonearm_ffi_fn_func_service_health(RustCallStatus *_Nonnull out_status
     
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_SET_SERVICE_HEALTH_LISTENER
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_SET_SERVICE_HEALTH_LISTENER
+void uniffi_tonearm_ffi_fn_func_set_service_health_listener(RustBuffer listener, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_HANDOFF_NEW_INSTALLATION_KEY
@@ -2019,6 +2060,12 @@ uint16_t uniffi_tonearm_ffi_checksum_func_service_health(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_SET_SERVICE_HEALTH_LISTENER
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_SET_SERVICE_HEALTH_LISTENER
+uint16_t uniffi_tonearm_ffi_checksum_func_set_service_health_listener(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_HANDOFF_NEW_INSTALLATION_KEY
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_HANDOFF_NEW_INSTALLATION_KEY
 uint16_t uniffi_tonearm_ffi_checksum_func_handoff_new_installation_key(void
@@ -2436,6 +2483,12 @@ uint16_t uniffi_tonearm_ffi_checksum_method_tokenstore_credentials(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_DIAGSINK_ON_EVENT
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_DIAGSINK_ON_EVENT
 uint16_t uniffi_tonearm_ffi_checksum_method_diagsink_on_event(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_SERVICEHEALTHLISTENER_ON_CHANGE
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_SERVICEHEALTHLISTENER_ON_CHANGE
+uint16_t uniffi_tonearm_ffi_checksum_method_servicehealthlistener_on_change(void
     
 );
 #endif

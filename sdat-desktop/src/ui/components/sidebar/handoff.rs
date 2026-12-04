@@ -43,9 +43,48 @@ pub fn banner() -> gtk::Revealer {
     revealer.set_child(Some(&row));
 
     let token: Rc<RefCell<Option<(String, CancelToken)>>> = Rc::default();
+    let timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
     let (tw, aw, sw, cw) = (title.downgrade(), artist.downgrade(), status.downgrade(), cover.downgrade());
+    let sync_timer: Rc<dyn Fn(&gtk::Revealer)> = {
+        let (timer, sw) = (Rc::clone(&timer), sw.clone());
+        Rc::new(move |r| {
+            let active = r.is_mapped() && handoff::banner().with(Option::is_some);
+            if !active {
+                if let Some(id) = timer.borrow_mut().take() {
+                    id.remove();
+                }
+                return;
+            }
+            if timer.borrow().is_some() {
+                return;
+            }
+            // Keeps "2 h ago" current while the banner is mapped and visible.
+            let (sw, rw, timer_tick) = (sw.clone(), r.downgrade(), Rc::clone(&timer));
+            let id = glib::timeout_add_seconds_local(30, move || {
+                let (Some(s), Some(r)) = (sw.upgrade(), rw.upgrade()) else {
+                    timer_tick.borrow_mut().take();
+                    return glib::ControlFlow::Break;
+                };
+                if !r.is_mapped() {
+                    timer_tick.borrow_mut().take();
+                    return glib::ControlFlow::Break;
+                }
+                if let Some(e) = handoff::banner().get() {
+                    s.set_text(&handoff::status_line(&e, now_ms()));
+                    glib::ControlFlow::Continue
+                } else {
+                    timer_tick.borrow_mut().take();
+                    glib::ControlFlow::Break
+                }
+            });
+            *timer.borrow_mut() = Some(id);
+        })
+    };
+    let sync_on_state = Rc::clone(&sync_timer);
+    let sw_on_map = sw.clone();
     on_state(handoff::banner(), &revealer, move |r, e| {
         r.set_reveal_child(e.is_some());
+        sync_on_state(r);
         let Some(e) = e else { return };
         let (Some(title), Some(artist), Some(status)) = (tw.upgrade(), aw.upgrade(), sw.upgrade()) else { return };
         title.set_text(&e.track.formatted_title());
@@ -65,14 +104,23 @@ pub fn banner() -> gtk::Revealer {
             }
         })));
     });
-    // Keeps "2 h ago" current.
-    let sw = status.downgrade();
-    glib::timeout_add_seconds_local(30, move || {
-        let Some(s) = sw.upgrade() else { return glib::ControlFlow::Break };
-        if let Some(e) = handoff::banner().get() {
+    let sync_on_map = Rc::clone(&sync_timer);
+    revealer.connect_map(move |r| {
+        if let (Some(e), Some(s)) = (handoff::banner().get(), sw_on_map.upgrade()) {
             s.set_text(&handoff::status_line(&e, now_ms()));
         }
-        glib::ControlFlow::Continue
+        sync_on_map(r);
+    });
+    let timer_on_unmap = Rc::clone(&timer);
+    revealer.connect_unmap(move |_| {
+        if let Some(id) = timer_on_unmap.borrow_mut().take() {
+            id.remove();
+        }
+    });
+    revealer.connect_destroy(move |_| {
+        if let Some(id) = timer.borrow_mut().take() {
+            id.remove();
+        }
     });
     revealer
 }
