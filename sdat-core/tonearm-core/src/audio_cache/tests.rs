@@ -643,6 +643,7 @@ fn cache_miss_lookups_and_clean_reopen_do_not_rewrite_index() {
 #[test]
 fn abort_propagates_to_in_flight_sibling_reads() {
     struct SlowSibling {
+        entered: (Mutex<bool>, Condvar),
         aborted: AtomicBool,
     }
     impl Upstream for SlowSibling {
@@ -664,10 +665,23 @@ fn abort_propagates_to_in_flight_sibling_reads() {
                 )),
                 "init.mp4" => Ok((vec![0; 10], url.clone())),
                 "s0.m4s" => Ok((vec![1; 10], url.clone())),
-                // Exceeds the 30-byte cache limit when written.
-                "s1.m4s" => Ok((vec![2; 20], url.clone())),
+                // Wait until s2.m4s is in flight before returning a body that exceeds the 30-byte limit.
+                "s1.m4s" => {
+                    let (lock, cv) = &self.entered;
+                    let mut entered = lock.lock().unwrap();
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while !*entered {
+                        let Some(rem) = deadline.checked_duration_since(Instant::now()) else { break };
+                        let (g, _) = cv.wait_timeout(entered, rem).unwrap();
+                        entered = g;
+                    }
+                    Ok((vec![2; 20], url.clone()))
+                }
                 // Slow sibling that polls the `cancel` flag passed to Upstream::get.
                 _ => {
+                    let (lock, cv) = &self.entered;
+                    *lock.lock().unwrap() = true;
+                    cv.notify_all();
                     let deadline = Instant::now() + Duration::from_secs(5);
                     while Instant::now() < deadline {
                         if cancel.load(Ordering::Relaxed) {
@@ -681,7 +695,7 @@ fn abort_propagates_to_in_flight_sibling_reads() {
             }
         }
     }
-    let up = Arc::new(SlowSibling { aborted: AtomicBool::new(false) });
+    let up = Arc::new(SlowSibling { entered: (Mutex::new(false), Condvar::new()), aborted: AtomicBool::new(false) });
     struct Wrap(Arc<SlowSibling>);
     impl Upstream for Wrap {
         fn manifest(&self, t: &TrackId, q: TrackQuality) -> CoreResult<TrackManifest> {
