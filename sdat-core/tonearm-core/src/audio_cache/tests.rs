@@ -560,3 +560,82 @@ fn a_hit_that_a_purge_dropped_before_finish_is_cancelled() {
     store.purge(false);
     assert!(matches!(job.finish(), Err(CoreError::Cancelled(_))));
 }
+
+#[test]
+fn parallel_segment_fill_runs_concurrently_and_preserves_order() {
+    const N: usize = 12;
+    struct ParallelUpstream {
+        in_flight: AtomicUsize,
+        peak: AtomicUsize,
+    }
+    impl Upstream for ParallelUpstream {
+        fn manifest(&self, track: &TrackId, quality: TrackQuality) -> CoreResult<TrackManifest> {
+            Ok(TrackManifest {
+                url: format!("https://cdn.test/{}/media.m3u8", track.as_str()),
+                quality,
+                formats: vec!["FLAC".into()],
+                track_normalization: None,
+                album_normalization: None,
+            })
+        }
+        fn get(&self, url: &Url, _: &AtomicBool) -> CoreResult<(Vec<u8>, Url)> {
+            let file = url.path_segments().unwrap().next_back().unwrap();
+            let body = if file == "media.m3u8" {
+                let segs: String = (0..N).map(|i| format!("#EXTINF:4.0,\ns{i}.m4s\n")).collect();
+                format!("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"init.mp4\"\n{segs}#EXT-X-ENDLIST\n").into_bytes()
+            } else if file == "init.mp4" {
+                b"INIT".to_vec()
+            } else {
+                let active = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                self.peak.fetch_max(active, Ordering::SeqCst);
+                let idx: usize = file[1..file.len() - 4].parse().unwrap();
+                // Reverse latency so later segments finish before earlier ones and must be reordered on write.
+                std::thread::sleep(Duration::from_millis(((N - idx) as u64) * 4));
+                self.in_flight.fetch_sub(1, Ordering::SeqCst);
+                format!("[seg-{idx:02}]").repeat(10 + idx).into_bytes()
+            };
+            Ok((body, url.clone()))
+        }
+    }
+    let up = Arc::new(ParallelUpstream { in_flight: AtomicUsize::new(0), peak: AtomicUsize::new(0) });
+    struct Wrap(Arc<ParallelUpstream>);
+    impl Upstream for Wrap {
+        fn manifest(&self, t: &TrackId, q: TrackQuality) -> CoreResult<TrackManifest> {
+            self.0.manifest(t, q)
+        }
+        fn get(&self, u: &Url, c: &AtomicBool) -> CoreResult<(Vec<u8>, Url)> {
+            self.0.get(u, c)
+        }
+    }
+    let dir = TempDir::new();
+    let store = Store::open(dir.0.clone(), LIMIT_DEFAULT, Box::new(Wrap(Arc::clone(&up)))).unwrap();
+    let cached = store.fill("42", Q, Vec::new()).unwrap();
+    assert!(up.peak.load(Ordering::SeqCst) >= 2, "expected concurrent downloads, peak={}", up.peak.load(Ordering::SeqCst));
+    assert!(up.peak.load(Ordering::SeqCst) <= SEGMENT_CONCURRENCY);
+
+    let mut expected = b"INIT".to_vec();
+    for i in 0..N {
+        expected.extend_from_slice(&format!("[seg-{i:02}]").repeat(10 + i).into_bytes());
+    }
+    assert_eq!(fs::read(&cached.mp4).unwrap(), expected);
+}
+
+#[cfg(unix)]
+#[test]
+fn cache_miss_lookups_and_clean_reopen_do_not_rewrite_index() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = TempDir::new();
+    let fake = Arc::new(Fake::default());
+    let store = open(&dir, LIMIT_DEFAULT, &fake);
+    store.fill("1", Q, Vec::new()).unwrap();
+    let ino_before = fs::metadata(dir.0.join(INDEX)).unwrap().ino();
+    for id in ["100", "101", "102", "103"] {
+        assert_eq!(store.lookup(id, Q), None);
+    }
+    assert_eq!(fs::metadata(dir.0.join(INDEX)).unwrap().ino(), ino_before, "cache misses must not rewrite index.json");
+    drop(store);
+
+    let reopened = open(&dir, LIMIT_DEFAULT, &fake);
+    assert_eq!(fs::metadata(dir.0.join(INDEX)).unwrap().ino(), ino_before, "clean reopen must not rewrite index.json");
+    drop(reopened);
+}

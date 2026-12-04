@@ -191,11 +191,11 @@ fn unix_ms(s: &str) -> Option<i64> {
 }
 
 fn included_objects(v: &Value) -> openapi::IncludedObjects {
-    v.get("included").and_then(|i| openapi::from_value_lenient(i.clone()).ok()).unwrap_or_default()
+    v.get("included").and_then(|i| serde::Deserialize::deserialize(i).ok()).unwrap_or_default()
 }
 
 fn track(included: &openapi::IncludedObjects, rel: &Value) -> Option<Track> {
-    let rel: openapi::Relationship = openapi::from_value_lenient(rel.clone()).ok()?;
+    let rel: openapi::Relationship = serde::Deserialize::deserialize(rel).ok()?;
     included.tracks(std::slice::from_ref(&rel)).first().map(track_from_openapi)
 }
 

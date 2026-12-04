@@ -10,15 +10,27 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import uniffi.tonearm_ffi.ServiceHealth
+import uniffi.tonearm_ffi.ServiceHealthListener
 import uniffi.tonearm_ffi.resetServiceHealth
+import uniffi.tonearm_ffi.serviceHealth
+import uniffi.tonearm_ffi.setServiceHealthListener
 
 /** The OS default network, watched from app start: the offline indicators and Listen Together's lock read it. */
 object Connectivity {
     var online by mutableStateOf(true)
         private set
+    var health by mutableStateOf(ServiceHealth(tidalOffline = false, lastfmOffline = false, listenbrainzOffline = false))
+        private set
     private var current: Network? = null
 
     fun attach(context: Context) {
+        val main = Handler(Looper.getMainLooper())
+        setServiceHealthListener(object : ServiceHealthListener {
+            override fun onChange() {
+                main.post { this@Connectivity.health = serviceHealth() }
+            }
+        })
+        health = serviceHealth()
         val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
         online = cm.activeNetwork != null
         val cb = object : ConnectivityManager.NetworkCallback() {
@@ -27,6 +39,7 @@ object Connectivity {
                 online = true
                 // Failures seen on the previous network say nothing about this one; the next failed call sets them again.
                 resetServiceHealth()
+                health = serviceHealth()
                 Live.resumeDeferredWork()
             }
 
@@ -37,7 +50,7 @@ object Connectivity {
             }
         }
         try {
-            cm.registerDefaultNetworkCallback(cb, Handler(Looper.getMainLooper()))
+            cm.registerDefaultNetworkCallback(cb, main)
         } catch (e: Exception) {
             Log.w("connectivity", "network callback failed: $e")
         }

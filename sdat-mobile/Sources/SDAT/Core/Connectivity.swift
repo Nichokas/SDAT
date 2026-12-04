@@ -16,13 +16,10 @@ final class Connectivity {
             Task { @MainActor in self?.pathChanged(path.status == .satisfied) }
         }
         monitor.start(queue: .main)
-        // The core only records failures; polling it is a few atomic loads.
-        Task {
-            while true {
-                poll()
-                try? await Task.sleep(for: .seconds(1))
-            }
-        }
+        setServiceHealthListener(listener: ServiceHealthBridge { [weak self] in
+            Task { @MainActor in self?.apply(serviceHealth()) }
+        })
+        apply(serviceHealth())
     }
 
     private func pathChanged(_ satisfied: Bool) {
@@ -30,11 +27,16 @@ final class Connectivity {
         if satisfied { resetServiceHealth() }
         online = satisfied
         if satisfied { Live.shared.resumeDeferredWork() }
-        poll()
+        apply(serviceHealth())
     }
 
-    private func poll() {
-        let h = serviceHealth()
+    private func apply(_ h: ServiceHealth) {
         if h != health { health = h }
     }
+}
+
+private final class ServiceHealthBridge: ServiceHealthListener, @unchecked Sendable {
+    private let deliver: @Sendable () -> Void
+    init(_ deliver: @escaping @Sendable () -> Void) { self.deliver = deliver }
+    func onChange() { deliver() }
 }

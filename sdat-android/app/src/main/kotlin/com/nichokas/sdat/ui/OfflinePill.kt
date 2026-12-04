@@ -22,7 +22,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -44,22 +43,13 @@ import com.nichokas.sdat.core.Secrets
 import com.nichokas.sdat.core.offlineServices
 import com.nichokas.sdat.ui.kit.Raised
 import com.nichokas.sdat.ui.kit.SdatTheme
-import kotlinx.coroutines.delay
-import uniffi.tonearm_ffi.serviceHealth
 
 /** The services SDAT can't reach right now, docked at the left edge; gone while everything is online. */
 @Composable
 fun OfflinePill(prefs: Preferences, secrets: Secrets, modifier: Modifier = Modifier) {
-    // The core only records failures; polling it once a second is a few atomic loads.
-    val health by produceState(serviceHealth()) {
-        while (true) {
-            value = serviceHealth()
-            delay(1_000)
-        }
-    }
     val offline = offlineServices(
         Connectivity.online,
-        health,
+        Connectivity.health,
         Live.peerOffline,
         lastFm = prefs.scrobbleLastFm && secrets.lastFmUser != null,
         listenBrainz = prefs.scrobbleListenBrainz && secrets.has(Secrets.LISTENBRAINZ_TOKEN),
