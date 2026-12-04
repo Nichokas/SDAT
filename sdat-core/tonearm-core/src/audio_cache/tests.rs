@@ -639,3 +639,62 @@ fn cache_miss_lookups_and_clean_reopen_do_not_rewrite_index() {
     assert_eq!(fs::metadata(dir.0.join(INDEX)).unwrap().ino(), ino_before, "clean reopen must not rewrite index.json");
     drop(reopened);
 }
+
+#[test]
+fn abort_propagates_to_in_flight_sibling_reads() {
+    struct SlowSibling {
+        aborted: AtomicBool,
+    }
+    impl Upstream for SlowSibling {
+        fn manifest(&self, track: &TrackId, quality: TrackQuality) -> CoreResult<TrackManifest> {
+            Ok(TrackManifest {
+                url: format!("https://cdn.test/{}/media.m3u8", track.as_str()),
+                quality,
+                formats: vec!["FLAC".into()],
+                track_normalization: None,
+                album_normalization: None,
+            })
+        }
+        fn get(&self, url: &Url, cancel: &AtomicBool) -> CoreResult<(Vec<u8>, Url)> {
+            let file = url.path_segments().unwrap().next_back().unwrap();
+            match file {
+                "media.m3u8" => Ok((
+                    b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4.0,\ns0.m4s\n#EXTINF:4.0,\ns1.m4s\n#EXTINF:4.0,\ns2.m4s\n#EXT-X-ENDLIST\n".to_vec(),
+                    url.clone(),
+                )),
+                "init.mp4" => Ok((vec![0; 10], url.clone())),
+                "s0.m4s" => Ok((vec![1; 10], url.clone())),
+                // Exceeds the 30-byte cache limit when written.
+                "s1.m4s" => Ok((vec![2; 20], url.clone())),
+                // Slow sibling that polls the `cancel` flag passed to Upstream::get.
+                _ => {
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while Instant::now() < deadline {
+                        if cancel.load(Ordering::Relaxed) {
+                            self.aborted.store(true, Ordering::SeqCst);
+                            return Err(cancelled());
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Ok((vec![3; 10], url.clone()))
+                }
+            }
+        }
+    }
+    let up = Arc::new(SlowSibling { aborted: AtomicBool::new(false) });
+    struct Wrap(Arc<SlowSibling>);
+    impl Upstream for Wrap {
+        fn manifest(&self, t: &TrackId, q: TrackQuality) -> CoreResult<TrackManifest> {
+            self.0.manifest(t, q)
+        }
+        fn get(&self, u: &Url, c: &AtomicBool) -> CoreResult<(Vec<u8>, Url)> {
+            self.0.get(u, c)
+        }
+    }
+    let dir = TempDir::new();
+    let store = Store::open(dir.0.clone(), 30, Box::new(Wrap(Arc::clone(&up)))).unwrap();
+    let started = Instant::now();
+    assert!(matches!(store.fill("77", Q, Vec::new()), Err(CoreError::Cancelled(_))));
+    assert!(started.elapsed() < Duration::from_secs(1), "fill stalled for {:?}", started.elapsed());
+    assert!(up.aborted.load(Ordering::SeqCst), "in-flight sibling read must observe window abort");
+}

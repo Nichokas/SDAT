@@ -500,11 +500,10 @@ impl Store {
         fill.finish(result);
     }
 
-    fn get_with_retry(&self, url: &Url, cancel: &AtomicBool, abort: Option<&AtomicBool>) -> CoreResult<(Vec<u8>, Url)> {
-        let stopped = || cancel.load(Ordering::Relaxed) || abort.is_some_and(|a| a.load(Ordering::Relaxed));
+    fn get_with_retry(&self, url: &Url, cancel: &AtomicBool) -> CoreResult<(Vec<u8>, Url)> {
         let mut attempt = 0;
         loop {
-            if stopped() {
+            if cancel.load(Ordering::Relaxed) {
                 return Err(cancelled());
             }
             match self.upstream.get(url, cancel) {
@@ -515,7 +514,7 @@ impl Store {
             }
             attempt += 1;
             let until = Instant::now() + Duration::from_secs(u64::from(attempt));
-            while Instant::now() < until && !stopped() {
+            while Instant::now() < until && !cancel.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
@@ -562,12 +561,14 @@ impl Store {
             return Ok(());
         }
         if rest.len() == 1 {
-            let (body, _) = self.get_with_retry(&rest[0].uri, cancel, None)?;
+            let (body, _) = self.get_with_retry(&rest[0].uri, cancel)?;
             return self.write_segment(id, out, &body, sizes, total);
         }
 
         let workers = rest.len().min(SEGMENT_CONCURRENCY);
-        let abort = AtomicBool::new(false);
+        // Combined stop flag passed into every worker's upstream read: set immediately on
+        // worker/write errors and limit hits, and synced from the fill's `cancel` by the writer.
+        let abort = AtomicBool::new(cancel.load(Ordering::Relaxed));
         let state = Mutex::new(Window {
             next_fetch: 0,
             next_write: 0,
@@ -588,7 +589,10 @@ impl Store {
                         let idx = {
                             let mut w = state.lock().unwrap_or_else(PoisonError::into_inner);
                             loop {
-                                if w.error.is_some() || cancel.load(Ordering::Relaxed) || abort.load(Ordering::Relaxed) || w.next_fetch >= rest.len() {
+                                if cancel.load(Ordering::Relaxed) {
+                                    abort.store(true, Ordering::Relaxed);
+                                }
+                                if w.error.is_some() || abort.load(Ordering::Relaxed) || w.next_fetch >= rest.len() {
                                     return;
                                 }
                                 if w.next_fetch < w.next_write + workers {
@@ -599,7 +603,7 @@ impl Store {
                                 w = cv.wait(w).unwrap_or_else(PoisonError::into_inner);
                             }
                         };
-                        let fetched = self.get_with_retry(&rest[idx].uri, cancel, Some(abort));
+                        let fetched = self.get_with_retry(&rest[idx].uri, abort);
                         let mut w = state.lock().unwrap_or_else(PoisonError::into_inner);
                         match fetched {
                             Ok((body, _)) => {
@@ -622,14 +626,15 @@ impl Store {
                 let next = {
                     let mut w = state.lock().unwrap_or_else(PoisonError::into_inner);
                     loop {
+                        if cancel.load(Ordering::Relaxed) {
+                            abort.store(true, Ordering::Relaxed);
+                            break Err(cancelled());
+                        }
                         if let Some(body) = w.ready.remove(&expected) {
                             break Ok(body);
                         }
                         if let Some(err) = w.error.clone() {
                             break Err(err);
-                        }
-                        if cancel.load(Ordering::Relaxed) {
-                            break Err(cancelled());
                         }
                         if w.active_workers == 0 {
                             break Err(CoreError::Other("audio cache worker stopped unexpectedly".into()));
@@ -678,12 +683,12 @@ impl Store {
         let (mut text, mut base) = if let Some(text) = hls::decode_data_url(&manifest.url)? {
             (text, None)
         } else {
-            let (body, from) = self.get_with_retry(&Url::parse(&manifest.url)?, cancel, None)?;
+            let (body, from) = self.get_with_retry(&Url::parse(&manifest.url)?, cancel)?;
             (playlist_text(body)?, Some(from))
         };
         if hls::is_master(&text) {
             let variant = hls::best_variant(&text, base.as_ref()).ok_or_else(|| hls::unsupported("master playlist"))?;
-            let (body, from) = self.get_with_retry(&variant.uri, cancel, None)?;
+            let (body, from) = self.get_with_retry(&variant.uri, cancel)?;
             text = playlist_text(body)?;
             base = Some(from);
         }
@@ -695,9 +700,9 @@ impl Store {
         let mut total = 0u64;
         // Fetch the init segment and the first media segment before fanning out, so an early
         // cancel, failure or size-limit hit does not start unnecessary parallel CDN requests.
-        let (init, _) = self.get_with_retry(&media.map, cancel, None)?;
+        let (init, _) = self.get_with_retry(&media.map, cancel)?;
         self.write_segment(id, &mut out, &init, &mut sizes, &mut total)?;
-        let (first, _) = self.get_with_retry(&media.segments[0].uri, cancel, None)?;
+        let (first, _) = self.get_with_retry(&media.segments[0].uri, cancel)?;
         self.write_segment(id, &mut out, &first, &mut sizes, &mut total)?;
         self.download_rest(id, &media.segments[1..], cancel, &mut out, &mut sizes, &mut total)?;
         drop(out);
