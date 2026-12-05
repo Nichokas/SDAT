@@ -215,9 +215,9 @@ private struct PlayRing: View {
         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
             .font(.system(size: size * 0.32))
             .contentTransition(.symbolEffect(.replace))
-            .opacity(player.loading ? 0 : 1)
+            .opacity(player.waiting ? 0 : 1)
             .frame(width: size, height: size)
-            .overlay { ProgressRing(progress: player.loading ? 0 : player.progress, spinning: player.loading && active).padding(size * 0.14) }
+            .overlay { ProgressRing(progress: player.waiting ? 0 : player.progress, spinning: player.waiting && active).padding(size * 0.14) }
             .contentShape(.circle)
     }
 }

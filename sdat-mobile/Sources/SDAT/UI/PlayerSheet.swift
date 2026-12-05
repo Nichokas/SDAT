@@ -144,7 +144,7 @@ private struct NowPlayingPage: View {
                 .accessibilityLabel("Previous")
                 Button { Live.shared.userToggle() } label: {
                     Group {
-                        if player.loading { ProgressView().controlSize(.large).tint(.primary) } else {
+                        if player.waiting { ProgressView().controlSize(.large).tint(.primary) } else {
                             Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 46))
                                 .contentTransition(.symbolEffect(.replace))
                         }
