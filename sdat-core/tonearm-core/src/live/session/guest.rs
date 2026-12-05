@@ -75,9 +75,11 @@ pub enum Refusal {
 }
 
 /// A seek waiting for the scrubber to settle; a newer one replaces it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct PendingSeek {
     position_ms: i64,
+    /// The song it was meant for: the host applies a seek to whatever plays.
+    track_id: Option<String>,
     first_ns: i64,
     last_ns: i64,
 }
@@ -208,11 +210,15 @@ impl GuestSession {
     pub fn command(&mut self, cmd: GuestCommand, now_ns: i64) -> Result<Option<Msg>, Refusal> {
         self.check(&cmd, now_ns)?;
         if let GuestCommand::Seek { position_ms } = cmd {
-            let first_ns = self.pending_seek.map_or(now_ns, |p| p.first_ns);
-            self.pending_seek = Some(PendingSeek { position_ms, first_ns, last_ns: now_ns });
+            let first_ns = self.pending_seek.as_ref().map_or(now_ns, |p| p.first_ns);
+            let track_id = self.anchor.as_ref().and_then(|a| a.track_id.clone());
+            self.pending_seek = Some(PendingSeek { position_ms, track_id, first_ns, last_ns: now_ns });
             return Ok(None);
         }
         self.charge(now_ns)?;
+        if cmd == GuestCommand::Next {
+            self.pending_seek = None;
+        }
         Ok(Some(Msg::Command { cmd, next: false }))
     }
 
@@ -246,7 +252,11 @@ impl GuestSession {
     /// The held seek once seeking settled (or was held [`SEEK_MAX_HOLD_NS`]).
     /// Over the budget it stays held; any other refusal drops it.
     fn flush_seek(&mut self, now_ns: i64) -> Option<Msg> {
-        let p = self.pending_seek?;
+        let p = self.pending_seek.as_ref()?;
+        if self.anchor.as_ref().and_then(|a| a.track_id.as_ref()) != p.track_id.as_ref() {
+            self.pending_seek = None;
+            return None;
+        }
         if now_ns - p.last_ns < SEEK_SETTLE_NS && now_ns - p.first_ns < SEEK_MAX_HOLD_NS {
             return None;
         }
