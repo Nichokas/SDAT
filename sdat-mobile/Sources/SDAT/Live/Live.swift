@@ -163,6 +163,11 @@ final class Live {
 
     func dismissEnded() { if case .ended = mode { mode = .idle } }
 
+    /// Guest: the link to the host, for the sheet's Connection section.
+    func connection() -> LiveDiagnostics? { guest?.diagnostics() }
+    /// Host: each guest's link, for the sheet's Connection section.
+    func guestLinks() -> [LiveGuestLink] { host?.guestLinks() ?? [] }
+
     private func finish(_ m: Mode) {
         generation += 1
         lastPath = nil; lastDiagAt = .distantPast; lastDriftLogAt = .distantPast; alignedLatencyMs = nil

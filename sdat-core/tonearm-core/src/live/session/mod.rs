@@ -8,7 +8,7 @@ mod tests;
 
 use super::proto::{GuestCommand, Msg};
 
-pub use guest::{GuestEvent, GuestPhase, GuestSession, Target};
+pub use guest::{DRIFT_FRESH_NS, GuestEvent, GuestLink, GuestPhase, GuestSession, LinkState, Target};
 pub use host::HostSession;
 
 /// Guests per session in the MVP star topology.
@@ -84,6 +84,16 @@ pub fn valid_command(cmd: &GuestCommand) -> bool {
 pub struct GuestInfo {
     pub peer: String,
     pub name: String,
+}
+
+/// Host diagnostics for one guest (see [`HostSession::guest_links`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuestLinkInfo {
+    pub peer: String,
+    pub name: String,
+    /// Heard from within [`super::PEER_SILENT_NS`] on an open connection.
+    pub reachable: bool,
+    pub heard_ago_ms: i64,
 }
 
 /// Most entries [`HostSession::replace_queue_entries`] accepts (the app's

@@ -53,6 +53,7 @@ struct LiveSheet: View {
                 if live.guests.isEmpty { Text("Nobody yet").foregroundStyle(.secondary) }
                 ForEach(live.guests, id: \.peer) { Text($0.name) }
             }
+            LiveConnectionSection(live: live)
             Button("End session", role: .destructive) { live.leave() }
         case .joined:
             if live.peerOffline { LiveOfflineNotice() }
@@ -66,11 +67,94 @@ struct LiveSheet: View {
             Section {
                 Stepper("Output delay: \(live.extraLatencyMs) ms", value: $live.extraLatencyMs, in: 0...500, step: 10)
             } footer: { Text("Raise this if your speakers or headphones sound behind.") }
+            LiveConnectionSection(live: live)
             Button("Leave", role: .destructive) { live.leave() }
         case .ended(let msg):
             Text(msg)
             Button("OK") { live.dismissEnded() }
         }
+    }
+}
+
+/// What the Listen Together link is doing, refreshed every second while the
+/// sheet is open, so a tester sees drops without reading logs.
+struct LiveConnectionSection: View {
+    let live: Live
+
+    var body: some View {
+        Section("Connection") {
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 4) {
+                    if let d = live.connection() {
+                        guestRows(d)
+                    } else {
+                        hostRows(live.guestLinks())
+                    }
+                }
+                .font(.footnote)
+                .monospacedDigit()
+            }
+        }
+    }
+
+    @ViewBuilder private func guestRows(_ d: LiveDiagnostics) -> some View {
+        row(Text("State"), state(d.link))
+        row(Text("Path"), path(d))
+        row(Text("Last heard"), "\(Self.secs(d.heardAgoMs)) ago")
+        if let rtt = d.clockRttMs, let offset = d.clockOffsetMs {
+            row(Text("Clock"), "RTT \(rtt) ms, offset \(offset) ms")
+        } else {
+            row(Text("Clock"), "Calibrating")
+        }
+        row(Text("Sync"), d.driftMs.map(Self.signedMs) ?? "–")
+        row(Text("Reconnects"), "\(d.reconnects)")
+    }
+
+    @ViewBuilder private func hostRows(_ links: [LiveGuestLink]) -> some View {
+        if links.isEmpty {
+            Text("Nobody yet").foregroundStyle(.secondary)
+        }
+        ForEach(links, id: \.peer) { g in
+            row(Text(verbatim: g.name), "\(g.reachable ? "Reachable" : "Unreachable"), heard \(Self.secs(g.heardAgoMs)) ago")
+        }
+    }
+
+    private func row(_ label: Text, _ value: String) -> some View {
+        GridRow {
+            label.foregroundStyle(.secondary).lineLimit(1)
+            Text(value)
+        }
+    }
+
+    private func state(_ s: LiveLinkState) -> String {
+        switch s {
+        case .joining: "Joining"
+        case .connected: "Connected"
+        case .rejoining: "Rejoining"
+        case .reconnecting(let downMs): "Reconnecting for \(Self.secs(downMs))"
+        case .ended: "Ended"
+        }
+    }
+
+    private func path(_ d: LiveDiagnostics) -> String {
+        let rtt = d.pathRttMs.map { ", RTT \($0) ms" } ?? ""
+        switch d.path {
+        case .direct: return "Direct" + rtt
+        case .relay: return "Relay" + rtt
+        case .unknown: return "–"
+        }
+    }
+
+    /// "0.4 s" under 10 s, then whole seconds, then minutes.
+    static func secs(_ ms: Int64) -> String {
+        let ms = max(ms, 0)
+        if ms < 10_000 { return String(format: "%.1f s", Double(ms) / 1000) }
+        if ms < 60_000 { return "\(ms / 1000) s" }
+        return "\(ms / 60_000) min \(ms / 1000 % 60) s"
+    }
+
+    static func signedMs(_ ms: Int64) -> String {
+        ms > 0 ? "+\(ms) ms ahead" : ms < 0 ? "\(ms) ms behind" : "0 ms"
     }
 }
 

@@ -1,4 +1,8 @@
 //! Listen Together panel: a popover at the top of the queue view.
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
 use adw::prelude::*;
 use gtk::gdk;
 
@@ -46,6 +50,55 @@ fn boxed(rows: &[&gtk::Widget]) -> gtk::ListBox {
         list.append(*r);
     }
     list
+}
+
+/// What the link is doing, refreshed every second while the panel is open.
+fn connection() -> gtk::Box {
+    let grid = gtk::Grid::builder().column_spacing(16).row_spacing(4).build();
+    let refresh = {
+        let grid = grid.downgrade();
+        move || {
+            let Some(grid) = grid.upgrade() else { return };
+            while let Some(c) = grid.first_child() {
+                grid.remove(&c);
+            }
+            let rows = live::connection().map(|c| live::state::connection_rows(&c)).unwrap_or_default();
+            if rows.is_empty() {
+                grid.attach(&label(&tr("No listeners yet")).class("caption").class("dimmed").halign(gtk::Align::Start), 0, 0, 2, 1);
+            }
+            for (row, (key, value)) in (0..).zip(rows) {
+                let key = label(&key).class("caption").class("dimmed").halign(gtk::Align::Start);
+                key.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                key.set_max_width_chars(14);
+                let value = label(&value).class("caption").class("numeric").halign(gtk::Align::Start);
+                value.set_wrap(true);
+                grid.attach(&key, 0, row, 1, 1);
+                grid.attach(&value, 1, row, 1, 1);
+            }
+        }
+    };
+    let timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
+    grid.connect_map({
+        let timer = Rc::clone(&timer);
+        move |_| {
+            refresh();
+            let refresh = refresh.clone();
+            let id = glib::timeout_add_local(Duration::from_secs(1), move || {
+                refresh();
+                glib::ControlFlow::Continue
+            });
+            if let Some(old) = timer.borrow_mut().replace(id) {
+                old.remove();
+            }
+        }
+    });
+    grid.connect_unmap(move |_| {
+        if let Some(id) = timer.borrow_mut().take() {
+            id.remove();
+        }
+    });
+    let caption = label(&tr("Connection")).class("heading").halign(gtk::Align::Start);
+    spacing(vstack(&[caption.upcast_ref(), grid.upcast_ref()]), 6)
 }
 
 fn join_entry() -> gtk::Box {
@@ -104,7 +157,16 @@ fn hosting(url: &str, guests: &[String]) -> Vec<gtk::Widget> {
     };
     let refs: Vec<&gtk::Widget> = rows.iter().collect();
     let end = button(&tr("End Session"), "destructive-action", live::end);
-    vec![qr_picture(url, QR_SIZE).upcast(), scan.upcast(), link.upcast(), copy.upcast(), boxed(&refs).upcast(), boxed(&[guest_control_row().upcast_ref()]).upcast(), end.upcast()]
+    vec![
+        qr_picture(url, QR_SIZE).upcast(),
+        scan.upcast(),
+        link.upcast(),
+        copy.upcast(),
+        boxed(&refs).upcast(),
+        boxed(&[guest_control_row().upcast_ref()]).upcast(),
+        connection().upcast(),
+        end.upcast(),
+    ]
 }
 
 /// Host toggle: guests may play/pause, skip and add tracks. Off by default.
@@ -141,6 +203,7 @@ fn content(p: &Phase) -> gtk::Widget {
             };
             children.push(wrapped(&note).class("caption").upcast());
             children.push(boxed(&[output_delay_row().upcast_ref()]).upcast());
+            children.push(connection().upcast());
             children.push(button(&tr("Leave Session"), "destructive-action", live::end).upcast());
         }
         Phase::Ended(e) => {

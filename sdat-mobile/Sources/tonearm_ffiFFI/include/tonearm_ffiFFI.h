@@ -925,6 +925,11 @@ void uniffi_tonearm_ffi_fn_method_livehost_end(uint64_t ptr, RustCallStatus *_No
 int8_t uniffi_tonearm_ffi_fn_method_livehost_guest_control(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_GUEST_LINKS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_GUEST_LINKS
+RustBuffer uniffi_tonearm_ffi_fn_method_livehost_guest_links(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_GUESTS
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_GUESTS
 RustBuffer uniffi_tonearm_ffi_fn_method_livehost_guests(uint64_t ptr, RustCallStatus *_Nonnull out_status
@@ -2717,6 +2722,12 @@ uint16_t uniffi_tonearm_ffi_checksum_method_livehost_end(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEHOST_GUEST_CONTROL
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEHOST_GUEST_CONTROL
 uint16_t uniffi_tonearm_ffi_checksum_method_livehost_guest_control(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEHOST_GUEST_LINKS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEHOST_GUEST_LINKS
+uint16_t uniffi_tonearm_ffi_checksum_method_livehost_guest_links(void
     
 );
 #endif

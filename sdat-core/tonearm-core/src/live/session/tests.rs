@@ -1555,3 +1555,83 @@ fn clock_shifted_by_device_sleep_is_not_used_after_the_rejoin() {
     let host_pos = w.host.anchor().position_at(t);
     assert!((target.position_ms - host_pos).abs() <= 20, "{} vs {host_pos}", target.position_ms);
 }
+
+#[test]
+fn guest_link_follows_drops_rejoins_and_counts_reconnects() {
+    let mut w = World::new(0, MS);
+    assert_eq!(w.guest.link(100 * S).state, LinkState::Joining);
+    w.host.queue_op(OpKind::Replace { items: items(2) }).unwrap();
+    w.join(100 * S);
+    let l = w.guest.link(100 * S + 500 * MS);
+    assert_eq!((l.state, l.reconnects), (LinkState::Connected, 0));
+    assert_eq!(l.heard_ago_ms, 498, "since the Welcome, delivered at +2 ms");
+
+    // Dropped: reconnecting, counted from the first drop only.
+    w.guest.on_link_down(110 * S);
+    w.guest.on_link_down(111 * S);
+    assert_eq!(w.guest.link(113 * S).state, LinkState::Reconnecting { down_ms: 3_000 });
+
+    // A new connection waits for the Welcome, then is connected again.
+    let msgs = w.guest.on_reconnect(114 * S);
+    let l = w.guest.link(114 * S);
+    assert_eq!((l.state, l.reconnects), (LinkState::Rejoining, 1));
+    w.send_guest(msgs, 114 * S);
+    let l = w.guest.link(114 * S + 10 * MS);
+    assert_eq!((l.state, l.reconnects, l.heard_ago_ms), (LinkState::Connected, 1, 8));
+
+    w.guest.on_link_down(120 * S);
+    let msgs = w.guest.on_reconnect(121 * S);
+    w.send_guest(msgs, 121 * S);
+    assert_eq!(w.guest.link(122 * S).reconnects, 2);
+
+    w.guest.leave();
+    assert_eq!(w.guest.link(123 * S).state, LinkState::Ended);
+}
+
+#[test]
+fn guest_link_reports_recent_drift_only() {
+    let mut w = World::new(0, MS);
+    w.host.queue_op(OpKind::Replace { items: items(2) }).unwrap();
+    w.host.set_playback(Some("i0".into()), Some("t0".into()), 0, true, 100 * S);
+    w.join(100 * S);
+    let mut t = 100 * S;
+    for _ in 0..10 {
+        t += 200 * MS;
+        w.guest_tick(t);
+    }
+    assert_eq!(w.guest.link(t).drift_ms, None, "no check yet");
+    let host_ms = w.guest.target(t, 0).unwrap().position_ms;
+    w.guest.correction(t, 0, host_ms + 250);
+    assert_eq!(w.guest.link(t + S).drift_ms, Some(250));
+    w.guest.correction(t + S, 0, host_ms + 1_000 - 400);
+    assert_eq!(w.guest.link(t + S).drift_ms, Some(-400), "player behind the host");
+    assert_eq!(w.guest.link(t + S + DRIFT_FRESH_NS + MS).drift_ms, None, "stale");
+}
+
+#[test]
+fn host_guest_links_show_silence_and_dropped_guests() {
+    use super::super::PEER_SILENT_NS;
+    let mut h = HostSession::new("Host".into(), 0);
+    let hello = |name: &str| Msg::Hello { proto: PROTO_VERSION, secret: h.secret.clone(), name: name.into() };
+    let (bob, ann) = (hello("Bob"), hello("Ann"));
+    h.on_message("p1", bob, 100 * S);
+    h.on_message("p2", ann, 100 * S);
+    let link = |h: &HostSession, t: i64, peer: &str| h.guest_links(t).into_iter().find(|g| g.peer == peer).unwrap();
+    assert_eq!(link(&h, 101 * S, "p1"), GuestLinkInfo { peer: "p1".into(), name: "Bob".into(), reachable: true, heard_ago_ms: 1_000 });
+
+    // Silent past PEER_SILENT_NS: unreachable; a ping makes it reachable again.
+    let t = 100 * S + PEER_SILENT_NS;
+    assert!(!link(&h, t, "p1").reachable);
+    h.on_message("p1", Msg::Ping { id: 1, t0: 0 }, t);
+    assert_eq!((link(&h, t, "p1").reachable, link(&h, t, "p1").heard_ago_ms), (true, 0));
+
+    // Dropped without Bye: still listed, by name, until grace expires.
+    h.peer_dropped("p2", 110 * S);
+    assert_eq!(link(&h, 112 * S, "p2"), GuestLinkInfo { peer: "p2".into(), name: "Ann".into(), reachable: false, heard_ago_ms: 12_000 });
+    h.tick(100 * S + HOST_TIMEOUT_NS + S);
+    assert!(h.guest_links(100 * S + HOST_TIMEOUT_NS + S).iter().all(|g| g.peer != "p2"));
+
+    // A clean Bye removes the guest.
+    h.on_message("p1", Msg::Bye, t + S);
+    assert!(h.guest_links(t + S).is_empty());
+}

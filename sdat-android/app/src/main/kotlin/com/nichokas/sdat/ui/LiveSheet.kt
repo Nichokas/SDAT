@@ -11,6 +11,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,6 +47,11 @@ import com.nichokas.sdat.ui.kit.SdatType
 import com.nichokas.sdat.ui.kit.SectionTitle
 import com.nichokas.sdat.ui.kit.Stepper
 import com.nichokas.sdat.ui.kit.Switch
+import kotlinx.coroutines.delay
+import uniffi.tonearm_ffi.LiveDiagnostics
+import uniffi.tonearm_ffi.LiveGuestLink
+import uniffi.tonearm_ffi.LiveLinkState
+import uniffi.tonearm_ffi.LivePath
 
 /** iOS LiveSheet: start, share the QR code, listeners, guest control, output delay, leave. */
 @Composable
@@ -94,6 +101,7 @@ private fun LiveContent() {
                 if (Live.guests.isEmpty()) ListRow("Nobody yet", titleColor = colors.secondaryContent, showTopSeparator = false)
                 Live.guests.forEachIndexed { i, g -> ListRow(g.name, showTopSeparator = i > 0) }
             }
+            ConnectionSection()
             Destructive("End session")
         }
         LiveMode.Joined -> {
@@ -116,6 +124,7 @@ private fun LiveContent() {
                 )
             }
             GroupedFooter("Raise this if your speakers or headphones sound behind.")
+            ConnectionSection()
             Destructive("Leave")
         }
         is LiveMode.Ended -> GroupedList {
@@ -123,6 +132,71 @@ private fun LiveContent() {
             ListRow("OK", titleColor = colors.accent, showDisclosure = false, onClick = Live::dismissEnded)
         }
     }
+}
+
+/** What the Listen Together link is doing, refreshed every second while the sheet is open. */
+@Composable
+private fun ConnectionSection() {
+    var tick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1_000)
+            tick++
+        }
+    }
+    val rows = remember(tick) { Live.connection()?.let(::guestConnectionRows) ?: hostConnectionRows(Live.guestLinks()) }
+    val colors = SdatTheme.colors
+    val digits = SdatType.footnote.copy(fontFeatureSettings = "tnum")
+    SectionTitle("Connection")
+    GroupedList {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (rows.isEmpty()) Text("Nobody yet", style = SdatType.footnote, color = colors.secondaryContent)
+            rows.forEach { (label, value) ->
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text(label, Modifier.weight(0.35f), style = SdatType.footnote, color = colors.secondaryContent, maxLines = 1)
+                    Text(value, Modifier.weight(0.65f), style = digits, color = colors.content)
+                }
+            }
+        }
+    }
+}
+
+internal fun guestConnectionRows(d: LiveDiagnostics): List<Pair<String, String>> = listOf(
+    "State" to when (val l = d.link) {
+        LiveLinkState.Joining -> "Joining"
+        LiveLinkState.Connected -> "Connected"
+        LiveLinkState.Rejoining -> "Rejoining"
+        is LiveLinkState.Reconnecting -> "Reconnecting for ${secs(l.downMs)}"
+        LiveLinkState.Ended -> "Ended"
+    },
+    "Path" to when (d.path) {
+        LivePath.DIRECT -> "Direct"
+        LivePath.RELAY -> "Relay"
+        LivePath.UNKNOWN -> "–"
+    } + (d.pathRttMs?.let { ", RTT $it ms" } ?: ""),
+    "Last heard" to "${secs(d.heardAgoMs)} ago",
+    "Clock" to if (d.clockRttMs != null && d.clockOffsetMs != null) "RTT ${d.clockRttMs} ms, offset ${d.clockOffsetMs} ms" else "Calibrating",
+    "Sync" to (d.driftMs?.let(::signedMs) ?: "–"),
+    "Reconnects" to "${d.reconnects}",
+)
+
+internal fun hostConnectionRows(links: List<LiveGuestLink>): List<Pair<String, String>> =
+    links.map { it.name to "${if (it.reachable) "Reachable" else "Unreachable"}, heard ${secs(it.heardAgoMs)} ago" }
+
+/** "0.4 s" under 10 s, then whole seconds, then minutes. */
+internal fun secs(ms: Long): String {
+    val v = ms.coerceAtLeast(0)
+    return when {
+        v < 10_000 -> "${v / 1000}.${v % 1000 / 100} s"
+        v < 60_000 -> "${v / 1000} s"
+        else -> "${v / 60_000} min ${v / 1000 % 60} s"
+    }
+}
+
+internal fun signedMs(ms: Long) = when {
+    ms > 0 -> "+$ms ms ahead"
+    ms < 0 -> "$ms ms behind"
+    else -> "0 ms"
 }
 
 @Composable

@@ -20,7 +20,7 @@ use tokio::sync::mpsc;
 use super::drift::Correction;
 use super::proto::{self, EndReason, GuestCommand, Msg, RejectReason};
 use super::queue::QueueItem;
-use super::session::{GuestEvent, GuestInfo, GuestPhase, GuestSession, HostCommand, HostSession, Target, To};
+use super::session::{GuestEvent, GuestInfo, GuestLink, GuestLinkInfo, GuestPhase, GuestSession, HostCommand, HostSession, Target, To};
 use super::ticket::Ticket;
 use super::{ALPN, HOST_QUIET_NS, PROTO_VERSION, SILENT_RECONNECT_NS, mono_now_ns};
 
@@ -377,6 +377,11 @@ impl LiveHost {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).guests()
     }
 
+    /// Per guest: reachable now and how long since last heard (diagnostics).
+    pub fn guest_links(&self) -> Vec<GuestLinkInfo> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).guest_links(mono_now_ns())
+    }
+
     pub fn peers_unreachable(&self) -> bool {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).peers_unreachable(mono_now_ns())
     }
@@ -706,7 +711,11 @@ impl LiveGuest {
                         }
                         // Redial at once after a connection that worked; one the
                         // host closed without a word backs off like a failed dial.
-                        immediate_retry = state.lock().unwrap_or_else(PoisonError::into_inner).last_heard_ns() > heard_before;
+                        {
+                            let mut s = state.lock().unwrap_or_else(PoisonError::into_inner);
+                            immediate_retry = s.last_heard_ns() > heard_before;
+                            s.on_link_down(mono_now_ns());
+                        }
                         *path.lock().unwrap_or_else(PoisonError::into_inner) = None;
                         conn.close(0u32.into(), b"bye");
                     }
@@ -749,6 +758,11 @@ impl LiveGuest {
     /// Selected network path to the host; `None` while not connected.
     pub fn path(&self) -> Option<PathSnapshot> {
         *self.path.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Connection state, last heard, reconnects and drift (diagnostics).
+    pub fn link(&self) -> GuestLink {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).link(mono_now_ns())
     }
 
     /// Clock sync state: (host - local offset in ms, best RTT in ms).

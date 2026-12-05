@@ -1,9 +1,9 @@
 //! UI state of a Listen Together session and how transport events move it.
 //! Pure (no GTK, no network) so it can be unit tested.
 
-use tonearm_core::live::net::LiveEvent;
+use tonearm_core::live::net::{LiveEvent, PathSnapshot};
 use tonearm_core::live::proto::{EndReason, RejectReason};
-use tonearm_core::live::session::GuestEvent;
+use tonearm_core::live::session::{GuestEvent, GuestLink, GuestLinkInfo, LinkState};
 
 use crate::i18n::{tr, trf};
 
@@ -103,6 +103,69 @@ pub fn status_text(p: &Phase) -> String {
     }
 }
 
+/// What the session's link is doing, for the panel's Connection rows.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Connection {
+    Guest { path: Option<PathSnapshot>, clock_offset_ms: Option<i64>, clock_rtt_ms: Option<i64>, link: GuestLink },
+    Host(Vec<GuestLinkInfo>),
+}
+
+/// (label, value) rows of the Connection section.
+pub fn connection_rows(c: &Connection) -> Vec<(String, String)> {
+    match c {
+        Connection::Guest { path, clock_offset_ms, clock_rtt_ms, link } => {
+            let state = match link.state {
+                LinkState::Joining => tr("Joining"),
+                LinkState::Connected => tr("Connected"),
+                LinkState::Rejoining => tr("Rejoining"),
+                LinkState::Reconnecting { down_ms } => trf("Reconnecting for %s", &[&secs(down_ms)]),
+                LinkState::Ended => tr("Ended"),
+            };
+            let path = match path {
+                None => "–".to_owned(),
+                Some(p) => format!("{}, RTT {} ms", if p.relay { tr("Relay") } else { tr("Direct") }, p.rtt_ms),
+            };
+            let clock = match (clock_rtt_ms, clock_offset_ms) {
+                (Some(rtt), Some(offset)) => format!("RTT {rtt} ms, offset {offset} ms"),
+                _ => tr("Calibrating"),
+            };
+            let sync = match link.drift_ms {
+                None => "–".to_owned(),
+                Some(ms) if ms > 0 => trf("+%s ms ahead", &[&ms]),
+                Some(ms) if ms < 0 => trf("%s ms behind", &[&ms]),
+                Some(_) => "0 ms".to_owned(),
+            };
+            vec![
+                (tr("State"), state),
+                (tr("Path"), path),
+                (tr("Last heard"), trf("%s ago", &[&secs(link.heard_ago_ms)])),
+                (tr("Clock"), clock),
+                (tr("Sync"), sync),
+                (tr("Reconnects"), link.reconnects.to_string()),
+            ]
+        }
+        Connection::Host(links) => links
+            .iter()
+            .map(|g| {
+                let reach = if g.reachable { tr("Reachable") } else { tr("Unreachable") };
+                (g.name.clone(), trf("%s, heard %s ago", &[&reach, &secs(g.heard_ago_ms)]))
+            })
+            .collect(),
+    }
+}
+
+/// "0.4 s" under 10 s, then whole seconds, then minutes.
+fn secs(ms: i64) -> String {
+    let ms = ms.max(0);
+    if ms < 10_000 {
+        format!("{}.{} s", ms / 1000, ms % 1000 / 100)
+    } else if ms < 60_000 {
+        format!("{} s", ms / 1000)
+    } else {
+        format!("{} min {} s", ms / 60_000, ms / 1000 % 60)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,5 +259,21 @@ mod tests {
             assert!(!ended_message(&e).is_empty());
         }
         assert_eq!(status_text(&Phase::Listening { host: "Ana".into() }), "Listening with Ana");
+    }
+
+    #[test]
+    fn connection_rows_read_the_link() {
+        let link = GuestLink { state: LinkState::Reconnecting { down_ms: 12_400 }, heard_ago_ms: 400, reconnects: 3, drift_ms: Some(-250) };
+        let rows = connection_rows(&Connection::Guest { path: Some(PathSnapshot { relay: true, rtt_ms: 80 }), clock_offset_ms: None, clock_rtt_ms: None, link });
+        let value = |label: &str| rows.iter().find(|(l, _)| l == label).map(|(_, v)| v.as_str());
+        assert_eq!(value("State"), Some("Reconnecting for 12 s"));
+        assert_eq!(value("Path"), Some("Relay, RTT 80 ms"));
+        assert_eq!(value("Last heard"), Some("0.4 s ago"));
+        assert_eq!(value("Clock"), Some("Calibrating"));
+        assert_eq!(value("Sync"), Some("-250 ms behind"));
+        assert_eq!(value("Reconnects"), Some("3"));
+
+        let host = connection_rows(&Connection::Host(vec![GuestLinkInfo { peer: "p".into(), name: "Ana".into(), reachable: false, heard_ago_ms: 75_000 }]));
+        assert_eq!(host, vec![("Ana".to_owned(), "Unreachable, heard 1 min 15 s ago".to_owned())]);
     }
 }

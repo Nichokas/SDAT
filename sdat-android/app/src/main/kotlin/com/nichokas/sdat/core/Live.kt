@@ -22,8 +22,10 @@ import kotlinx.coroutines.launch
 import uniffi.tonearm_ffi.FfiException
 import uniffi.tonearm_ffi.LiveCommand
 import uniffi.tonearm_ffi.LiveControlObserver
+import uniffi.tonearm_ffi.LiveDiagnostics
 import uniffi.tonearm_ffi.LiveGuest
 import uniffi.tonearm_ffi.LiveGuestInfo
+import uniffi.tonearm_ffi.LiveGuestLink
 import uniffi.tonearm_ffi.LiveHost
 import uniffi.tonearm_ffi.LiveObserver
 import uniffi.tonearm_ffi.LivePlayNextObserver
@@ -247,6 +249,12 @@ object Live {
     fun dismissEnded() {
         if (mode is LiveMode.Ended) mode = LiveMode.Idle
     }
+
+    /** Guest: the link to the host, for the sheet's Connection section. */
+    fun connection(): LiveDiagnostics? = guest?.diagnostics()
+
+    /** Host: each guest's link, for the sheet's Connection section. */
+    fun guestLinks(): List<LiveGuestLink> = host?.guestLinks().orEmpty()
 
     private fun finish(m: LiveMode) {
         generation++
