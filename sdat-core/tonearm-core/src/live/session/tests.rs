@@ -2,7 +2,7 @@ use super::*;
 use super::super::drift::Correction;
 use super::super::proto::{EndReason, RejectReason};
 use super::super::queue::{OpKind, QueueError, QueueItem};
-use super::super::{HEARTBEAT_NS, HOST_TIMEOUT_NS, JOIN_TIMEOUT_NS, PROTO_VERSION};
+use super::super::{GUEST_RETRY_NS, HEARTBEAT_NS, HOST_QUIET_NS, HOST_TIMEOUT_NS, JOIN_TIMEOUT_NS, PROTO_VERSION};
 
 const MS: i64 = 1_000_000;
 const S: i64 = 1_000 * MS;
@@ -246,11 +246,18 @@ fn reconnect_catches_up_and_recalibrates() {
     w.host.queue_op(OpKind::Remove { item_id: "i1".into() }).unwrap();
     w.host.set_playback(Some("i2".into()), Some("t2".into()), 0, true, 5 * S);
     let msgs = w.guest.on_reconnect(6 * S);
-    assert!(w.guest.clock().offset().is_none(), "clock re-measured");
     w.send_guest(msgs, 6 * S);
     assert_eq!(w.guest.queue_items(), w.host.queue_items());
     assert_eq!(w.guest.anchor().unwrap().item_id.as_deref(), Some("i2"));
     assert_eq!(*w.guest.phase(), GuestPhase::Joined);
+    // The clock estimate survives the reconnect, so the host's new track is
+    // followed at once instead of after a fresh ping burst.
+    let t = w.guest.target(6 * S, 0).expect("target right after Welcome");
+    assert_eq!(t.item_id.as_deref(), Some("i2"));
+    assert!((t.position_ms - 1_000).abs() <= 5, "pos={}", t.position_ms);
+    // A ping burst still refreshes it.
+    let (out, _) = w.guest.tick(6 * S + 100 * MS);
+    assert!(out.iter().any(|m| matches!(m, Msg::Ping { .. })));
 }
 
 #[test]
@@ -278,19 +285,19 @@ fn host_end_and_host_lost() {
 
     let mut w = World::new(0, MS);
     w.join(0);
-    w.guest_tick(HOST_TIMEOUT_NS - S);
+    w.guest_tick(GUEST_RETRY_NS - S);
     assert_eq!(*w.guest.phase(), GuestPhase::Joined);
     // Heartbeats keep it alive.
-    let hb = w.host.tick(HOST_TIMEOUT_NS);
-    w.deliver(hb, HOST_TIMEOUT_NS);
-    w.guest_tick(HOST_TIMEOUT_NS + 5 * S);
+    let hb = w.host.tick(GUEST_RETRY_NS);
+    w.deliver(hb, GUEST_RETRY_NS);
+    w.guest_tick(GUEST_RETRY_NS + 5 * S);
     assert_eq!(*w.guest.phase(), GuestPhase::Joined);
     // Silence: ended once, with a clear reason.
-    let (_, ev) = w.guest.tick(3 * HOST_TIMEOUT_NS);
+    let (_, ev) = w.guest.tick(3 * GUEST_RETRY_NS);
     assert_eq!(ev, vec![GuestEvent::Ended(EndReason::HostLost)]);
-    let (_, ev) = w.guest.tick(4 * HOST_TIMEOUT_NS);
+    let (_, ev) = w.guest.tick(4 * GUEST_RETRY_NS);
     assert!(ev.is_empty());
-    assert!(w.guest.on_reconnect(4 * HOST_TIMEOUT_NS).is_empty());
+    assert!(w.guest.on_reconnect(4 * GUEST_RETRY_NS).is_empty());
 }
 
 #[test]
@@ -1211,13 +1218,13 @@ fn repeated_reconnects_without_host_reply_still_time_out() {
     // Repeatedly opening broken streams without receiving Welcome must not
     // push out the silence deadline forever.
     let mut t = 0;
-    while t + 5 * S <= HOST_TIMEOUT_NS {
+    while t + 5 * S <= GUEST_RETRY_NS {
         t += 5 * S;
         let msgs = w.guest.on_reconnect(t);
         assert!(!msgs.is_empty());
         assert!(w.guest.check_timeout(t).is_empty());
     }
-    let ev = w.guest.check_timeout(HOST_TIMEOUT_NS + 10 * MS);
+    let ev = w.guest.check_timeout(GUEST_RETRY_NS + 10 * MS);
     assert_eq!(ev, vec![GuestEvent::Ended(EndReason::HostLost)]);
     assert_eq!(*w.guest.phase(), GuestPhase::Ended(EndReason::HostLost));
 }
@@ -1340,10 +1347,10 @@ fn dead_reckoning_survives_partial_reconnect_and_requires_exact_item_id() {
     }
     w.guest.set_track_durations([("t0".into(), 20_000), ("t1".into(), 30_000)]);
 
-    // Partial reconnect resets ClockSync without receiving pongs: offline
+    // Partial reconnect without receiving pongs: offline
     // dead-reckoning still advances to t1 using the last calibrated offset.
     let _ = w.guest.on_reconnect(108 * S);
-    assert!(w.guest.clock().offset().is_none());
+    assert!(w.guest.clock().offset().is_some());
     let t1 = w.guest.target(110 * S, 0).expect("target during partial reconnect");
     assert_eq!(t1.item_id.as_deref(), Some("i1"));
     assert_eq!(t1.track_id.as_deref(), Some("t1"));
@@ -1434,4 +1441,76 @@ fn host_peers_unreachable_tracks_silence_drop_grace_and_clean_bye() {
     let _ = h.tick(400 * S + HOST_TIMEOUT_NS + S);
     assert!(h.guests().is_empty());
     assert!(!h.peers_unreachable(400 * S + HOST_TIMEOUT_NS + S));
+}
+
+#[test]
+fn quiet_host_refuses_commands_instead_of_losing_them() {
+    let mut w = World::new(0, MS);
+    let _ = w.host.set_guest_control(true);
+    w.join(100 * S);
+    let heard = w.guest.last_heard_ns();
+    assert!(w.guest.command(GuestCommand::Pause, heard + HOST_QUIET_NS - MS).is_some());
+    // The link went quiet: the app hears "not sent" instead of a command lost in a dead stream.
+    assert!(w.guest.command(GuestCommand::Pause, heard + HOST_QUIET_NS).is_none());
+    assert!(w.guest.play_next(vec!["1".into()], heard + HOST_QUIET_NS).is_none());
+    // A heartbeat brings it back.
+    let _ = w.guest.on_message(Msg::Heartbeat { host_mono_ns: heard + HOST_QUIET_NS + S }, heard + HOST_QUIET_NS + S);
+    assert!(w.guest.command(GuestCommand::Play, heard + HOST_QUIET_NS + S).is_some());
+}
+
+#[test]
+fn guest_back_after_the_host_forgot_it_is_welcomed_again() {
+    let mut w = World::new(0, MS);
+    w.host.queue_op(OpKind::Replace { items: items(3) }).expect("replace");
+    w.join(0);
+    // Five minutes in a dead zone: the host forgets the guest after HOST_TIMEOUT_NS,
+    // the guest keeps trying.
+    let back = 300 * S;
+    let _ = w.host.tick(HOST_TIMEOUT_NS + S);
+    assert!(w.host.guests().is_empty());
+    w.host.queue_op(OpKind::Remove { item_id: "i0".into() }).expect("remove");
+    w.host.set_playback(Some("i2".into()), Some("t2".into()), 0, true, back - S);
+    assert!(w.guest.check_timeout(back).is_empty());
+    let msgs = w.guest.on_reconnect(back);
+    w.send_guest(msgs, back);
+    assert_eq!(*w.guest.phase(), GuestPhase::Joined);
+    assert_eq!(w.host.guests().len(), 1);
+    assert_eq!(w.guest.queue_items(), w.host.queue_items());
+    assert_eq!(w.guest.anchor().and_then(|a| a.item_id.as_deref()), Some("i2"));
+}
+
+#[test]
+fn welcome_answers_a_snapshot_request_pending_from_before_the_drop() {
+    use crate::live::queue::Snapshot;
+    let mut w = World::new(0, MS);
+    w.join(100 * S);
+    let t = 101 * S;
+    let (out, _) = w.guest.on_message(Msg::Snapshot(Snapshot { version: u64::MAX, items: vec![] }), t);
+    assert!(out.contains(&Msg::Resync { have: u64::MAX }));
+    // The connection drops before the snapshot arrives; the rejoin's Welcome carries one.
+    let msgs = w.guest.on_reconnect(t + S);
+    w.send_guest(msgs, t + S);
+    let (out, _) = w.guest.tick(t + S + 2 * GAP_TIMEOUT_NS);
+    assert!(!out.contains(&Msg::Resync { have: u64::MAX }), "no second snapshot request: {out:?}");
+}
+
+#[test]
+fn offline_playback_moves_on_at_the_track_end_without_waiting_for_the_reconnect_deadline() {
+    let mut w = World::new(0, 10 * MS);
+    w.host.queue_op(OpKind::Replace { items: items(2) }).expect("replace");
+    w.host.set_playback(Some("i0".into()), Some("t0".into()), 15_000, true, 100 * S);
+    w.join(100 * S);
+    let mut t = 100 * S;
+    for _ in 0..=BURST_PINGS {
+        t += BURST_INTERVAL_NS;
+        w.guest_tick(t);
+    }
+    w.guest.set_track_durations([("t0".into(), 20_000), ("t1".into(), 30_000)]);
+    let _ = w.guest.on_message(Msg::Heartbeat { host_mono_ns: 105 * S }, 105 * S);
+    // The link dies right after that heartbeat; t0 ends at 105 s. One missed
+    // heartbeat later the guest is already on t1 instead of sitting in silence.
+    let at = 105 * S + HOST_QUIET_NS;
+    let next = w.guest.target(at, 0).expect("target");
+    assert_eq!(next.item_id.as_deref(), Some("i1"));
+    assert!((next.position_ms - 3_000).abs() <= 20, "pos={}", next.position_ms);
 }
