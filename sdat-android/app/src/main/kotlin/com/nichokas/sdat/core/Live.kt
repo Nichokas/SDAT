@@ -81,6 +81,7 @@ object Live {
     private var host: LiveHost? = null
     private var guest: LiveGuest? = null
     private var publisher: HostPublisher? = null
+    private var holdJob: Job? = null
     private var follower: GuestFollower? = null
     /** Cancelled on every teardown: ticks, guest loads and request queues of one session. */
     private var session: CoroutineScope? = null
@@ -594,7 +595,8 @@ object Live {
 
     /** Host: polls a held new track until it may start (a few seconds at most). */
     private fun watchHold(gen: Int) {
-        session?.launch {
+        if (holdJob?.isActive == true) return
+        holdJob = session?.launch {
             while (gen == generation && publisher?.pollHold() == false) delay(HostPublisher.HOLD_POLL_MS)
             if (gen == generation) hostTick()
         }

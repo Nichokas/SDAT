@@ -937,15 +937,19 @@ fn publish_playback_at(seek_target: Option<Duration>) {
     if let Some(h) = h {
         h.set_playback(item, track, i64::try_from(pos.as_millis()).unwrap_or(i64::MAX), playing);
         if h.playback_held() {
-            hold_player();
+            hold_player(ps.status == PlaybackStatus::Playing);
         }
     }
 }
 
 /// Host: pauses the player while a new track waits for the guests to have
 /// it ready (a few seconds at most), then plays it for everyone at once.
-fn hold_player() {
+fn hold_player(local_playing: bool) {
     if HELD.with(|h| h.replace(true)) {
+        // A replacement track (Next while held) stays paused too.
+        if local_playing {
+            player::pause();
+        }
         return;
     }
     player::pause();
@@ -1467,8 +1471,8 @@ fn cancel_start_timer() {
 
 /// Guest: tells the host which tracks can start right away (the loaded
 /// one and cached upcoming ones), so a new track waits for us only when needed.
-fn report_ready(g: &LiveGuest, loading: bool) {
-    let loaded = player::current_track_id().filter(|_| !loading);
+fn report_ready(g: &LiveGuest, not_playable: bool) {
+    let loaded = player::current_track_id().filter(|_| !not_playable);
     let cached = if settings::audio_cache_limit() > 0 {
         let quality = settings::audio_quality();
         upcoming_track_ids(3).into_iter().filter(|id| tonearm_core::audio_cache::has(id, quality)).collect()
@@ -1481,10 +1485,11 @@ fn report_ready(g: &LiveGuest, loading: bool) {
 /// Moves the local player towards the host's anchor.
 fn guest_tick() {
     let Some(g) = guest() else { return };
-    report_ready(&g, player::playback_state_changed().get().loading);
+    let ps = player::playback_state_changed().get();
+    // Loaded but still filling its buffer cannot start yet.
+    report_ready(&g, ps.loading || ps.buffering);
     let latency = i64::from(output_delay_ms());
     let Some(t) = g.target(latency) else { return };
-    let ps = player::playback_state_changed().get();
     let local_playing = ps.status == PlaybackStatus::Playing;
     let Some(track) = t.track_id else {
         cancel_start_timer();
