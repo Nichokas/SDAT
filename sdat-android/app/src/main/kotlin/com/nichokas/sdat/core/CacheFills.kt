@@ -14,6 +14,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import uniffi.tonearm_ffi.CachedTrack
 import uniffi.tonearm_ffi.FfiException
+import uniffi.tonearm_ffi.Quality
 import uniffi.tonearm_ffi.Track
 
 /** Fills the audio cache while a track plays: one track at a time, only while the stream has headroom, and given up
@@ -80,15 +81,17 @@ internal class CacheFills(
     private fun remainingMs() = durationMs() - player.currentPosition
 
     /** A guest's fill, kept while its plans still want the track: a cancel deletes the bytes it has. */
-    private var kept: Pair<String, Deferred<CachedTrack?>>? = null
+    private class Kept(val id: String, val quality: Quality, val fill: Deferred<CachedTrack?>)
+    private var kept: Kept? = null
 
-    /** Cancels the kept fill unless its track is in [wanted]. */
+    /** Cancels the kept fill unless its track is in [wanted] at the streaming quality. */
     fun keepOnly(wanted: Collection<String>) {
-        val (id, fill) = kept ?: return
-        if (id in wanted) return
+        val k = kept ?: return
+        val id = k.id
+        if (id in wanted && k.quality == prefs.streamingQuality) return
         kept = null
         AudioCache.cancel(id)
-        fill.cancel()
+        k.fill.cancel()
         if (filling == id) filling = null
     }
 
@@ -96,7 +99,7 @@ internal class CacheFills(
      * cancelled caller, so a new plan that still wants [t] takes it over. Null when it failed, or when the stream
      * stalled for [STALL_GRACE_MS] or the network went: the fill is then cancelled. */
     suspend fun forGuest(t: Track): CachedTrack? {
-        val fill = kept?.takeIf { it.first == t.id }?.second ?: run {
+        val fill = kept?.takeIf { it.id == t.id && it.quality == prefs.streamingQuality }?.fill ?: run {
             // Tracks come most urgent first: a later one's fill gives way.
             keepOnly(emptyList())
             while (true) {
@@ -121,7 +124,7 @@ internal class CacheFills(
                 } finally {
                     if (filling == t.id) filling = null
                 }
-            }.also { kept = t.id to it }
+            }.also { kept = Kept(t.id, quality, it) }
         }
         var stalledSince: Long? = null
         while (fill.isActive) {
@@ -141,7 +144,7 @@ internal class CacheFills(
             }
             delay(FILL_POLL_MS)
         }
-        if (kept?.second === fill) kept = null
+        if (kept?.fill === fill) kept = null
         return if (fill.isCancelled) null else fill.await()
     }
 }
