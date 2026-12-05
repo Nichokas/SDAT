@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
-use iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl};
+use iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, SecretKey, Watcher as _};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 
@@ -92,8 +92,25 @@ fn runtime() -> &'static Runtime {
     })
 }
 
-async fn bind(cfg: &NetConfig, alpns: Vec<Vec<u8>>) -> Result<Endpoint, NetError> {
-    Endpoint::builder(presets::N0).relay_mode(cfg.relay_mode()).alpns(alpns).bind().await.map_err(net)
+async fn bind(cfg: &NetConfig, alpns: Vec<Vec<u8>>, key: Option<SecretKey>) -> Result<Endpoint, NetError> {
+    let mut b = Endpoint::builder(presets::N0).relay_mode(cfg.relay_mode()).alpns(alpns);
+    if let Some(key) = key {
+        b = b.secret_key(key);
+    }
+    b.bind().await.map_err(net)
+}
+
+/// A fresh endpoint with the same key (the host sees the same guest) when
+/// `ep` has relays but reaches none. After failed relay dials iroh waits ever
+/// longer before the next one (up to 16 s plus jitter) and a network change
+/// does not cut that wait short, so a guest back in coverage would go that
+/// long without its relay path.
+async fn rebind_if_relay_down(ep: &Endpoint, cfg: &NetConfig) -> Option<Endpoint> {
+    let relays = ep.home_relay_status().get();
+    if relays.is_empty() || relays.iter().any(iroh::endpoint::RelayStatus::is_connected) {
+        return None;
+    }
+    bind(cfg, Vec::new(), Some(ep.secret_key().clone())).await.ok()
 }
 
 async fn write_msg(send: &mut SendStream, m: &Msg) -> Result<(), NetError> {
@@ -305,7 +322,7 @@ impl LiveHost {
     /// short timeout, so a relay outage still leaves direct connections).
     pub fn start(name: String, cfg: &NetConfig, listener: Arc<dyn LiveListener>) -> Result<Self, NetError> {
         runtime().block_on(async {
-            let endpoint = bind(cfg, vec![ALPN.to_vec()]).await?;
+            let endpoint = bind(cfg, vec![ALPN.to_vec()], None).await?;
             drop(tokio::time::timeout(Duration::from_secs(5), endpoint.online()).await);
             let state = Arc::new(Mutex::new(HostSession::new(name, mono_now_ns())));
             let addr = serde_json::to_string(&endpoint.addr()).map_err(net)?;
@@ -650,13 +667,14 @@ impl LiveGuest {
             let (state, tx, stop, listener, path, endpoint) =
                 (state.clone(), tx.clone(), stop.clone(), listener.clone(), path.clone(), endpoint.clone());
             runtime().spawn(async move {
-                let Ok(ep) = bind(&cfg, Vec::new()).await else {
+                let Ok(mut ep) = bind(&cfg, Vec::new(), None).await else {
                     listener.on_event(LiveEvent::Guest(GuestEvent::Ended(EndReason::HostLost)));
                     return;
                 };
                 *endpoint.lock().unwrap_or_else(PoisonError::into_inner) = Some(ep.clone());
                 let mut first = true;
                 let mut immediate_retry = false;
+                let mut bound_hint = *net_rx.borrow();
                 loop {
                     if finished(&state.lock().unwrap_or_else(PoisonError::into_inner)) {
                         break;
@@ -667,6 +685,15 @@ impl LiveGuest {
                             () = ep.network_change() => {}
                             () = watch_timeout(&state, &listener) => break,
                             () = stop.wait() => break,
+                        }
+                    }
+                    let hint = *net_rx.borrow();
+                    if hint != bound_hint {
+                        bound_hint = hint;
+                        if let Some(fresh) = rebind_if_relay_down(&ep, &cfg).await {
+                            *endpoint.lock().unwrap_or_else(PoisonError::into_inner) = Some(fresh.clone());
+                            let old = std::mem::replace(&mut ep, fresh);
+                            tokio::spawn(async move { old.close().await });
                         }
                     }
                     // The host timeout keeps running while we dial. Opening the
@@ -1268,6 +1295,47 @@ mod tests {
         assert!(connection_went_silent(11 * s + HOST_QUIET_NS, 10 * s, Some(11 * s)));
         // A host message after the change clears it.
         assert!(!connection_went_silent(11 * s + HOST_QUIET_NS, 12 * s, Some(11 * s)));
+    }
+
+    /// A relay that answers iroh's latency probes, so it becomes the home
+    /// relay, but fails every relay connection. Sends the time of each one.
+    async fn failing_relay() -> (u16, mpsc::UnboundedReceiver<std::time::Instant>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listen");
+        let port = listener.local_addr().expect("address").port();
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = listener.accept().await {
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let mut b = [0u8; 512];
+                    let n = c.read(&mut b).await.unwrap_or(0);
+                    if b[..n].starts_with(b"GET /ping") {
+                        drop(c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await);
+                    } else if b[..n].starts_with(b"GET /relay") {
+                        let _sent = tx.send(std::time::Instant::now());
+                    }
+                });
+            }
+        });
+        (port, rx)
+    }
+
+    #[test]
+    fn rebound_endpoint_dials_a_relay_iroh_is_backing_off_from() {
+        runtime().block_on(async {
+            let (port, mut dials) = failing_relay().await;
+            let cfg = NetConfig { relays: vec![format!("http://127.0.0.1:{port}/")], n0_fallback: false };
+            let ep = bind(&cfg, Vec::new(), None).await.expect("bind");
+            let start = std::time::Instant::now();
+            // After a failed dial this late, iroh waits at least 10 s before the next one.
+            while dials.recv().await.expect("relay running") < start + Duration::from_secs(17) {}
+            let fresh = rebind_if_relay_down(&ep, &cfg).await.expect("the relay is down, so the endpoint is rebound");
+            assert_eq!(fresh.id(), ep.id(), "the host must see the same guest");
+            assert!(tokio::time::timeout(Duration::from_secs(7), dials.recv()).await.is_ok(), "nothing dialed the relay soon after the rebind");
+            fresh.close().await;
+            ep.close().await;
+        });
     }
 
     /// Real iroh connection between two endpoints on this machine. Needs
