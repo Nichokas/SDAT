@@ -2912,7 +2912,7 @@ public protocol LiveGuestProtocol: AnyObject, Sendable {
     func correction(latencyMs: Int64, actualMs: Int64)  -> LiveCorrection
     
     /**
-     * Connection and clock diagnostics for logging (path, RTT, offset).
+     * Connection, clock and sync diagnostics (logs and the session sheet).
      */
     func diagnostics()  -> LiveDiagnostics
     
@@ -3074,7 +3074,7 @@ open func correction(latencyMs: Int64, actualMs: Int64) -> LiveCorrection  {
 }
     
     /**
-     * Connection and clock diagnostics for logging (path, RTT, offset).
+     * Connection, clock and sync diagnostics (logs and the session sheet).
      */
 open func diagnostics() -> LiveDiagnostics  {
     return try!  FfiConverterTypeLiveDiagnostics_lift(try! rustCall() {
@@ -3312,6 +3312,12 @@ public protocol LiveHostProtocol: AnyObject, Sendable {
     
     func guestControl()  -> Bool
     
+    /**
+     * Every joined guest, and each dropped one the host still waits for,
+     * with its reachability (connection diagnostics).
+     */
+    func guestLinks()  -> [LiveGuestLink]
+    
     func guests()  -> [LiveGuestInfo]
     
     /**
@@ -3454,6 +3460,19 @@ open func guestControl() -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_tonearm_ffi_fn_method_livehost_guest_control(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Every joined guest, and each dropped one the host still waits for,
+     * with its reachability (connection diagnostics).
+     */
+open func guestLinks() -> [LiveGuestLink]  {
+    return try!  FfiConverterSequenceTypeLiveGuestLink.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_method_livehost_guest_links(
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
@@ -7912,6 +7931,20 @@ public struct LiveDiagnostics: Equatable, Hashable {
      * Best round trip used for the clock estimate.
      */
     public var clockRttMs: Int64?
+    public var link: LiveLinkState
+    /**
+     * Time since the last message from the host.
+     */
+    public var heardAgoMs: Int64
+    /**
+     * Connections opened again after a drop in this session.
+     */
+    public var reconnects: UInt32
+    /**
+     * Player position minus the host's (positive: ahead) at the last drift
+     * check, from `correction`; `None` without one in the last 5 s.
+     */
+    public var driftMs: Int64?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -7921,11 +7954,25 @@ public struct LiveDiagnostics: Equatable, Hashable {
          */clockOffsetMs: Int64?, 
         /**
          * Best round trip used for the clock estimate.
-         */clockRttMs: Int64?) {
+         */clockRttMs: Int64?, link: LiveLinkState, 
+        /**
+         * Time since the last message from the host.
+         */heardAgoMs: Int64, 
+        /**
+         * Connections opened again after a drop in this session.
+         */reconnects: UInt32, 
+        /**
+         * Player position minus the host's (positive: ahead) at the last drift
+         * check, from `correction`; `None` without one in the last 5 s.
+         */driftMs: Int64?) {
         self.path = path
         self.pathRttMs = pathRttMs
         self.clockOffsetMs = clockOffsetMs
         self.clockRttMs = clockRttMs
+        self.link = link
+        self.heardAgoMs = heardAgoMs
+        self.reconnects = reconnects
+        self.driftMs = driftMs
     }
 
     
@@ -7947,7 +7994,11 @@ public struct FfiConverterTypeLiveDiagnostics: FfiConverterRustBuffer {
                 path: FfiConverterTypeLivePath.read(from: &buf), 
                 pathRttMs: FfiConverterOptionInt64.read(from: &buf), 
                 clockOffsetMs: FfiConverterOptionInt64.read(from: &buf), 
-                clockRttMs: FfiConverterOptionInt64.read(from: &buf)
+                clockRttMs: FfiConverterOptionInt64.read(from: &buf), 
+                link: FfiConverterTypeLiveLinkState.read(from: &buf), 
+                heardAgoMs: FfiConverterInt64.read(from: &buf), 
+                reconnects: FfiConverterUInt32.read(from: &buf), 
+                driftMs: FfiConverterOptionInt64.read(from: &buf)
         )
     }
 
@@ -7956,6 +8007,10 @@ public struct FfiConverterTypeLiveDiagnostics: FfiConverterRustBuffer {
         FfiConverterOptionInt64.write(value.pathRttMs, into: &buf)
         FfiConverterOptionInt64.write(value.clockOffsetMs, into: &buf)
         FfiConverterOptionInt64.write(value.clockRttMs, into: &buf)
+        FfiConverterTypeLiveLinkState.write(value.link, into: &buf)
+        FfiConverterInt64.write(value.heardAgoMs, into: &buf)
+        FfiConverterUInt32.write(value.reconnects, into: &buf)
+        FfiConverterOptionInt64.write(value.driftMs, into: &buf)
     }
 }
 
@@ -8026,6 +8081,77 @@ public func FfiConverterTypeLiveGuestInfo_lift(_ buf: RustBuffer) throws -> Live
 #endif
 public func FfiConverterTypeLiveGuestInfo_lower(_ value: LiveGuestInfo) -> RustBuffer {
     return FfiConverterTypeLiveGuestInfo.lower(value)
+}
+
+
+/**
+ * Host side: one guest's connection (diagnostics).
+ */
+public struct LiveGuestLink: Equatable, Hashable {
+    public var peer: String
+    public var name: String
+    /**
+     * Heard from recently on an open connection.
+     */
+    public var reachable: Bool
+    public var heardAgoMs: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(peer: String, name: String, 
+        /**
+         * Heard from recently on an open connection.
+         */reachable: Bool, heardAgoMs: Int64) {
+        self.peer = peer
+        self.name = name
+        self.reachable = reachable
+        self.heardAgoMs = heardAgoMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveGuestLink: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveGuestLink: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveGuestLink {
+        return
+            try LiveGuestLink(
+                peer: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                reachable: FfiConverterBool.read(from: &buf), 
+                heardAgoMs: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveGuestLink, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.peer, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterBool.write(value.reachable, into: &buf)
+        FfiConverterInt64.write(value.heardAgoMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveGuestLink_lift(_ buf: RustBuffer) throws -> LiveGuestLink {
+    return try FfiConverterTypeLiveGuestLink.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveGuestLink_lower(_ value: LiveGuestLink) -> RustBuffer {
+    return FfiConverterTypeLiveGuestLink.lower(value)
 }
 
 
@@ -11632,6 +11758,105 @@ public func FfiConverterTypeLiveEnd_lower(_ value: LiveEnd) -> RustBuffer {
 
 
 
+public enum LiveLinkState: Equatable, Hashable {
+    
+    /**
+     * Waiting for the host's first answer.
+     */
+    case joining
+    case connected
+    /**
+     * Connected again, waiting for the host to take us back.
+     */
+    case rejoining
+    /**
+     * No connection for `down_ms`; retrying.
+     */
+    case reconnecting(downMs: Int64
+    )
+    case ended
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LiveLinkState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveLinkState: FfiConverterRustBuffer {
+    typealias SwiftType = LiveLinkState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveLinkState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .joining
+        
+        case 2: return .connected
+        
+        case 3: return .rejoining
+        
+        case 4: return .reconnecting(downMs: try FfiConverterInt64.read(from: &buf)
+        )
+        
+        case 5: return .ended
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LiveLinkState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .joining:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .connected:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .rejoining:
+            writeInt(&buf, Int32(3))
+        
+        
+        case let .reconnecting(downMs):
+            writeInt(&buf, Int32(4))
+            FfiConverterInt64.write(downMs, into: &buf)
+            
+        
+        case .ended:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveLinkState_lift(_ buf: RustBuffer) throws -> LiveLinkState {
+    return try FfiConverterTypeLiveLinkState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveLinkState_lower(_ value: LiveLinkState) -> RustBuffer {
+    return FfiConverterTypeLiveLinkState.lower(value)
+}
+
+
+
+
 public enum LivePath: Equatable, Hashable {
     
     /**
@@ -13986,6 +14211,31 @@ fileprivate struct FfiConverterSequenceTypeLiveGuestInfo: FfiConverterRustBuffer
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeLiveGuestLink: FfiConverterRustBuffer {
+    typealias SwiftType = [LiveGuestLink]
+
+    public static func write(_ value: [LiveGuestLink], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLiveGuestLink.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LiveGuestLink] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LiveGuestLink]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLiveGuestLink.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeLiveQueueEntry: FfiConverterRustBuffer {
     typealias SwiftType = [LiveQueueEntry]
 
@@ -15974,7 +16224,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_method_liveguest_correction() != 29537) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_method_liveguest_diagnostics() != 52363) {
+    if (uniffi_tonearm_ffi_checksum_method_liveguest_diagnostics() != 36452) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_liveguest_guest_control() != 27956) {
@@ -16023,6 +16273,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_livehost_guest_control() != 36461) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_method_livehost_guest_links() != 29360) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_livehost_guests() != 14337) {

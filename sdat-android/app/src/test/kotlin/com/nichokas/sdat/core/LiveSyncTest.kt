@@ -15,7 +15,9 @@ import uniffi.tonearm_ffi.LiveDiagnostics
 import uniffi.tonearm_ffi.LiveEnd
 import uniffi.tonearm_ffi.LiveGuestInfo
 import uniffi.tonearm_ffi.LiveGuestInterface
+import uniffi.tonearm_ffi.LiveGuestLink
 import uniffi.tonearm_ffi.LiveHostInterface
+import uniffi.tonearm_ffi.LiveLinkState
 import uniffi.tonearm_ffi.LivePath
 import uniffi.tonearm_ffi.LivePlayNextObserver
 import uniffi.tonearm_ffi.LiveQueueEntry
@@ -47,6 +49,7 @@ private class FakeHost : LiveHostInterface {
     override fun networkChange() = Unit
     override fun guestControl() = false
     override fun guests() = emptyList<LiveGuestInfo>()
+    override fun guestLinks() = emptyList<LiveGuestLink>()
     override fun peersUnreachable() = false
     override fun inviteUrl() = "sdat://join/x"
     override fun playNextOffset(trackIds: List<String>) = 0u
@@ -72,7 +75,7 @@ private class FakeGuest : LiveGuestInterface {
         return answer
     }
 
-    override fun diagnostics() = LiveDiagnostics(LivePath.DIRECT, null, null, null)
+    override fun diagnostics() = LiveDiagnostics(LivePath.DIRECT, null, null, null, LiveLinkState.Connected, 0, 0u, null)
     override fun guestControl() = false
     override fun hostName() = "Host"
     override fun hostSupportsPlayNext() = true

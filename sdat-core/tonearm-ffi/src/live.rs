@@ -5,7 +5,7 @@ use std::sync::Arc;
 use tonearm_core::live::drift::Correction;
 use tonearm_core::live::net::{self, LiveEvent, LiveListener, NetConfig};
 use tonearm_core::live::proto::{EndReason, GuestCommand, RejectReason};
-use tonearm_core::live::session::GuestEvent;
+use tonearm_core::live::session::{GuestEvent, LinkState};
 
 use crate::FfiError;
 
@@ -215,6 +215,11 @@ impl LiveHost {
     pub fn peers_unreachable(&self) -> bool {
         self.0.peers_unreachable()
     }
+    /// Every joined guest, and each dropped one the host still waits for,
+    /// with its reachability (connection diagnostics).
+    pub fn guest_links(&self) -> Vec<LiveGuestLink> {
+        self.0.guest_links().into_iter().map(|g| LiveGuestLink { peer: g.peer, name: g.name, reachable: g.reachable, heard_ago_ms: g.heard_ago_ms }).collect()
+    }
     /// Replaces the shared queue (max 500); returns one entry id per track.
     pub fn set_queue(&self, track_ids: Vec<String>) -> Result<Vec<String>, FfiError> {
         self.0.replace_queue(track_ids).map_err(err)
@@ -390,16 +395,27 @@ impl LiveGuest {
     pub fn leave(&self) {
         self.0.leave();
     }
-    /// Connection and clock diagnostics for logging (path, RTT, offset).
+    /// Connection, clock and sync diagnostics (logs and the session sheet).
     pub fn diagnostics(&self) -> LiveDiagnostics {
         let p = self.0.path();
         // Between connections the clock estimate belongs to the old one.
         let (clock_offset_ms, clock_rtt_ms) = if p.is_some() { self.0.clock_stats() } else { (None, None) };
+        let l = self.0.link();
         LiveDiagnostics {
             path: match p { None => LivePath::Unknown, Some(p) if p.relay => LivePath::Relay, Some(_) => LivePath::Direct },
             path_rtt_ms: p.map(|p| p.rtt_ms),
             clock_offset_ms,
             clock_rtt_ms,
+            link: match l.state {
+                LinkState::Joining => LiveLinkState::Joining,
+                LinkState::Connected => LiveLinkState::Connected,
+                LinkState::Rejoining => LiveLinkState::Rejoining,
+                LinkState::Reconnecting { down_ms } => LiveLinkState::Reconnecting { down_ms },
+                LinkState::Ended => LiveLinkState::Ended,
+            },
+            heard_ago_ms: l.heard_ago_ms,
+            reconnects: l.reconnects,
+            drift_ms: l.drift_ms,
         }
     }
 }
@@ -414,6 +430,18 @@ pub enum LivePath {
     Relay,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum LiveLinkState {
+    /// Waiting for the host's first answer.
+    Joining,
+    Connected,
+    /// Connected again, waiting for the host to take us back.
+    Rejoining,
+    /// No connection for `down_ms`; retrying.
+    Reconnecting { down_ms: i64 },
+    Ended,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct LiveDiagnostics {
     pub path: LivePath,
@@ -422,6 +450,24 @@ pub struct LiveDiagnostics {
     pub clock_offset_ms: Option<i64>,
     /// Best round trip used for the clock estimate.
     pub clock_rtt_ms: Option<i64>,
+    pub link: LiveLinkState,
+    /// Time since the last message from the host.
+    pub heard_ago_ms: i64,
+    /// Connections opened again after a drop in this session.
+    pub reconnects: u32,
+    /// Player position minus the host's (positive: ahead) at the last drift
+    /// check, from `correction`; `None` without one in the last 5 s.
+    pub drift_ms: Option<i64>,
+}
+
+/// Host side: one guest's connection (diagnostics).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LiveGuestLink {
+    pub peer: String,
+    pub name: String,
+    /// Heard from recently on an open connection.
+    pub reachable: bool,
+    pub heard_ago_ms: i64,
 }
 
 #[cfg(test)]

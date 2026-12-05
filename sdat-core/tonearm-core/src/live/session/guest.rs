@@ -26,6 +26,36 @@ pub enum GuestEvent {
     Ended(EndReason),
 }
 
+/// The connection to the host as the guest sees it, for diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkState {
+    /// Waiting for the first `Welcome`.
+    Joining,
+    Connected,
+    /// Connected again, waiting for the host's `Welcome`.
+    Rejoining,
+    /// No connection for `down_ms`.
+    Reconnecting { down_ms: i64 },
+    Ended,
+}
+
+/// Guest link diagnostics (see [`GuestSession::link`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GuestLink {
+    pub state: LinkState,
+    /// Time since the last message from the host.
+    pub heard_ago_ms: i64,
+    /// Connections opened again after a drop in this session.
+    pub reconnects: u32,
+    /// Player position minus the host's (positive: ahead), from the last
+    /// drift check; `None` when there was none in the last [`DRIFT_FRESH_NS`].
+    pub drift_ms: Option<i64>,
+}
+
+/// A drift measurement older than this is not reported (playback paused,
+/// or the app stopped checking).
+pub const DRIFT_FRESH_NS: i64 = 5_000_000_000;
+
 /// Where the local player should be.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Target {
@@ -75,6 +105,11 @@ pub struct GuestSession {
     /// steers offline playback, but positions for the rejoined session wait
     /// for one fresh sample (a device that slept has a shifted offset).
     clock_unchecked: bool,
+    /// When the connection dropped; `None` while one is open.
+    down_since_ns: Option<i64>,
+    reconnects: u32,
+    /// Last drift measurement: (player minus host in ms, when).
+    last_drift: Option<(i64, i64)>,
 }
 
 impl GuestSession {
@@ -103,6 +138,9 @@ impl GuestSession {
             host_seek: false,
             track_durations_ms: HashMap::new(),
             clock_unchecked: false,
+            down_since_ns: None,
+            reconnects: 0,
+            last_drift: None,
         }
     }
 
@@ -203,12 +241,35 @@ impl GuestSession {
         self.pings_sent = 0;
         self.outstanding.clear();
         self.clock_unchecked = true;
+        self.down_since_ns = None;
+        self.reconnects = self.reconnects.saturating_add(1);
         self.hello_sent_ns = Some(now_ns);
         let mut v = vec![self.hello()];
         if self.queue.has_snapshot() {
             v.push(Msg::Resync { have: self.queue.queue().version });
         }
         v
+    }
+
+    /// The transport lost its connection to the host (diagnostics only).
+    pub fn on_link_down(&mut self, now_ns: i64) {
+        self.down_since_ns.get_or_insert(now_ns);
+    }
+
+    pub fn link(&self, now_ns: i64) -> GuestLink {
+        let state = match (&self.phase, self.down_since_ns) {
+            (GuestPhase::Ended(_) | GuestPhase::Rejected(_), _) => LinkState::Ended,
+            (GuestPhase::Joining, _) => LinkState::Joining,
+            (GuestPhase::Joined, Some(since)) => LinkState::Reconnecting { down_ms: now_ns.saturating_sub(since) / 1_000_000 },
+            (GuestPhase::Joined, None) if self.hello_sent_ns.is_some() => LinkState::Rejoining,
+            (GuestPhase::Joined, None) => LinkState::Connected,
+        };
+        GuestLink {
+            state,
+            heard_ago_ms: now_ns.saturating_sub(self.last_heard_ns) / 1_000_000,
+            reconnects: self.reconnects,
+            drift_ms: self.last_drift.filter(|(_, at)| now_ns.saturating_sub(*at) <= DRIFT_FRESH_NS).map(|(ms, _)| ms),
+        }
     }
 
     fn ended(&mut self, r: EndReason) -> Vec<GuestEvent> {
@@ -549,7 +610,10 @@ impl GuestSession {
     /// Drift correction for a player at `actual_ms` playing the target item.
     pub fn correction(&mut self, now_ns: i64, latency_ms: i64, actual_ms: i64) -> Correction {
         match self.target(now_ns, latency_ms) {
-            Some(t) if t.playing => self.drift.decide(t.position_ms, actual_ms, now_ns),
+            Some(t) if t.playing => {
+                self.last_drift = Some((actual_ms.saturating_sub(t.position_ms), now_ns));
+                self.drift.decide(t.position_ms, actual_ms, now_ns)
+            }
             _ => Correction::None,
         }
     }

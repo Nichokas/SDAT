@@ -240,6 +240,17 @@ pub fn network_changed() {
     }
 }
 
+/// What the session's link is doing, for the panel; `None` outside a session.
+pub fn connection() -> Option<state::Connection> {
+    if let Some(g) = guest() {
+        let path = g.path();
+        // Between connections the clock estimate belongs to the old one.
+        let (clock_offset_ms, clock_rtt_ms) = if path.is_some() { g.clock_stats() } else { (None, None) };
+        return Some(state::Connection::Guest { path, clock_offset_ms, clock_rtt_ms, link: g.link() });
+    }
+    host().map(|h| state::Connection::Host(h.guest_links()))
+}
+
 fn refresh_peer_offline() {
     let offline = state::peer_offline(&phase().get(), PEERS_UNREACHABLE.with(Cell::get), crate::connectivity::online().get());
     if peer_offline().get() != offline {

@@ -4,7 +4,7 @@ use super::super::proto::{Anchor, EndReason, FEATURE_PLAY_NEXT, FEATURE_SEEK, Gu
 use super::super::queue::{Accepted, HostQueue, Op, OpKind, QueueError, QueueItem};
 use super::super::{HEARTBEAT_NS, HOST_TIMEOUT_NS, PEER_SILENT_NS, PROTO_VERSION, new_id};
 use super::{
-    CMD_BURST, CMD_WINDOW_NS, DEBOUNCE_NS, GuestInfo, HostCommand, MAX_APP_QUEUE, MAX_GUESTS, MAX_PENDING_CMDS, Out, RESYNC_MIN_NS, all, fits_frame, to,
+    CMD_BURST, CMD_WINDOW_NS, DEBOUNCE_NS, GuestInfo, GuestLinkInfo, HostCommand, MAX_APP_QUEUE, MAX_GUESTS, MAX_PENDING_CMDS, Out, RESYNC_MIN_NS, all, fits_frame, to,
     valid_command,
 };
 
@@ -22,8 +22,9 @@ pub struct HostSession {
     guests: BTreeMap<String, GuestInfo>,
     /// Last monotonic time each connected guest sent a message.
     peer_last_heard_ns: BTreeMap<String, i64>,
-    /// Guests whose transport dropped without `Bye`, kept during reconnect grace up to [`HOST_TIMEOUT_NS`].
-    grace_peers: BTreeMap<String, i64>,
+    /// Guests whose transport dropped without `Bye`, kept during reconnect
+    /// grace up to [`HOST_TIMEOUT_NS`]: (last heard, name).
+    grace_peers: BTreeMap<String, (i64, String)>,
     /// Last answered `Resync` per guest (see [`RESYNC_MIN_NS`]).
     last_resync_ns: BTreeMap<String, i64>,
     /// Guests may send playback commands. Off by default.
@@ -583,9 +584,9 @@ impl HostSession {
     /// so host controls lock while the peer is unreachable in a tunnel, then
     /// expire after [`HOST_TIMEOUT_NS`] if it does not come back.
     pub fn peer_dropped(&mut self, peer: &str, now_ns: i64) {
-        if self.guests.remove(peer).is_some() {
+        if let Some(g) = self.guests.remove(peer) {
             let last = self.peer_last_heard_ns.remove(peer).unwrap_or(now_ns);
-            self.grace_peers.insert(peer.to_owned(), last);
+            self.grace_peers.insert(peer.to_owned(), (last, g.name));
         }
     }
 
@@ -594,7 +595,7 @@ impl HostSession {
     /// the reconnect grace window). False when no guests have joined or all
     /// guests left cleanly via `Bye`.
     pub fn peers_unreachable(&self, now_ns: i64) -> bool {
-        if self.grace_peers.values().any(|t| now_ns.saturating_sub(*t) <= HOST_TIMEOUT_NS) {
+        if self.grace_peers.values().any(|(t, _)| now_ns.saturating_sub(*t) <= HOST_TIMEOUT_NS) {
             return true;
         }
         self.guests.keys().any(|p| {
@@ -603,6 +604,18 @@ impl HostSession {
                 silent >= PEER_SILENT_NS && silent <= HOST_TIMEOUT_NS
             })
         })
+    }
+
+    /// Every joined guest and every dropped one still in reconnect grace,
+    /// with how long ago it was last heard (diagnostics).
+    pub fn guest_links(&self, now_ns: i64) -> Vec<GuestLinkInfo> {
+        let ago = |t: i64| now_ns.saturating_sub(t) / 1_000_000;
+        let joined = self.guests.values().map(|g| {
+            let heard = self.peer_last_heard_ns.get(&g.peer).copied().unwrap_or(now_ns);
+            GuestLinkInfo { peer: g.peer.clone(), name: g.name.clone(), reachable: now_ns.saturating_sub(heard) < PEER_SILENT_NS, heard_ago_ms: ago(heard) }
+        });
+        let dropped = self.grace_peers.iter().map(|(peer, (t, name))| GuestLinkInfo { peer: peer.clone(), name: name.clone(), reachable: false, heard_ago_ms: ago(*t) });
+        joined.chain(dropped).collect()
     }
 
     /// Host player state changed (play, pause, seek, new track). Coalesced
@@ -653,7 +666,7 @@ impl HostSession {
 
     /// Call about every 250 ms: heartbeats, debounced anchors, and silent/grace peer expiry.
     pub fn tick(&mut self, now_ns: i64) -> Vec<Out> {
-        self.grace_peers.retain(|_, t| now_ns.saturating_sub(*t) <= HOST_TIMEOUT_NS);
+        self.grace_peers.retain(|_, (t, _)| now_ns.saturating_sub(*t) <= HOST_TIMEOUT_NS);
         let expired: Vec<String> = self
             .peer_last_heard_ns
             .iter()
