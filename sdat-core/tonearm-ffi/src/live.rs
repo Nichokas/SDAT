@@ -236,6 +236,13 @@ impl LiveHost {
     pub fn set_playback(&self, item_id: Option<String>, track_id: Option<String>, position_ms: i64, playing: bool) {
         self.0.set_playback(item_id, track_id, position_ms, playing);
     }
+    /// Whether a new track waits for the guests to have it ready (a few
+    /// seconds at most): keep the player paused while it does, and resume
+    /// once it is `false`. Meanwhile keep calling `set_playback` with
+    /// `playing: true`; `playing: false` (the user paused) ends the wait.
+    pub fn playback_held(&self) -> bool {
+        self.0.playback_held()
+    }
     /// Receives guest commands (dropped while none is installed).
     pub fn set_control_observer(&self, observer: Option<Arc<dyn LiveControlObserver>>) {
         *self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = observer;
@@ -383,6 +390,13 @@ impl LiveGuest {
     /// Whether the host applies `LiveCommand::Seek` (older hosts ignore it).
     pub fn host_supports_seek(&self) -> bool {
         self.0.host_supports_seek()
+    }
+    /// Tracks this device can start right away: the one loaded in the player
+    /// and ready to play, and upcoming ones cached on disk (at most 8 are
+    /// kept). The host waits briefly for them before starting a new track.
+    /// Cheap to call on every tick; only changes are sent.
+    pub fn set_ready_tracks(&self, track_ids: Vec<String>) {
+        self.0.set_ready_tracks(track_ids);
     }
     /// Asks the host to play these tracks next; `false` if it was not sent.
     pub fn send_play_next(&self, track_ids: Vec<String>) -> bool {

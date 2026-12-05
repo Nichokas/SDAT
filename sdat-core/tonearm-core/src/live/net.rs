@@ -409,6 +409,11 @@ impl LiveHost {
         route(&self.peers, outs);
     }
 
+    /// See [`HostSession::playback_held`].
+    pub fn playback_held(&self) -> bool {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).playback_held()
+    }
+
     /// Allows or forbids guest playback commands (off by default).
     pub fn set_guest_control(&self, allowed: bool) {
         let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -839,6 +844,19 @@ impl LiveGuest {
     /// Whether the host applies [`GuestCommand::Seek`].
     pub fn host_supports_seek(&self) -> bool {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).host_supports_seek()
+    }
+
+    /// See [`GuestSession::set_ready_tracks`]. Without a stream the set is
+    /// kept and sent after the next `Welcome`.
+    pub fn set_ready_tracks(&self, track_ids: Vec<String>) {
+        let tx = self.tx.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(m) = s.set_ready_tracks(track_ids)
+            && tx.is_none_or(|tx| tx.send(m).is_err())
+        {
+            // Not delivered: the next Welcome sends it again.
+            s.forget_ready_sent();
+        }
     }
 
     /// Asks the host to play `track_ids` next; `false` if it was not sent.

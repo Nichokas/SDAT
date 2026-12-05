@@ -83,6 +83,9 @@ thread_local! {
     static OUTBOX_BUSY: Cell<bool> = const { Cell::new(false) };
     /// Host: the core's last report that a joined guest can't be reached.
     static PEERS_UNREACHABLE: Cell<bool> = const { Cell::new(false) };
+    /// Host: the player is paused only because a new track waits for the
+    /// guests to have it ready (see [`hold_player`]).
+    static HELD: Cell<bool> = const { Cell::new(false) };
     #[cfg(test)]
     static TEST_GUEST: Cell<Option<bool>> = const { Cell::new(None) };
     #[cfg(test)]
@@ -92,6 +95,8 @@ thread_local! {
 const OUTPUT_DELAY_KEY: &str = "live-output-delay";
 const GUEST_TICK: Duration = Duration::from_millis(250);
 const HOST_REFRESH: Duration = Duration::from_secs(5);
+/// Host: how often a held new track checks whether it may start.
+const HOLD_POLL: Duration = Duration::from_millis(50);
 
 fn current_generation() -> u64 {
     GENERATION.with(Cell::get)
@@ -366,6 +371,9 @@ fn teardown() {
     let was_guest = matches!(SESSION.with(|s| s.borrow_mut().take()), Some(Session::Guest(_))) || phase().get().is_guest();
     CURRENT_ITEM.with(|c| c.borrow_mut().take());
     PEERS_UNREACHABLE.with(|p| p.set(false));
+    if HELD.with(|h| h.replace(false)) {
+        player::play();
+    }
     if guest_control().get() {
         guest_control().set(false);
     }
@@ -420,6 +428,9 @@ fn apply_guest_command(c: &HostCommand) {
         return;
     }
     log::info!("applying a Listen Together guest command peer={} cmd={:?}", c.peer, c.cmd);
+    if matches!(c.cmd, GuestCommand::Play | GuestCommand::Pause) && held_play_pause(c.cmd == GuestCommand::Play) {
+        return;
+    }
     match &c.cmd {
         GuestCommand::Play => player::play(),
         GuestCommand::Pause => player::pause(),
@@ -683,6 +694,10 @@ pub fn user_play_pause() {
     if refuses_offline() {
         return;
     }
+    // The held player shows paused: the button asks for play.
+    if held_play_pause(true) {
+        return;
+    }
     let playing = guest().and_then(|g| g.target(0)).is_some_and(|t| t.playing);
     if !run(route_play_pause(is_guest(), guest_control().get(), playing)) {
         player::play_pause();
@@ -693,6 +708,9 @@ pub fn user_play() {
     if refuses_offline() {
         return;
     }
+    if held_play_pause(true) {
+        return;
+    }
     if !run(route(is_guest(), guest_control().get(), GuestCommand::Play)) {
         player::play();
     }
@@ -700,6 +718,9 @@ pub fn user_play() {
 
 pub fn user_pause() {
     if refuses_offline() {
+        return;
+    }
+    if held_play_pause(false) {
         return;
     }
     if !run(route(is_guest(), guest_control().get(), GuestCommand::Pause)) {
@@ -872,7 +893,8 @@ fn publish_playback_at(seek_target: Option<Duration>) {
     }
     let ps = player::playback_state_changed().get();
     LAST_STATUS.with(|l| l.set(Some((ps.status, ps.loading || ps.buffering))));
-    let playing = ps.status == PlaybackStatus::Playing && !ps.loading && !ps.buffering;
+    // A held player still means to play (see `HostSession::playback_held`).
+    let playing = ps.status == PlaybackStatus::Playing && !ps.loading && !ps.buffering || HELD.with(Cell::get);
     let item = CURRENT_ITEM.with(|c| c.borrow().clone());
     let track = if item.is_some() || recording { player::current_track_id() } else { None };
     let changed = LAST_TRACK.with(|l| {
@@ -892,7 +914,49 @@ fn publish_playback_at(seek_target: Option<Duration>) {
     });
     if let Some(h) = h {
         h.set_playback(item, track, i64::try_from(pos.as_millis()).unwrap_or(i64::MAX), playing);
+        if h.playback_held() {
+            hold_player(ps.status == PlaybackStatus::Playing);
+        }
     }
+}
+
+/// Host: pauses the player while a new track waits for the guests to have
+/// it ready (a few seconds at most), then plays it for everyone at once.
+fn hold_player(local_playing: bool) {
+    if HELD.with(|h| h.replace(true)) {
+        // A replacement track (Next while held) stays paused too.
+        if local_playing {
+            player::pause();
+        }
+        return;
+    }
+    player::pause();
+    let generation = current_generation();
+    glib::timeout_add_local(HOLD_POLL, move || {
+        if generation != current_generation() || !HELD.with(Cell::get) {
+            return glib::ControlFlow::Break;
+        }
+        if host().is_some_and(|h| h.playback_held()) {
+            return glib::ControlFlow::Continue;
+        }
+        HELD.with(|h| h.set(false));
+        player::play();
+        glib::ControlFlow::Break
+    });
+}
+
+/// Host: a play or pause asked while the player is held. A pause ends the
+/// wait and keeps the player paused; a play is what the release does
+/// anyway. Returns whether it was handled here.
+fn held_play_pause(play: bool) -> bool {
+    if host().is_none() || !HELD.with(Cell::get) {
+        return false;
+    }
+    if !play {
+        HELD.with(|h| h.set(false));
+        publish_playback();
+    }
+    true
 }
 
 /// Host: whether the position read right at a track change still belongs to
@@ -1383,12 +1447,27 @@ fn cancel_start_timer() {
     }
 }
 
+/// Guest: tells the host which tracks can start right away (the loaded
+/// one and cached upcoming ones), so a new track waits for us only when needed.
+fn report_ready(g: &LiveGuest, not_playable: bool) {
+    let loaded = player::current_track_id().filter(|_| !not_playable);
+    let cached = if settings::audio_cache_limit() > 0 {
+        let quality = settings::audio_quality();
+        upcoming_track_ids(3).into_iter().filter(|id| tonearm_core::audio_cache::has(id, quality)).collect()
+    } else {
+        Vec::new()
+    };
+    g.set_ready_tracks(loaded.into_iter().chain(cached).collect());
+}
+
 /// Moves the local player towards the host's anchor.
 fn guest_tick() {
     let Some(g) = guest() else { return };
+    let ps = player::playback_state_changed().get();
+    // Loaded but still filling its buffer cannot start yet.
+    report_ready(&g, ps.loading || ps.buffering);
     let latency = i64::from(output_delay_ms());
     let Some(t) = g.target(latency) else { return };
-    let ps = player::playback_state_changed().get();
     let local_playing = ps.status == PlaybackStatus::Playing;
     let Some(track) = t.track_id else {
         cancel_start_timer();
