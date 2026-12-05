@@ -49,6 +49,7 @@ import uniffi.tonearm_ffi.Stream
 import uniffi.tonearm_ffi.Track
 import uniffi.tonearm_ffi.VolumeNormalization
 import uniffi.tonearm_ffi.homeMixes
+import uniffi.tonearm_ffi.liveGuestFills
 import uniffi.tonearm_ffi.stream
 import uniffi.tonearm_ffi.trackRadio
 
@@ -110,6 +111,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
             if (!liveEngine.liveFollowing) setLiveCacheQueue(emptyList()) else syncLiveCache()
         }
         override fun prepareLiveJoin() = stop()
+        override fun resumeFromCache() = this@Playback.resumeFromCache()
     }, scope, SystemClock::uptimeMillis)
     private var request: Job? = null
     private val pendingWait = AdvanceWait()
@@ -354,8 +356,9 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
                     if (!refetchDue(refetched, t.id, now)) return fail(e.errorCodeName)
                     refetched = t.id to now
                 }
-                // A guest still aligning has the player parked paused, so the new item aligns again like a fresh start.
-                restart(t, liveEngine.loadResumeAtMs?.let { it / 1000.0 } ?: position, online = true, play = player.playWhenReady || liveEngine.aligning)
+                // A guest still aligning has the player parked paused, so the new item aligns again like a fresh start. A
+                // failed stream goes on from a whole cached copy when there is one, as in a dead zone.
+                restart(t, liveEngine.loadResumeAtMs?.let { it / 1000.0 } ?: position, online = origin == Origin.DOWNLOADED, play = player.playWhenReady || liveEngine.aligning)
             }
         })
     }
@@ -777,6 +780,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         liveEngine.cancelLive()
         dropPreload()
         dropReplay()
+        // Only the plan stops: a guest's kept fill goes on until the next plan says whether it still wants it.
         dropLiveCache()
         // Following a playing host: start only with a healthy buffer and on time, so nothing needs correcting after.
         val align = liveEngine.shouldAlign(play)
@@ -924,7 +928,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         // the preload a moment ago, then the next.
         track?.let { AudioCache.lookup(it.id, prefs.streamingQuality) }
         local(next)?.let { return it }
-        if (AudioCache.on) fills.inTime(next) { fills.filling != null }?.let { return cachedSource(it) }
+        if (AudioCache.on) fills.inTime(next, preload = true) { fills.filling != null }?.let { return cachedSource(it) }
         return streamed(next)
     }
 
@@ -934,14 +938,13 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         val nextPending = { preloading != null && preloaded == null }
         if (replay?.isActive == true || nextPending() || origin != Origin.NETWORK || !AudioCache.on || liveEngine.liveFollowing) return
         if (busy || player.currentMediaItem?.mediaId != t.id) return
-        replay = scope.launch { fills.inTime(t) { fills.filling != null || nextPending() } }
+        replay = scope.launch { fills.inTime(t, preload = false) { fills.filling != null || nextPending() } }
     }
 
-    /** Pre-caches upcoming Listen Together tracks into [AudioCache] on disk without queuing them in ExoPlayer. */
+    /** The host's upcoming tracks, pre-cached into [AudioCache] on disk without being queued in ExoPlayer. */
     fun setLiveCacheQueue(tracks: List<Track>) {
-        val next = tracks.take(LIVE_CACHE_AHEAD)
-        if (next.map { it.id } == liveCacheQueue.map { it.id }) return
-        liveCacheQueue = next
+        if (tracks.map { it.id } == liveCacheQueue.map { it.id } && liveEngine.liveFollowing) return
+        liveCacheQueue = tracks
         syncLiveCache()
     }
 
@@ -949,18 +952,53 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         if (liveEngine.liveFollowing && liveFill?.isActive != true) syncLiveCache()
     }
 
+    /** Plans the guest's fills again: the current track to its end, then the next ones. A running fill the new plan
+     * still wants goes on, as a cancel deletes its bytes. */
     private fun syncLiveCache() {
         dropLiveCache()
-        if (!liveEngine.liveFollowing || !AudioCache.on || liveCacheQueue.isEmpty()) return
-        val targets = liveCacheQueue
-        liveFill = scope.launch {
-            for (t in targets) {
-                if (!liveEngine.liveFollowing) break
-                val cached = local(t)
-                track?.let { AudioCache.lookup(it.id, prefs.streamingQuality) }
-                if (cached != null) continue
-                fills.inTime(t, deadlineMs = 0L) { fills.filling != null }
+        if (!liveEngine.liveFollowing || !AudioCache.on) return fills.keepOnly(emptyList())
+        val known = (listOfNotNull(track) + liveCacheQueue).associateBy { it.id }
+        val targets = liveGuestFills(track?.id, liveCacheQueue.map { it.id }).mapNotNull { known[it] }
+        fills.keepOnly(targets.map { it.id })
+        if (targets.isEmpty()) return
+        liveFill = scope.launch { fillLive(targets) }
+    }
+
+    /** Fills [targets] in order, each until it is on disk: a failed fill is tried again, and one stopped by a stalled
+     * stream starts again once the stream has headroom. */
+    private suspend fun fillLive(targets: List<Track>) {
+        var i = 0
+        var failures = 0
+        while (i < targets.size && liveEngine.liveFollowing) {
+            val t = targets[i]
+            val cached = local(t) != null
+            // A lookup protects the files of the last two tracks looked up: the playing one stays among them.
+            track?.takeIf { it.id != t.id }?.let { AudioCache.lookup(it.id, prefs.streamingQuality) }
+            if (cached || fills.forGuest(t) != null) {
+                i++
+                failures = 0
+                continue
             }
+            if (!Connectivity.online) return
+            // A stall cancelled it: it starts again once the stream has headroom.
+            if (player.playbackState == Player.STATE_BUFFERING) continue
+            if (++failures >= LIVE_FILL_TRIES) {
+                i++
+                failures = 0
+            } else {
+                delay(LIVE_FILL_RETRY_MS)
+            }
+        }
+    }
+
+    /** Plays the current track from its whole cached copy, if there is one, aligned to the host again. */
+    private fun resumeFromCache() {
+        val t = track ?: return
+        val mine = entry
+        scope.launch {
+            if (local(t) == null || mine != entry || origin != Origin.NETWORK) return@launch
+            Log.i("SDAT/audio-cache", "stream of ${t.id} stalled; going on from its cached copy")
+            restart(t, liveEngine.livePositionMs / 1000.0, play = true)
         }
     }
 
@@ -1092,6 +1130,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         dropPreload()
         dropReplay()
         dropLiveCache()
+        fills.keepOnly(emptyList())
         ticker?.cancel()
         ticker = null
         listen = null
@@ -1286,7 +1325,9 @@ internal fun seekMode(waiting: Boolean, fetching: Boolean, loaded: Boolean, live
     else -> SeekMode.Immediate
 }
 
-private const val LIVE_CACHE_AHEAD = 3
+/** A guest's failed fill is tried this often before it moves on to the next track. */
+private const val LIVE_FILL_TRIES = 3
+private const val LIVE_FILL_RETRY_MS = 5_000L
 
 /** The tier the stream's formats deliver; [Stream.quality] only when it lists none. */
 val Stream.actualQuality get() = when {

@@ -744,6 +744,7 @@ final class Player: LivePlaybackPort {
         liveEngine.clearTrackEnded()
         liveEngine.loadResumeAt = nil
         liveCacheTask?.cancel(); liveCacheTask = nil
+        liveStalledSince = nil
         playingItem = nil
         avPlayer.pause()
         clearPreload()
@@ -770,7 +771,8 @@ final class Player: LivePlaybackPort {
         liveEngine.loadResumeAt = resumeAt
         isPlaying = playbackRequested
         updateNowPlaying()
-        if filling == track.id { cancelFill() }
+        // A guest's fill of the track it now plays goes on: it holds the track through a dead zone.
+        if filling == track.id, !liveEngine.liveFollowing { cancelFill() }
         loadTask = Task {
             do {
                 let s = try await online ? Self.online(track.id) : Self.source(track.id)
@@ -839,6 +841,11 @@ final class Player: LivePlaybackPort {
         // A broken local copy spends no budget: only the online stream can help.
         switch origin {
         case .network:
+            // A whole local copy needs no network, as in a dead zone; one that already failed is not tried again.
+            if hasPlayableLocal(t.id) {
+                restart(t, at: liveEngine.loadResumeAt ?? position, online: false)
+                return
+            }
             guard Self.refetchDue(refetched, t.id, now: now) else {
                 fail(item.error.map { friendlyMessage($0) } ?? "This track can't be played right now.")
                 return
@@ -847,10 +854,18 @@ final class Player: LivePlaybackPort {
         case .cached:
             AudioCache.log.warning("cached track \(t.id, privacy: .public) failed to play: \(String(describing: item.error), privacy: .public); streaming it instead")
             AudioCache.shared.remove(t.id)
+            failedLocal = t.id
         case .downloaded:
-            break
+            failedLocal = t.id
         }
         restart(t, at: liveEngine.loadResumeAt ?? position)
+    }
+
+    /// The track whose local copy failed to play: the online stream that replaced it never goes back to it.
+    @ObservationIgnored private var failedLocal: String?
+
+    private func hasPlayableLocal(_ id: String) -> Bool {
+        failedLocal != id && Self.local(id) != nil
     }
 
     /// A dead URL fails again within seconds, an expired one hours later.
@@ -862,10 +877,10 @@ final class Player: LivePlaybackPort {
     private static let retryWindow: TimeInterval = 60
 
     /// Still the same listen: its scrobble progress survives the new start.
-    private func restart(_ t: Track, at secs: Double) {
+    private func restart(_ t: Track, at secs: Double, online: Bool = true) {
         let kept = (listened, scrobbled, startedAt, artwork)
         exactResume = true
-        start(t, resumeAt: secs, online: true)
+        start(t, resumeAt: secs, online: online)
         (listened, scrobbled, startedAt, artwork) = kept
     }
 
@@ -937,7 +952,7 @@ final class Player: LivePlaybackPort {
         _ = audioCacheLookup(trackId: cur.id, quality: Preferences.shared.streamingQuality)
         preloadTask = Task {
             if Self.caching, Self.local(next.id) == nil {
-                if duration - position > Self.fillDeadline { fill(next) }
+                if duration - position > Self.fillDeadline { fill(next, preload: true) }
                 while !Task.isCancelled, filling == next.id, duration - position > Self.fillDeadline {
                     try? await Task.sleep(for: .milliseconds(500))
                 }
@@ -959,8 +974,14 @@ final class Player: LivePlaybackPort {
 
     private static var caching: Bool { Preferences.shared.audioCacheLimit > 0 }
     private static let fillDeadline: Double = 20
-    private static let liveCacheAhead = 3
     private static let liveFillHeadroom: Double = 30
+    /// A fill that failed is tried this often before the guest moves on to the next track.
+    private static let liveFillTries = 3
+    private static let liveFillRetryDelay: Duration = .seconds(5)
+    /// A stream stalled this long gets the whole bandwidth: shorter stops are seeks.
+    private static let liveFillStallGrace: TimeInterval = 4
+    /// A guest's stream stalled this long moves to the cached copy of its track.
+    private static let liveStallSwitch: TimeInterval = 2
 
     private var hasLiveFillHeadroom: Bool {
         guard isAdvancing, let item = playingItem else { return false }
@@ -971,11 +992,10 @@ final class Player: LivePlaybackPort {
         return item.liveBufferHealthy && item.liveBufferedAhead(from: pos) >= min(Self.liveFillHeadroom, rest)
     }
 
-    /// Pre-caches upcoming Listen Together tracks on disk without inserting them into AVQueuePlayer.
+    /// The host's upcoming tracks, pre-cached on disk without being inserted into AVQueuePlayer.
     func setLiveCacheQueue(_ tracks: [Track]) {
-        let next = Array(tracks.prefix(Self.liveCacheAhead))
-        if next.map(\.id) == liveCacheQueue.map(\.id) { return }
-        liveCacheQueue = next
+        if tracks.map(\.id) == liveCacheQueue.map(\.id), liveEngine.liveFollowing { return }
+        liveCacheQueue = tracks
         syncLiveCache()
     }
 
@@ -986,60 +1006,109 @@ final class Player: LivePlaybackPort {
         liveFillOwner = nil
     }
 
+    /// Plans the guest's fills again. A running fill the new plan still wants goes on: a cancel deletes its bytes.
     private func syncLiveCache() {
         liveCacheGen &+= 1
         let myGen = liveCacheGen
         liveCacheTask?.cancel(); liveCacheTask = nil
-        guard liveEngine.liveFollowing, Self.caching, !liveCacheQueue.isEmpty else {
+        guard liveEngine.liveFollowing, Self.caching else {
             cancelLiveFill()
             return
         }
-        let targets = liveCacheQueue
-        liveCacheTask = Task { [weak self] in
-            var i = 0
-            while i < targets.count {
-                guard let self, !Task.isCancelled, self.liveCacheGen == myGen, self.liveEngine.liveFollowing else { return }
-                while !Task.isCancelled, self.liveCacheGen == myGen, self.liveEngine.liveFollowing,
-                      (self.loading || !self.hasLiveFillHeadroom || self.filling != nil) {
+        let known = Dictionary(((current.map { [$0] } ?? []) + liveCacheQueue).map { ($0.id, $0) }) { a, _ in a }
+        let targets = liveGuestFills(playing: current?.id, upcoming: liveCacheQueue.map(\.id)).compactMap { known[$0] }
+        if let owner = liveFillOwner {
+            if targets.contains(where: { $0.id == owner.id }) { liveFillOwner = (owner.id, myGen) } else { cancelLiveFill() }
+        }
+        guard !targets.isEmpty else { return }
+        liveCacheTask = Task { [weak self] in await self?.fillLive(targets, gen: myGen) }
+    }
+
+    /// Fills `targets` in order, each until it is on disk: a failed fill is tried again, and one stopped by a stalled
+    /// stream starts again once the stream has headroom.
+    private func fillLive(_ targets: [Track], gen: Int) async {
+        func live() -> Bool { !Task.isCancelled && liveCacheGen == gen && liveEngine.liveFollowing }
+        var i = 0
+        var failures = 0
+        while live(), i < targets.count {
+            let t = targets[i]
+            let cached = Self.local(t.id) != nil
+            // A lookup protects the files of the last two tracks looked up: the playing one stays among them.
+            if let cur = current, cur.id != t.id {
+                _ = audioCacheLookup(trackId: cur.id, quality: Preferences.shared.streamingQuality)
+            }
+            if cached {
+                i += 1; failures = 0
+                continue
+            }
+            if !(filling == t.id && liveFillOwner?.id == t.id) {
+                // Tracks come most urgent first: a later one's fill gives way.
+                if liveFillOwner != nil { cancelLiveFill() }
+                while live(), loading || !hasLiveFillHeadroom || filling != nil {
                     try? await Task.sleep(for: .milliseconds(500))
                 }
-                guard !Task.isCancelled, self.liveCacheGen == myGen, self.liveEngine.liveFollowing, self.mayFill else { return }
-                let t = targets[i]
-                let cached = Self.local(t.id) != nil
-                if let cur = self.current {
-                    _ = audioCacheLookup(trackId: cur.id, quality: Preferences.shared.streamingQuality)
+                guard live(), mayPreload else { return }
+                liveFillOwner = (t.id, gen)
+                fill(t, preload: true)
+            }
+            var stalledSince: Date?
+            var stalled = false
+            while live(), filling == t.id {
+                if !mayPreload {
+                    cancelLiveFill(ownedBy: gen)
+                    return
                 }
-                if cached {
-                    i += 1
-                    continue
-                }
-                self.liveFillOwner = (t.id, myGen)
-                self.fill(t)
-                var stalled = false
-                while !Task.isCancelled, self.liveCacheGen == myGen, self.liveEngine.liveFollowing, self.filling == t.id {
-                    if !self.mayFill {
-                        self.cancelLiveFill(ownedBy: myGen)
-                        return
-                    }
-                    if !self.isAdvancing {
-                        self.cancelLiveFill(ownedBy: myGen)
+                if isAdvancing {
+                    stalledSince = nil
+                } else if let since = stalledSince {
+                    if Date().timeIntervalSince(since) >= Self.liveFillStallGrace {
+                        cancelLiveFill(ownedBy: gen)
                         stalled = true
                         break
                     }
-                    try? await Task.sleep(for: .milliseconds(500))
+                } else {
+                    stalledSince = Date()
                 }
-                if Task.isCancelled || self.liveCacheGen != myGen {
-                    self.cancelLiveFill(ownedBy: myGen)
-                    return
-                }
-                if self.liveFillOwner?.gen == myGen { self.liveFillOwner = nil }
-                if !stalled { i += 1 }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            guard live() else { return }
+            if liveFillOwner?.gen == gen { liveFillOwner = nil }
+            if stalled || Self.local(t.id) != nil { continue }
+            failures += 1
+            if failures >= Self.liveFillTries {
+                i += 1; failures = 0
+            } else {
+                try? await Task.sleep(for: Self.liveFillRetryDelay)
             }
         }
     }
 
-    private func fill(_ t: Track) {
-        guard filling != t.id, mayFill else { return }
+    @ObservationIgnored private var liveStalledSince: Date?
+
+    /// A guest whose stream ran dry (a dead zone) goes on from the whole copy of its track a fill put in the cache,
+    /// where the host is now. Called by the guest's sync loop while audio does not advance; returns whether it
+    /// restarted the track.
+    func resumeStalledFromCache() -> Bool {
+        guard liveEngine.liveFollowing, isPlaying, !loading, !liveEngine.liveSeeking, !isAdvancing,
+              origin == .network, let t = current else {
+            liveStalledSince = nil
+            return false
+        }
+        let now = Date()
+        guard let since = liveStalledSince else {
+            liveStalledSince = now
+            return false
+        }
+        guard now.timeIntervalSince(since) >= Self.liveStallSwitch, hasPlayableLocal(t.id) else { return false }
+        liveStalledSince = nil
+        AudioCache.log.notice("stream of \(t.id, privacy: .public) stalled; going on from its cached copy")
+        restart(t, at: liveEngine.livePosition, online: false)
+        return true
+    }
+
+    /// `preload`: a track about to play, so the download only comes earlier and goes over cellular too.
+    private func fill(_ t: Track, preload: Bool) {
+        guard filling != t.id, preload ? mayPreload : mayFill else { return }
         cancelFill()
         filling = t.id
         fillGen += 1
@@ -1059,7 +1128,7 @@ final class Player: LivePlaybackPort {
         // The link or the cellular setting may change while it runs.
         Task {
             while fillGen == gen, filling == t.id {
-                if !mayFill { cancelFill(); return }
+                if !(preload ? mayPreload : mayFill) { cancelFill(); return }
                 try? await Task.sleep(for: .milliseconds(500))
             }
         }
@@ -1070,8 +1139,15 @@ final class Player: LivePlaybackPort {
         filling = nil
     }
 
-    /// A whole track may be downloaded now. A skipped next track or a replay of a streamed one costs data a stream
-    /// would not, so only on a link that costs no mobile data, unless downloads may use cellular.
+    /// A track that is about to play may be downloaded whole on any link but one in Low Data Mode: it only comes
+    /// earlier than its stream would.
+    private var mayPreload: Bool {
+        let path = network.currentPath
+        return path.status == .satisfied && !path.isConstrained
+    }
+
+    /// A replay of a streamed track costs data a stream would not, so only on a link that costs no mobile data, unless
+    /// downloads may use cellular.
     private var mayFill: Bool {
         let path = network.currentPath
         let unmetered = path.status == .satisfied && !path.isExpensive && !path.isConstrained
@@ -1082,7 +1158,7 @@ final class Player: LivePlaybackPort {
     /// come down a second time.
     private func fillCold(_ t: Track) {
         guard Self.caching, filling == nil, origin == .network else { return }
-        fill(t)
+        fill(t, preload: false)
     }
 
     private func clearPreload() {

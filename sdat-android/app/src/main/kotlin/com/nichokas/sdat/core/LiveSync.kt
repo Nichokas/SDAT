@@ -99,6 +99,8 @@ interface LiveFollower {
     fun liveSeek(ms: Long)
     fun pause()
     fun seekTo(ms: Long)
+    /** Called on every tick that follows a playing host: a stream that ran dry moves to a whole cached copy of its track. */
+    fun resumeStalledFromCache() {}
 }
 
 /** Host: publishes the shared queue and playback anchors (iOS hostTick, plus desktop's 5 s refresh). */
@@ -229,6 +231,8 @@ internal class GuestFollower(
         if (failedResolve?.first == trackId) failedResolve = null
         // Mid-seek or rebuffering the position is frozen: the error would look huge and cause seek after seek.
         // A host pause still applies right away so audio does not blurt when buffering finishes.
+        // A stream that ran dry rebuffers, which counts as loading: it may move to a whole cached copy meanwhile.
+        if (t.playing) player.resumeStalledFromCache()
         if (player.loading || player.liveSeeking) {
             if (!t.playing && player.isPlaying) player.pause()
             return
