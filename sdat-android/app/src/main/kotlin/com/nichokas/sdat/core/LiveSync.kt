@@ -103,8 +103,20 @@ interface LiveFollower {
     fun resumeStalledFromCache() {}
 }
 
-/** Host: publishes the shared queue and playback anchors (iOS hostTick, plus desktop's 5 s refresh). */
-internal class HostPublisher(private val host: LiveHostInterface, private val now: () -> Long) {
+/**
+ * Host: publishes the shared queue and playback anchors (iOS hostTick, plus desktop's 5 s refresh). While a new track
+ * waits for the guests to have it ready ([LiveHostInterface.playbackHeld]), it keeps the player paused with
+ * [pausePlayer] and starts it with [playPlayer] once [pollHold] sees the wait over.
+ */
+internal class HostPublisher(
+    private val host: LiveHostInterface,
+    private val now: () -> Long,
+    private val pausePlayer: () -> Unit = {},
+    private val playPlayer: () -> Unit = {},
+) {
+    /** The player is paused only because a new track waits for the guests. */
+    var held = false
+        private set
     private var sentIds: List<String>? = null
     private var itemIds = emptyList<String>()
     private var sent: Anchor? = null
@@ -112,7 +124,9 @@ internal class HostPublisher(private val host: LiveHostInterface, private val no
     private data class Anchor(val item: String?, val playing: Boolean, val ms: Long, val at: Long)
 
     /** [queue]: the playing track first (when there is one), then everything queued after it. */
-    fun publish(current: String?, queue: List<String>, playing: Boolean, positionMs: Long) {
+    fun publish(current: String?, queue: List<String>, playerPlaying: Boolean, positionMs: Long) {
+        // A held player still means to play.
+        val playing = playerPlaying || held
         val ids = queue.take(MAX_SHARED)
         var force = false
         if (ids != sentIds) {
@@ -133,6 +147,29 @@ internal class HostPublisher(private val host: LiveHostInterface, private val no
         }
         host.setPlayback(item, current, positionMs, playing)
         sent = Anchor(item, playing, positionMs, at)
+        if (!held && host.playbackHeld()) {
+            held = true
+            pausePlayer()
+        }
+    }
+
+    /** Call often while [held]: starts the player once the host lets the new track start. True when no longer held. */
+    fun pollHold(): Boolean {
+        if (!held) return true
+        if (host.playbackHeld()) return false
+        held = false
+        playPlayer()
+        return true
+    }
+
+    /**
+     * A play or pause asked while [held]. A pause ends the wait and keeps the player paused (publish again so the
+     * guests pause too); a play is what the release does anyway. Returns whether it was handled here.
+     */
+    fun heldPlayPause(play: Boolean): Boolean {
+        if (!held) return false
+        if (!play) held = false
+        return true
     }
 
     companion object {
@@ -140,6 +177,8 @@ internal class HostPublisher(private val host: LiveHostInterface, private val no
         const val REFRESH_MS = 5_000L
         /** Off by more than this from where the last anchor puts the host: it seeked or stalled. */
         const val JUMP_MS = 250L
+        /** How often a held new track checks whether it may start. */
+        const val HOLD_POLL_MS = 50L
     }
 }
 

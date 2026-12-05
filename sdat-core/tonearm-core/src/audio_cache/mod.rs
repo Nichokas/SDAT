@@ -416,6 +416,12 @@ impl Store {
         None
     }
 
+    /// Whether the index holds a copy of `track_id` that serves `wanted`. Read-only: no use is counted and the
+    /// files are not checked, so it is cheap enough to poll.
+    pub fn has(&self, track_id: &str, wanted: TrackQuality) -> bool {
+        self.lock().index.entries.get(track_id).is_some_and(|e| serves(e.requested, e.quality, wanted))
+    }
+
     /// The cached copy of `track_id` that serves `wanted`, if its files are intact. Counts as a use, and keeps the
     /// copy's files on disk while it plays.
     pub fn lookup(&self, track_id: &str, wanted: TrackQuality) -> Option<Cached> {
@@ -885,6 +891,11 @@ pub fn install(dir: PathBuf, limit: u64) -> CoreResult<()> {
 
 pub fn lookup(track_id: &str, wanted: TrackQuality) -> Option<Cached> {
     STORE.get()?.lookup(track_id, wanted)
+}
+
+/// See [`Store::has`]; `false` while the cache is not open.
+pub fn has(track_id: &str, wanted: TrackQuality) -> bool {
+    STORE.get().is_some_and(|s| s.has(track_id, wanted))
 }
 
 fn store() -> CoreResult<&'static Store> {

@@ -89,6 +89,10 @@ pub const FEATURE_SEEK: &str = "seek";
 /// Host capability: honours `next` on [`Msg::Command`] (guest Play Next).
 pub const FEATURE_PLAY_NEXT: &str = "play_next";
 
+/// Host capability: reads [`Msg::Ready`] and starts a new track once its
+/// guests have it ready. Guests send `Ready` only to hosts advertising it.
+pub const FEATURE_READY: &str = "ready";
+
 #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde skip_serializing_if signature")]
 fn is_false(b: &bool) -> bool {
     !*b
@@ -114,6 +118,12 @@ pub enum Msg {
         next: bool,
     },
     Bye,
+    /// Tracks this guest can start right away (loaded in its player or
+    /// cached on disk), at most [`super::session::MAX_READY_TRACKS`]. Sent
+    /// whenever the set changes and after every `Welcome`; a host waits only
+    /// for guests that sent one since their last `Hello`. Older hosts decode
+    /// it as [`Msg::Unknown`].
+    Ready { track_ids: Vec<String> },
     // host -> guest
     Welcome {
         proto: u32,
@@ -255,6 +265,23 @@ mod tests {
         let w = serde_json::json!({"t":"welcome","proto":1,"session_id":"s","host_name":"h","snapshot":{"version":0,"items":[]},"anchor":a,"features":["play_next","later"]});
         let Msg::Welcome { features, .. } = decode(w.to_string().as_bytes()).expect("test") else { panic!() };
         assert_eq!(features, vec![FEATURE_PLAY_NEXT.to_owned(), "later".to_owned()]);
+    }
+
+    #[test]
+    fn ready_round_trip_and_compat() {
+        let m = Msg::Ready { track_ids: vec!["1".into(), "2".into()] };
+        let f = encode(&m).expect("test");
+        assert_eq!(serde_json::to_value(&m).expect("test"), serde_json::json!({"t":"ready","track_ids":["1","2"]}));
+        assert_eq!(decode(&f[4..]).expect("test"), m);
+        // An older host, whose `Msg` has no `Ready`, decodes it as unknown.
+        #[derive(serde::Deserialize, Debug, PartialEq)]
+        #[serde(tag = "t", rename_all = "snake_case")]
+        enum OldMsg {
+            Bye,
+            #[serde(other)]
+            Unknown,
+        }
+        assert_eq!(serde_json::from_slice::<OldMsg>(&f[4..]).expect("test"), OldMsg::Unknown);
     }
 
     #[test]

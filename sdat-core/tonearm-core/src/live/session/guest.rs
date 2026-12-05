@@ -2,12 +2,12 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::super::clock::{ClockSync, Sample};
 use super::super::drift::{Correction, DriftController, HOST_JUMP_MS};
-use super::super::proto::{Anchor, EndReason, FEATURE_PLAY_NEXT, FEATURE_SEEK, GuestCommand, Msg, RejectReason};
+use super::super::proto::{Anchor, EndReason, FEATURE_PLAY_NEXT, FEATURE_READY, FEATURE_SEEK, GuestCommand, Msg, RejectReason};
 use super::super::queue::{GuestApply, GuestQueue, QueueItem};
 use super::super::{GUEST_RETRY_NS, HOST_QUIET_NS, JOIN_TIMEOUT_NS, MAX_QUEUE, PROTO_VERSION};
 use super::{
     BURST_INTERVAL_NS, BURST_PINGS, CMD_BURST, CMD_WINDOW_NS, GAP_TIMEOUT_NS, HELLO_RETRY_NS, PING_INTERVAL_NS, SEEK_MAX_HOLD_NS, SEEK_SETTLE_NS,
-    valid_command,
+    ready_set, valid_command,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -131,6 +131,12 @@ pub struct GuestSession {
     host_play_next: bool,
     /// The host advertised [`FEATURE_SEEK`].
     host_seek: bool,
+    /// The host advertised [`FEATURE_READY`].
+    host_ready: bool,
+    /// Tracks the app can start right away; `None` until it reports them.
+    ready_tracks: Option<Vec<String>>,
+    /// What the host last got in a [`Msg::Ready`] on this connection.
+    ready_sent: Option<Vec<String>>,
     /// Known track durations (ms), supplied by the client for offline
     /// dead-reckoning through the shared queue when the host goes unreachable.
     track_durations_ms: HashMap<String, i64>,
@@ -170,6 +176,9 @@ impl GuestSession {
             pending_seek: None,
             host_play_next: false,
             host_seek: false,
+            host_ready: false,
+            ready_tracks: None,
+            ready_sent: None,
             track_durations_ms: HashMap::new(),
             clock_unchecked: false,
             down_since_ns: None,
@@ -296,6 +305,36 @@ impl GuestSession {
         self.check(&cmd, now_ns)?;
         self.charge(now_ns)?;
         Ok(Msg::Command { cmd, next: self.host_play_next })
+    }
+
+    /// Reports the tracks the player can start right away: the one loaded
+    /// and ready to play, and upcoming ones cached on disk. A host with
+    /// [`FEATURE_READY`] waits (briefly) for them before starting a new
+    /// track. Returns the message to send when the host's copy is stale.
+    pub fn set_ready_tracks(&mut self, track_ids: Vec<String>) -> Option<Msg> {
+        self.ready_tracks = Some(ready_set(track_ids));
+        self.ready_msg()
+    }
+
+    /// The last [`Msg::Ready`] did not reach the transport; send it again.
+    pub fn forget_ready_sent(&mut self) {
+        self.ready_sent = None;
+    }
+
+    fn ready_msg(&mut self) -> Option<Msg> {
+        let rejoining = self.hello_sent_ns.is_some();
+        if self.phase != GuestPhase::Joined || rejoining || !self.host_ready || self.ready_sent == self.ready_tracks {
+            return None;
+        }
+        let tracks = self.ready_tracks.clone()?;
+        self.ready_sent = Some(tracks.clone());
+        Some(Msg::Ready { track_ids: tracks })
+    }
+
+    fn set_features(&mut self, features: &[String]) {
+        self.host_play_next = features.iter().any(|f| f == FEATURE_PLAY_NEXT);
+        self.host_seek = features.iter().any(|f| f == FEATURE_SEEK);
+        self.host_ready = features.iter().any(|f| f == FEATURE_READY);
     }
 
     fn set_control(&mut self, allowed: bool, ev: &mut Vec<GuestEvent>) {
@@ -478,8 +517,10 @@ impl GuestSession {
                     ev.push(GuestEvent::PlaybackChanged);
                 }
                 self.set_control(guest_control, &mut ev);
-                self.host_play_next = features.iter().any(|f| f == FEATURE_PLAY_NEXT);
-                self.host_seek = features.iter().any(|f| f == FEATURE_SEEK);
+                self.set_features(&features);
+                // The host forgets ready tracks with every new connection.
+                self.ready_sent = None;
+                out.extend(self.ready_msg());
                 if joining {
                     ev.insert(0, GuestEvent::Joined { host_name });
                 }
@@ -547,10 +588,10 @@ impl GuestSession {
             Msg::End { reason } => ev.extend(self.ended(reason)),
             Msg::Control { guest_control } => self.set_control(guest_control, &mut ev),
             Msg::Features { features } => {
-                self.host_play_next = features.iter().any(|f| f == FEATURE_PLAY_NEXT);
-                self.host_seek = features.iter().any(|f| f == FEATURE_SEEK);
+                self.set_features(&features);
+                out.extend(self.ready_msg());
             }
-            Msg::Heartbeat { .. } | Msg::Hello { .. } | Msg::Ping { .. } | Msg::Resync { .. } | Msg::Command { .. } | Msg::Bye | Msg::Unknown => {}
+            Msg::Heartbeat { .. } | Msg::Hello { .. } | Msg::Ping { .. } | Msg::Resync { .. } | Msg::Command { .. } | Msg::Ready { .. } | Msg::Bye | Msg::Unknown => {}
         }
         (out, ev)
     }

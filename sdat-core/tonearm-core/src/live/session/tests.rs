@@ -2,7 +2,7 @@ use super::*;
 use super::super::drift::Correction;
 use super::super::proto::{EndReason, RejectReason};
 use super::super::queue::{OpKind, QueueError, QueueItem};
-use super::super::{GUEST_RETRY_NS, HEARTBEAT_NS, HOST_QUIET_NS, HOST_TIMEOUT_NS, JOIN_TIMEOUT_NS, PROTO_VERSION};
+use super::super::{GUEST_RETRY_NS, HEARTBEAT_NS, HOST_QUIET_NS, HOST_TIMEOUT_NS, JOIN_TIMEOUT_NS, PEER_SILENT_NS, PROTO_VERSION};
 
 const MS: i64 = 1_000_000;
 const S: i64 = 1_000 * MS;
@@ -1754,4 +1754,185 @@ fn host_guest_links_show_silence_and_dropped_guests() {
     // A clean Bye removes the guest.
     h.on_message("p1", Msg::Bye, t + S);
     assert!(h.guest_links(t + S).is_empty());
+}
+
+// ------------------------------------------------- new tracks wait for guests
+
+fn hello_from(h: &mut HostSession, peer: &str, t: i64) {
+    let secret = h.secret.clone();
+    h.on_message(peer, Msg::Hello { proto: PROTO_VERSION, secret, name: peer.into() }, t);
+}
+
+fn ready_from(h: &mut HostSession, peer: &str, tracks: &[&str], t: i64) -> Vec<Out> {
+    h.on_message(peer, Msg::Ready { track_ids: tracks.iter().map(|s| (*s).to_owned()).collect() }, t)
+}
+
+fn sent_anchor(o: &[Out]) -> Option<super::super::proto::Anchor> {
+    o.iter().rev().find_map(|o| if let Msg::Anchor(a) = &o.msg { Some(a.clone()) } else { None })
+}
+
+/// A host playing track "1" with guests "a" and "b" (both report ready
+/// tracks) and "old" (an older app that never does).
+fn host_with_ready_guests() -> HostSession {
+    let mut h = HostSession::new("H".into(), 0);
+    for p in ["a", "b", "old"] {
+        hello_from(&mut h, p, S);
+    }
+    ready_from(&mut h, "a", &["1"], S);
+    ready_from(&mut h, "b", &["1"], S);
+    h.set_playback(Some("i1".into()), Some("1".into()), 0, true, S);
+    assert!(!h.playback_held(), "guests had the first track ready");
+    h
+}
+
+#[test]
+fn new_track_starts_once_reachable_guests_have_it_ready() {
+    let mut h = host_with_ready_guests();
+    let t = 2 * S;
+    let a = sent_anchor(&h.set_playback(Some("i2".into()), Some("2".into()), 120, true, t)).expect("published");
+    assert!(h.playback_held());
+    assert!(!a.playing, "guests load the new track paused");
+    assert_eq!((a.item_id.as_deref(), a.position_ms), (Some("i2"), 120));
+    // The host app keeps its player paused and reports where it stands.
+    assert!(h.set_playback(Some("i2".into()), Some("2".into()), 300, true, t + 100 * MS).is_empty());
+    assert!(ready_from(&mut h, "a", &["2", "3"], t + 400 * MS).is_empty(), "b is not ready yet");
+    assert!(h.playback_held());
+    let a = sent_anchor(&ready_from(&mut h, "b", &["2"], t + 900 * MS)).expect("released");
+    assert!(!h.playback_held(), "the older guest is never waited for");
+    assert!(a.playing);
+    assert_eq!((a.position_ms, a.host_mono_ns), (300, t + 900 * MS), "starts where the host held, now");
+}
+
+#[test]
+fn slow_guest_holds_a_new_track_at_most_ready_wait() {
+    let mut h = host_with_ready_guests();
+    let t = 2 * S;
+    h.set_playback(Some("i2".into()), Some("2".into()), 0, true, t);
+    ready_from(&mut h, "a", &["2"], t + 200 * MS);
+    // b keeps talking (pings) but never gets the track ready.
+    h.on_message("b", Msg::Ping { id: 1, t0: 0 }, t + 3 * S);
+    assert!(sent_anchor(&h.tick(t + READY_WAIT_NS - MS)).is_none());
+    assert!(h.playback_held());
+    let a = sent_anchor(&h.tick(t + READY_WAIT_NS)).expect("started anyway");
+    assert!(a.playing && !h.playback_held());
+}
+
+#[test]
+fn unreachable_guests_are_not_waited_for() {
+    let mut h = host_with_ready_guests();
+    // b dropped (tunnel): only a counts.
+    h.peer_dropped("b", 2 * S);
+    h.set_playback(Some("i2".into()), Some("2".into()), 0, true, 3 * S);
+    assert!(h.playback_held());
+    assert!(sent_anchor(&ready_from(&mut h, "a", &["2"], 3 * S + 300 * MS)).is_some_and(|a| a.playing));
+    // a goes silent while holding the next track: released once it counts
+    // as unreachable, before the cap.
+    let t = 3 * S + 7 * S;
+    h.on_message("a", Msg::Ping { id: 1, t0: 0 }, t - 5 * S);
+    h.set_playback(Some("i3".into()), Some("3".into()), 0, true, t);
+    assert!(h.playback_held());
+    let silent_at = t - 5 * S + PEER_SILENT_NS;
+    assert!(silent_at < t + READY_WAIT_NS);
+    assert!(sent_anchor(&h.tick(silent_at - MS)).is_none());
+    assert!(sent_anchor(&h.tick(silent_at)).is_some_and(|a| a.playing));
+    // A track starting while a is already silent does not wait at all.
+    assert!(sent_anchor(&h.set_playback(Some("i4".into()), Some("4".into()), 0, true, silent_at + S)).is_some_and(|a| a.playing));
+    assert!(!h.playback_held());
+}
+
+#[test]
+fn cached_next_track_starts_without_waiting() {
+    let mut h = host_with_ready_guests();
+    ready_from(&mut h, "a", &["1", "2"], 2 * S);
+    ready_from(&mut h, "b", &["1", "2"], 2 * S);
+    let a = sent_anchor(&h.set_playback(Some("i2".into()), Some("2".into()), 0, true, 3 * S)).expect("published");
+    assert!(a.playing && !h.playback_held());
+}
+
+#[test]
+fn only_a_new_track_waits_and_a_pause_ends_the_hold() {
+    let mut h = host_with_ready_guests();
+    // Loading the next track (reported paused) does not hold; guests start loading it.
+    let a = sent_anchor(&h.set_playback(Some("i2".into()), Some("2".into()), 0, false, 2 * S)).expect("published");
+    assert!(!a.playing && !h.playback_held());
+    // It starts playing: now it waits.
+    h.set_playback(Some("i2".into()), Some("2".into()), 50, true, 2 * S + 400 * MS);
+    assert!(h.playback_held());
+    // The user pauses while it waits: the hold ends, guests stay paused.
+    let a = sent_anchor(&h.set_playback(Some("i2".into()), Some("2".into()), 50, false, 3 * S)).expect("published");
+    assert!(!a.playing && !h.playback_held());
+    // Back on the first track: pause, resume and seek never wait.
+    ready_from(&mut h, "a", &["1"], 4 * S);
+    ready_from(&mut h, "b", &["1"], 4 * S);
+    h.set_playback(Some("i1".into()), Some("1".into()), 0, true, 5 * S);
+    assert!(!h.playback_held());
+    ready_from(&mut h, "a", &["2"], 6 * S);
+    h.set_playback(Some("i1".into()), Some("1".into()), 10_000, false, 7 * S);
+    let a = sent_anchor(&h.set_playback(Some("i1".into()), Some("1".into()), 30_000, true, 8 * S)).expect("published");
+    assert!(a.playing && !h.playback_held(), "a lacks track 1 now, but it already started");
+}
+
+#[test]
+fn reconnected_guest_must_announce_ready_tracks_again() {
+    let mut h = host_with_ready_guests();
+    // b reconnects: until it reports again it is treated like an older app.
+    hello_from(&mut h, "b", 2 * S);
+    ready_from(&mut h, "a", &["2"], 2 * S);
+    assert!(sent_anchor(&h.set_playback(Some("i2".into()), Some("2".into()), 0, true, 3 * S)).is_some_and(|a| a.playing));
+}
+
+#[test]
+fn guest_reports_ready_tracks_to_hosts_that_read_them() {
+    use super::super::proto::FEATURE_READY;
+    let mut h = HostSession::new("H".into(), 0);
+    let mut g = GuestSession::new(h.secret.clone(), "G".into(), 0);
+    let welcome = |h: &mut HostSession, g: &mut GuestSession, t: i64| {
+        let out = h.on_message("g", g.hello(), t);
+        g.on_message(out[0].msg.clone(), t).0
+    };
+    let ready = |m: &[Msg]| m.iter().find_map(|m| if let Msg::Ready { track_ids } = m { Some(track_ids.clone()) } else { None });
+    assert!(g.set_ready_tracks(vec!["1".into()]).is_none(), "not joined yet");
+    // Joining sends what the app reported.
+    assert_eq!(ready(&welcome(&mut h, &mut g, S)), Some(vec!["1".to_owned()]));
+    assert!(g.set_ready_tracks(vec!["1".into(), "1".into(), "bad".into()]).is_none(), "unchanged after cleanup");
+    assert_eq!(g.set_ready_tracks(vec!["1".into(), "2".into()]), Some(Msg::Ready { track_ids: vec!["1".into(), "2".into()] }));
+    let many: Vec<String> = (0..20).map(|i| i.to_string()).collect();
+    assert!(matches!(g.set_ready_tracks(many), Some(Msg::Ready { track_ids }) if track_ids.len() == MAX_READY_TRACKS));
+    // A new connection: resent after its Welcome, never before.
+    g.on_reconnect(2 * S);
+    assert!(g.set_ready_tracks(vec!["3".into()]).is_none());
+    assert_eq!(ready(&welcome(&mut h, &mut g, 3 * S)), Some(vec!["3".to_owned()]));
+    // An unchanged set is sent again too: the host forgets it on every connection.
+    g.on_reconnect(4 * S);
+    assert_eq!(ready(&welcome(&mut h, &mut g, 5 * S)), Some(vec!["3".to_owned()]));
+    // A host without the feature never gets one.
+    let mut old = GuestSession::new("s".into(), "G".into(), 0);
+    let mut w = h.on_message("x", Msg::Hello { proto: PROTO_VERSION, secret: h.secret.clone(), name: "x".into() }, 9 * S).remove(0).msg;
+    if let Msg::Welcome { features, .. } = &mut w {
+        assert!(features.iter().any(|f| f == FEATURE_READY));
+        features.retain(|f| f != FEATURE_READY);
+    }
+    old.on_message(w, 9 * S);
+    assert_eq!(old.phase(), &GuestPhase::Joined);
+    assert!(old.set_ready_tracks(vec!["1".into()]).is_none());
+}
+
+#[test]
+fn guest_that_loads_the_new_track_releases_the_host() {
+    let mut w = World::new(0, 20 * MS);
+    let tracks: Vec<QueueItem> = (1..=3).map(|i| QueueItem { item_id: format!("i{i}"), track_id: i.to_string() }).collect();
+    w.host.queue_op(OpKind::Replace { items: tracks }).unwrap();
+    w.join(100 * S);
+    let msg = w.guest.set_ready_tracks(vec![]).expect("announced");
+    w.send_guest(vec![msg], 100 * S);
+    let t = 101 * S;
+    let outs = w.host.set_playback(Some("i2".into()), Some("2".into()), 0, true, t);
+    assert!(w.host.playback_held());
+    w.deliver(outs, t);
+    assert!(!w.guest.anchor().expect("anchor").playing);
+    // The guest's player loaded track 2.
+    let msg = w.guest.set_ready_tracks(vec!["2".into()]).expect("sent");
+    w.send_guest(vec![msg], t + 500 * MS);
+    assert!(!w.host.playback_held());
+    assert!(w.guest.anchor().expect("anchor").playing, "the release reached the guest");
 }

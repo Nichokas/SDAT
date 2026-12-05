@@ -3,6 +3,7 @@ package com.nichokas.sdat.core
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -33,6 +34,7 @@ private class FakeHost : LiveHostInterface {
     val queues = mutableListOf<List<String>>()
     val anchors = mutableListOf<Anchor>()
     var failQueue = false
+    var held = false
 
     data class Anchor(val itemId: String?, val trackId: String?, val positionMs: Long, val playing: Boolean)
 
@@ -58,6 +60,7 @@ private class FakeHost : LiveHostInterface {
     override fun setGuestControl(allowed: Boolean) = Unit
     override fun setPlayNextObserver(observer: LivePlayNextObserver?) = Unit
     override fun setQueueEntries(entries: List<LiveQueueEntry>) = Unit
+    override fun playbackHeld() = held
 }
 
 private class FakeGuest : LiveGuestInterface {
@@ -90,6 +93,7 @@ private class FakeGuest : LiveGuestInterface {
     override fun sendPlayNext(trackIds: List<String>) = LiveSendOutcome.SENT
     override fun setControlObserver(observer: LiveControlObserver?) = Unit
     override fun setSeekOnly(on: Boolean) = Unit
+    override fun setReadyTracks(trackIds: List<String>) = Unit
 }
 
 private class FakeFollower : LiveFollower {
@@ -118,7 +122,8 @@ private class FakeFollower : LiveFollower {
 class HostPublisherTest {
     private val host = FakeHost()
     private var clock = 0L
-    private val publisher = HostPublisher(host) { clock }
+    private val player = mutableListOf<String>()
+    private val publisher = HostPublisher(host, { clock }, pausePlayer = { player += "pause" }, playPlayer = { player += "play" })
 
     private fun publish(atMs: Long, positionMs: Long, playing: Boolean = true, queue: List<String> = listOf("a", "b")) {
         clock = atMs
@@ -163,6 +168,36 @@ class HostPublisherTest {
     @Test fun theSharedQueueIsCapped() {
         publish(0, 0, queue = (0 until 600).map { "t$it" })
         assertEquals(HostPublisher.MAX_SHARED, host.queues.single().size)
+    }
+
+    @Test fun aHeldTrackPausesThePlayerAndStartsWhenReleased() {
+        publish(0, 0)
+        host.held = true
+        publish(1_000, 100, queue = listOf("b", "c"))
+        assertEquals(listOf("pause"), player)
+        // The paused player still reports that it means to play.
+        publish(1_100, 150, playing = false, queue = listOf("b", "c"))
+        assertTrue(host.anchors.last().playing)
+        assertFalse(publisher.pollHold())
+        host.held = false
+        assertTrue(publisher.pollHold())
+        assertEquals(listOf("pause", "play"), player)
+        assertFalse(publisher.held)
+    }
+
+    @Test fun aPauseWhileHeldEndsTheWait() {
+        publish(0, 0)
+        host.held = true
+        publish(1_000, 100, queue = listOf("b", "c"))
+        assertTrue(publisher.heldPlayPause(play = true))
+        assertTrue(publisher.held)
+        assertTrue(publisher.heldPlayPause(play = false))
+        publish(1_100, 100, playing = false, queue = listOf("b", "c"))
+        assertFalse(host.anchors.last().playing)
+        host.held = false
+        assertTrue(publisher.pollHold())
+        assertEquals("the user's pause is kept", listOf("pause"), player)
+        assertFalse(publisher.heldPlayPause(play = true))
     }
 
     @Test fun aRefusedQueueIsSentAgainOnTheNextTick() {

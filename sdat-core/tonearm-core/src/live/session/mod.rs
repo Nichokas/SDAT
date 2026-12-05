@@ -69,15 +69,38 @@ pub struct HostCommand {
 /// Longest position a guest may ask to seek to (24 h).
 pub const MAX_SEEK_MS: i64 = 24 * 3_600_000;
 
+/// Most track ids one [`Msg::Ready`] carries (the loaded track and the next
+/// few cached ones).
+pub const MAX_READY_TRACKS: usize = 8;
+/// Longest a new track waits for guests to have it ready before it starts
+/// anyway, so one slow guest cannot stall everyone.
+pub const READY_WAIT_NS: i64 = 4_000_000_000;
+
+fn valid_track_id(t: &str) -> bool {
+    !t.is_empty() && t.len() <= MAX_TRACK_ID_LEN && t.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Well-formed, distinct track ids, at most [`MAX_READY_TRACKS`].
+fn ready_set(track_ids: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in track_ids {
+        if out.len() == MAX_READY_TRACKS {
+            break;
+        }
+        if valid_track_id(&t) && !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    out
+}
+
 /// Whether `cmd` is well formed: known, and for `Enqueue` 1..=[`MAX_ENQUEUE`]
 /// TIDAL track ids (ASCII digits, at most [`MAX_TRACK_ID_LEN`]).
 pub fn valid_command(cmd: &GuestCommand) -> bool {
     match cmd {
         GuestCommand::Play | GuestCommand::Pause | GuestCommand::Next => true,
         GuestCommand::Enqueue { track_ids } => {
-            !track_ids.is_empty()
-                && track_ids.len() <= MAX_ENQUEUE
-                && track_ids.iter().all(|t| !t.is_empty() && t.len() <= MAX_TRACK_ID_LEN && t.bytes().all(|b| b.is_ascii_digit()))
+            !track_ids.is_empty() && track_ids.len() <= MAX_ENQUEUE && track_ids.iter().all(|t| valid_track_id(t))
         }
         GuestCommand::Seek { position_ms } => (0..=MAX_SEEK_MS).contains(position_ms),
         GuestCommand::Unknown => false,
