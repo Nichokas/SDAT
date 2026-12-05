@@ -907,6 +907,29 @@ fn held_seek_is_dropped_by_a_reconnect() {
 }
 
 #[test]
+fn held_seek_never_lands_on_another_song() {
+    let mut w = World::new(0, MS);
+    let _ = w.host.set_guest_control(true);
+    w.join(0);
+    let o = w.host.set_playback(Some("i1".into()), Some("1".into()), 0, true, S);
+    w.deliver(o, S);
+    // Next right after scrubbing: the position belonged to the old song.
+    assert_eq!(w.guest.command(GuestCommand::Seek { position_ms: 120_000 }, S + MS), Ok(None));
+    assert!(w.guest.command(GuestCommand::Next, S + 2 * MS).is_ok());
+    assert!(seeks_sent(&mut w, S + SEEK_MAX_HOLD_NS).is_empty());
+    // The song changes under a held seek (host skip, natural end).
+    let t = S + 2 * SEEK_MAX_HOLD_NS;
+    assert_eq!(w.guest.command(GuestCommand::Seek { position_ms: 60_000 }, t), Ok(None));
+    let o = w.host.set_playback(Some("i2".into()), Some("2".into()), 0, true, t + MS);
+    w.deliver(o, t + MS);
+    assert!(seeks_sent(&mut w, t + SEEK_MAX_HOLD_NS).is_empty());
+    // Same song: still sent.
+    let t = t + 2 * SEEK_MAX_HOLD_NS;
+    assert_eq!(w.guest.command(GuestCommand::Seek { position_ms: 30_000 }, t), Ok(None));
+    assert_eq!(seeks_sent(&mut w, t + SEEK_SETTLE_NS), vec![30_000]);
+}
+
+#[test]
 fn refusals_say_why() {
     let mut w = World::new(0, MS);
     assert_eq!(w.guest.command(GuestCommand::Play, 0), Err(Refusal::Unreachable), "not joined yet");
