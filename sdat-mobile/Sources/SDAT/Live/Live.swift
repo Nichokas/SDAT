@@ -552,12 +552,16 @@ final class Live {
     /// Host: pauses the player while a new track waits for the guests to have
     /// it ready (a few seconds at most), then plays it for everyone at once.
     private func holdForGuests() {
-        guard !held else { return }
+        let first = !held
+        // Set first: pausing publishes again, and a held player still means to play.
         held = true
+        // Also a replacement track (Next while held), which loads to play.
         if player.isPlaying { player.pause() }
+        guard first else { return }
         let gen = generation
         Task { [weak self] in
             while let self, gen == self.generation, self.held, self.host?.playbackHeld() == true {
+                if self.player.isPlaying { self.player.pause() }
                 try? await Task.sleep(for: Self.holdPoll)
             }
             guard let self, gen == self.generation, self.held else { return }
@@ -565,6 +569,16 @@ final class Live {
             if !self.player.isPlaying { self.player.toggle() }
             self.hostTick()
         }
+    }
+
+    /// Host: the system paused audio (headphones unplugged, a call) while a
+    /// new track waited for the guests. The wait ends without its automatic
+    /// start, so nothing plays on the speaker. Returns whether it was held.
+    func cancelHoldForSystemPause() -> Bool {
+        guard host != nil, held else { return false }
+        held = false
+        hostTick()
+        return true
     }
 
     /// Host: a play or pause asked while the player is held. A pause ends the

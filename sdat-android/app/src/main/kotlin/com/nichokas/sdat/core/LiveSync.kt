@@ -144,7 +144,8 @@ internal class HostPublisher(
         }
         host.setPlayback(item, current, positionMs, playing)
         sent = Anchor(item, playing, positionMs, at)
-        if (!held && host.playbackHeld()) {
+        // Also a replacement track (Next while held), which loads to play.
+        if (host.playbackHeld() && (!held || playerPlaying)) {
             held = true
             pausePlayer()
         }

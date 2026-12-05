@@ -182,6 +182,17 @@ class HostPublisherTest {
         assertFalse(publisher.held)
     }
 
+    @Test fun aTrackSkippedToWhileHeldStaysPausedToo() {
+        publish(0, 0)
+        host.held = true
+        publish(1_000, 100, queue = listOf("b", "c"))
+        // Next while held: the replacement track starts loading to play.
+        publish(1_200, 0, playing = true, queue = listOf("c"))
+        assertEquals(listOf("pause", "pause"), player)
+        publish(1_300, 0, playing = false, queue = listOf("c"))
+        assertEquals(listOf("pause", "pause"), player)
+    }
+
     @Test fun aPauseWhileHeldEndsTheWait() {
         publish(0, 0)
         host.held = true
