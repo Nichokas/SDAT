@@ -5,7 +5,7 @@ use std::sync::Arc;
 use tonearm_core::live::drift::Correction;
 use tonearm_core::live::net::{self, LiveEvent, LiveListener, NetConfig};
 use tonearm_core::live::proto::{EndReason, GuestCommand, RejectReason};
-use tonearm_core::live::session::{GuestEvent, LinkState};
+use tonearm_core::live::session::{GuestEvent, LinkState, Refusal};
 
 use crate::FfiError;
 
@@ -21,6 +21,8 @@ pub enum LiveEnd {
     HostEnded,
     /// Lost contact with the host.
     HostLost,
+    /// Never got in: the host is down or the invitation is stale.
+    Unreachable,
     Left,
     /// Host refused: wrong or old invitation.
     BadInvite,
@@ -59,6 +61,30 @@ fn to_core(c: LiveCommand) -> GuestCommand {
         LiveCommand::Next => GuestCommand::Next,
         LiveCommand::Enqueue { track_ids } => GuestCommand::Enqueue { track_ids },
         LiveCommand::Seek { position_ms } => GuestCommand::Seek { position_ms },
+    }
+}
+
+/// What became of a guest playback request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum LiveSendOutcome {
+    /// Sent, or for a seek, sent once seeking settles.
+    Sent,
+    /// The link to the host is down (or not up yet).
+    Unreachable,
+    /// The host does not allow guest playback control.
+    NotAllowed,
+    Invalid,
+    /// Too many requests just now; room frees up within two seconds.
+    Busy,
+}
+
+fn outcome(r: Result<(), Refusal>) -> LiveSendOutcome {
+    match r {
+        Ok(()) => LiveSendOutcome::Sent,
+        Err(Refusal::Unreachable) => LiveSendOutcome::Unreachable,
+        Err(Refusal::NotAllowed) => LiveSendOutcome::NotAllowed,
+        Err(Refusal::Invalid) => LiveSendOutcome::Invalid,
+        Err(Refusal::Busy) => LiveSendOutcome::Busy,
     }
 }
 
@@ -132,6 +158,7 @@ fn end_of(r: EndReason) -> LiveEnd {
     match r {
         EndReason::HostEnded | EndReason::Other => LiveEnd::HostEnded,
         EndReason::HostLost => LiveEnd::HostLost,
+        EndReason::Unreachable => LiveEnd::Unreachable,
         EndReason::Left => LiveEnd::Left,
     }
 }
@@ -371,9 +398,10 @@ impl LiveGuest {
     pub fn guest_control(&self) -> bool {
         self.0.guest_control()
     }
-    /// Asks the host for a playback change; `false` if it was not sent.
-    pub fn send_command(&self, command: LiveCommand) -> bool {
-        self.0.send_command(to_core(command))
+    /// Asks the host for a playback change. Seeks are coalesced: a burst
+    /// (a scrubber) sends only the last position, once it settles.
+    pub fn send_command(&self, command: LiveCommand) -> LiveSendOutcome {
+        outcome(self.0.send_command(to_core(command)))
     }
     /// Whether the host places our Play Next after the playing track
     /// (otherwise `send_play_next` appends, like `Enqueue`).
@@ -384,9 +412,9 @@ impl LiveGuest {
     pub fn host_supports_seek(&self) -> bool {
         self.0.host_supports_seek()
     }
-    /// Asks the host to play these tracks next; `false` if it was not sent.
-    pub fn send_play_next(&self, track_ids: Vec<String>) -> bool {
-        self.0.send_play_next(track_ids)
+    /// Asks the host to play these tracks next.
+    pub fn send_play_next(&self, track_ids: Vec<String>) -> LiveSendOutcome {
+        outcome(self.0.send_play_next(track_ids))
     }
     /// Notifies iroh of a network interface change and wakes reconnect backoff.
     pub fn network_change(&self) {

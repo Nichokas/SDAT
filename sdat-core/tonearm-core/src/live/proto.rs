@@ -59,6 +59,8 @@ pub enum EndReason {
     HostLost,
     /// The guest left.
     Left,
+    /// Local only: the guest never got in (host down, or a stale link).
+    Unreachable,
     #[serde(other)]
     Other,
 }
