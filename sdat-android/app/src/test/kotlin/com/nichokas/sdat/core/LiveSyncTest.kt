@@ -104,7 +104,9 @@ private class FakeFollower : LiveFollower {
     override var liveSettledAt: Long? = null
     override var livePositionMs = 0L
     val calls = mutableListOf<String>()
+    var stallChecks = 0
 
+    override fun resumeStalledFromCache() { stallChecks++ }
     override fun livePlay(track: Track, atMs: Long, playing: Boolean) { calls += "play ${track.id} $atMs $playing" }
     override fun liveResume() { calls += "resume" }
     override fun liveSeek(ms: Long) { calls += "liveSeek $ms" }
@@ -224,6 +226,17 @@ class GuestFollowerTest {
         player.liveSeeking = false
         follower.tick()
         assertEquals(1, guest.measured.size)
+    }
+
+    @Test fun aRebufferingStreamIsCheckedForACachedCopy() {
+        host()
+        player.liveAdvancing = false
+        player.loading = true
+        follower.tick()
+        assertEquals(1, player.stallChecks)
+        host(playing = false)
+        follower.tick()
+        assertEquals(1, player.stallChecks)
     }
 
     @Test fun aHostPausePausesAtTheHostPosition() {

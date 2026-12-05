@@ -15486,6 +15486,18 @@ public func parseLink(text: String)throws  -> SdatLink  {
 })
 }
 /**
+ * What a guest keeps whole in its audio cache, most urgent first: `playing`, then the next few of `upcoming`.
+ */
+public func liveGuestFills(playing: String?, upcoming: [String]) -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_func_live_guest_fills(
+        FfiConverterOptionString.lower(playing),
+        FfiConverterSequenceString.lower(upcoming),uniffiCallStatus
+    )
+})
+}
+/**
  * Validates an invitation without joining (QR scanner feedback).
  */
 public func liveIsInvite(text: String) -> Bool  {
@@ -16054,6 +16066,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_parse_link() != 9222) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_live_guest_fills() != 20543) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_live_is_invite() != 42431) {

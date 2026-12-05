@@ -1471,6 +1471,11 @@ uint64_t uniffi_tonearm_ffi_fn_func_update_playlist(RustBuffer playlist_id, Rust
 RustBuffer uniffi_tonearm_ffi_fn_func_parse_link(RustBuffer text, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LIVE_GUEST_FILLS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LIVE_GUEST_FILLS
+RustBuffer uniffi_tonearm_ffi_fn_func_live_guest_fills(RustBuffer playing, RustBuffer upcoming, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LIVE_IS_INVITE
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_LIVE_IS_INVITE
 int8_t uniffi_tonearm_ffi_fn_func_live_is_invite(RustBuffer text, RustCallStatus *_Nonnull out_status
@@ -2284,6 +2289,12 @@ uint16_t uniffi_tonearm_ffi_checksum_func_update_playlist(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_PARSE_LINK
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_PARSE_LINK
 uint16_t uniffi_tonearm_ffi_checksum_func_parse_link(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LIVE_GUEST_FILLS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_LIVE_GUEST_FILLS
+uint16_t uniffi_tonearm_ffi_checksum_func_live_guest_fills(void
     
 );
 #endif

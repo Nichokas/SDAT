@@ -41,6 +41,8 @@ internal interface LivePlaybackPort {
     fun load(track: Track, atMs: Long, playing: Boolean)
     fun followingChanged()
     fun prepareLiveJoin()
+    /** Plays the current track from its whole cached copy, if a fill put one there, aligned to the host. */
+    fun resumeFromCache()
 }
 
 internal class LiveEngine(private val port: LivePlaybackPort, private val scope: CoroutineScope, private val uptime: () -> Long) : LiveFollower {
@@ -77,6 +79,27 @@ internal class LiveEngine(private val port: LivePlaybackPort, private val scope:
     val livePublishedPlaying get() = isPlaying && !loading && !port.suppressed && loadResumeAtMs == null && !port.hasError
 
     override fun livePlay(track: Track, atMs: Long, playing: Boolean) = port.load(track, atMs, playing)
+
+    private var stalledSince: Long? = null
+
+    /** A stream that ran dry (a dead zone) for [STALL_SWITCH_MS] goes on from the whole cached copy of its track. */
+    override fun resumeStalledFromCache() {
+        val at = uptime()
+        // A rebuffer counts as loading too, and it is the stall this is for: only a fetch or an alignment holds it.
+        if (!liveFollowing || !isPlaying || port.fetching || aligning || liveSeeking || port.advancing || port.isLocal) {
+            stalledSince = null
+            return
+        }
+        val since = stalledSince
+        if (since == null) {
+            stalledSince = at
+            return
+        }
+        if (at - since < STALL_SWITCH_MS) return
+        // Asked again after another interval while no copy is there.
+        stalledSince = at
+        port.resumeFromCache()
+    }
     override fun seekTo(ms: Long) = port.seek(ms)
     override fun pause() = port.requestPause()
 
@@ -316,3 +339,5 @@ private const val HEALTHY_LATE_TOLERANCE_MS = 3_000L
 private const val ALIGN_ATTEMPTS = 3
 /** Largest guest-host gap a resume is synchronized over. */
 private const val RESUME_WINDOW_MS = 3_000L
+/** A guest stream stalled this long moves to the cached copy of its track. */
+internal const val STALL_SWITCH_MS = 2_000L
