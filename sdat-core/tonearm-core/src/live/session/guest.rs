@@ -71,6 +71,10 @@ pub struct GuestSession {
     /// Known track durations (ms), supplied by the client for offline
     /// dead-reckoning through the shared queue when the host goes unreachable.
     track_durations_ms: HashMap<String, i64>,
+    /// No pong since the last reconnect: the kept clock estimate still
+    /// steers offline playback, but positions for the rejoined session wait
+    /// for one fresh sample (a device that slept has a shifted offset).
+    clock_unchecked: bool,
 }
 
 impl GuestSession {
@@ -98,6 +102,7 @@ impl GuestSession {
             host_play_next: false,
             host_seek: false,
             track_durations_ms: HashMap::new(),
+            clock_unchecked: false,
         }
     }
 
@@ -197,6 +202,7 @@ impl GuestSession {
         self.drift.reset();
         self.pings_sent = 0;
         self.outstanding.clear();
+        self.clock_unchecked = true;
         self.hello_sent_ns = Some(now_ns);
         let mut v = vec![self.hello()];
         if self.queue.has_snapshot() {
@@ -340,13 +346,16 @@ impl GuestSession {
             Msg::Pong { id, t0, t1, t2 } => {
                 if self.outstanding.remove(&id) == Some(t0) {
                     let was_calibrated = self.clock.offset().is_some();
-                    self.clock.add(Sample { t0, t1, t2, t3: now_ns });
+                    let was_usable = was_calibrated && !self.clock_unchecked;
+                    if self.clock.add(Sample { t0, t1, t2, t3: now_ns }) {
+                        self.clock_unchecked = false;
+                    }
                     let now_calibrated = self.clock.offset().is_some();
                     if was_calibrated && !now_calibrated {
                         // Clock jumped: restart the burst.
                         self.pings_sent = u64::try_from(self.clock.sample_count()).unwrap_or(0);
                         self.last_ping_ns = now_ns.saturating_sub(BURST_INTERVAL_NS);
-                    } else if !was_calibrated && now_calibrated && self.anchor.is_some() {
+                    } else if !was_usable && now_calibrated && !self.clock_unchecked && self.anchor.is_some() {
                         ev.push(GuestEvent::PlaybackChanged);
                     }
                 }
@@ -499,6 +508,9 @@ impl GuestSession {
     /// upcoming tracks keep playing in sync through tunnels.
     pub fn target(&self, now_ns: i64, latency_ms: i64) -> Option<Target> {
         let a = self.anchor.as_ref()?;
+        if self.clock_unchecked && !self.host_quiet(now_ns) {
+            return None;
+        }
         let host_now = self.clock.to_host(now_ns)?;
         let mut pos = a.position_at(host_now).saturating_add(if a.playing { latency_ms } else { 0 }).max(0);
         if a.playing && self.host_quiet(now_ns) {

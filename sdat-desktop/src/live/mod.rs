@@ -518,6 +518,9 @@ impl<T: Clone> Outbox<T> {
     pub fn push(&mut self, generation: u64, item: T) {
         self.items.push_back((generation, item));
     }
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
 
     /// Sends items in order until one is refused; stale items are skipped.
     pub fn pump(&mut self, generation: u64, mut send: impl FnMut(T) -> bool) -> Pump {
@@ -549,7 +552,7 @@ fn pump_outbox() {
     glib::spawn_future_local(async {
         loop {
             // A dead zone does not use up the retries: the requests wait for the reconnect.
-            if peer_offline().get() && guest().is_some() {
+            if peer_offline().get() && guest().is_some() && OUTBOX.with(|o| !o.borrow().is_empty()) {
                 glib::timeout_future(OUTBOX_RETRY).await;
                 continue;
             }

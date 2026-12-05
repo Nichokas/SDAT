@@ -250,14 +250,15 @@ fn reconnect_catches_up_and_recalibrates() {
     assert_eq!(w.guest.queue_items(), w.host.queue_items());
     assert_eq!(w.guest.anchor().unwrap().item_id.as_deref(), Some("i2"));
     assert_eq!(*w.guest.phase(), GuestPhase::Joined);
-    // The clock estimate survives the reconnect, so the host's new track is
-    // followed at once instead of after a fresh ping burst.
-    let t = w.guest.target(6 * S, 0).expect("target right after Welcome");
+    // The clock estimate survives the reconnect: one fresh pong confirms it,
+    // instead of a whole new burst, before the host's new track is followed.
+    assert!(w.guest.target(6 * S, 0).is_none(), "waits for one fresh sample");
+    w.events.clear();
+    w.guest_tick(6 * S + 50 * MS);
+    let t = w.guest.target(6 * S + 52 * MS, 0).expect("target after the first pong");
     assert_eq!(t.item_id.as_deref(), Some("i2"));
-    assert!((t.position_ms - 1_000).abs() <= 5, "pos={}", t.position_ms);
-    // A ping burst still refreshes it.
-    let (out, _) = w.guest.tick(6 * S + 100 * MS);
-    assert!(out.iter().any(|m| matches!(m, Msg::Ping { .. })));
+    assert!((t.position_ms - 1_052).abs() <= 5, "pos={}", t.position_ms);
+    assert!(w.events.contains(&GuestEvent::PlaybackChanged), "apps re-apply once the clock is confirmed");
 }
 
 #[test]
@@ -1525,4 +1526,32 @@ fn offline_playback_moves_on_at_the_track_end_without_waiting_for_the_reconnect_
     let next = w.guest.target(at, 0).expect("target");
     assert_eq!(next.item_id.as_deref(), Some("i1"));
     assert!((next.position_ms - 3_000).abs() <= 20, "pos={}", next.position_ms);
+}
+
+#[test]
+fn clock_shifted_by_device_sleep_is_not_used_after_the_rejoin() {
+    let mut w = World::new(0, 10 * MS);
+    w.host.set_playback(Some("i0".into()), Some("t0".into()), 5_000, true, 100 * S);
+    w.join(100 * S);
+    let mut t = 100 * S;
+    for _ in 0..=BURST_PINGS {
+        t += BURST_INTERVAL_NS;
+        w.guest_tick(t);
+    }
+    assert!(w.guest.clock().offset().is_some());
+    // The guest's monotonic clock stood still for 60 s of device sleep.
+    w.skew += 60 * S;
+    t += 60 * S;
+    let msgs = w.guest.on_reconnect(t - w.skew);
+    w.send_guest(msgs, t);
+    assert!(w.guest.target(t - w.skew, 0).is_none(), "no position from the stale offset after Welcome");
+    // The first pong exposes the jump; positions come back once recalibrated.
+    while w.guest.clock().offset().is_none() || w.guest.target(t - w.skew, 0).is_none() {
+        t += 50 * MS;
+        w.guest_tick(t);
+        assert!(t < 200 * S, "recalibrates");
+    }
+    let target = w.guest.target(t - w.skew, 0).expect("target");
+    let host_pos = w.host.anchor().position_at(t);
+    assert!((target.position_ms - host_pos).abs() <= 20, "{} vs {host_pos}", target.position_ms);
 }
