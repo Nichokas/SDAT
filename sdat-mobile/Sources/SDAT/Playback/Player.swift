@@ -35,7 +35,14 @@ final class Player: LivePlaybackPort {
     /// How long a paused player keeps the audio session (and the background audio grant).
     private static let idleRelease: Duration = .seconds(10 * 60)
     /// Fetching the current track's stream.
-    private(set) var loading = false
+    private(set) var loading = false {
+        // The engine is usually still buffering when the fetch ends; carry the spinner over without a gap.
+        didSet { if oldValue, !loading { syncBuffering(debounced: false) } }
+    }
+    /// The engine waits for data while playback is wanted: after a start, a seek or a stall.
+    private(set) var buffering = false
+    /// Playback is wanted but not audible yet: the UI shows a spinner, the system controls a still clock.
+    var waiting: Bool { loading || buffering }
     private(set) var position: Double = 0
     private(set) var duration: Double = 0
     private(set) var loaded: Source? {
@@ -90,6 +97,8 @@ final class Player: LivePlaybackPort {
     @ObservationIgnored private var failureWatch: AnyCancellable?
     @ObservationIgnored private var refetched: (id: String, at: Date)?
     @ObservationIgnored private var itemObserver: AnyCancellable?
+    @ObservationIgnored private var statusObserver: AnyCancellable?
+    @ObservationIgnored private var bufferingTask: Task<Void, Never>?
     private var startedAt: Date?
     private var listened: Double = 0
     private var scrobbled = false
@@ -1443,6 +1452,9 @@ final class Player: LivePlaybackPort {
         itemObserver = player.publisher(for: \.currentItem).receive(on: DispatchQueue.main).sink { [weak self] item in
             MainActor.assumeIsolated { self?.engineMoved(to: item) }
         }
+        statusObserver = player.publisher(for: \.timeControlStatus).receive(on: DispatchQueue.main).sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.syncBuffering(debounced: true) }
+        }
         rateObserver = NotificationCenter.default.addObserver(forName: AVPlayer.rateDidChangeNotification,
                                                               object: player, queue: .main) { [weak self, weak player] n in
             let reason = n.userInfo?[AVPlayer.rateDidChangeReasonKey] as? AVPlayer.RateDidChangeReason
@@ -1456,10 +1468,35 @@ final class Player: LivePlaybackPort {
         }
     }
 
+    private var engineWaiting: Bool {
+        avPlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate && avPlayer.reasonForWaitingToPlay != .noItemToPlay
+    }
+
+    /// Short waits, such as a seek within the buffer, show no spinner, so it does not flash.
+    private func syncBuffering(debounced: Bool) {
+        bufferingTask?.cancel()
+        bufferingTask = nil
+        guard engineWaiting, !loading else { return setBuffering(false) }
+        guard debounced else { return setBuffering(true) }
+        bufferingTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, let self, self.engineWaiting, !self.loading else { return }
+            self.setBuffering(true)
+        }
+    }
+
+    private func setBuffering(_ on: Bool) {
+        guard on != buffering else { return }
+        buffering = on
+        tick()
+        publishNowPlaying()
+    }
+
     private func recoverMediaServices() {
         let resumeAt = liveEngine.loadResumeAt ?? position
         if let timeObserver { avPlayer.removeTimeObserver(timeObserver) }
         itemObserver?.cancel()
+        statusObserver?.cancel()
         if let rateObserver { NotificationCenter.default.removeObserver(rateObserver) }
         discardPlayback()
         avPlayer = AVQueuePlayer()
@@ -1603,6 +1640,10 @@ final class Player: LivePlaybackPort {
         if let id = current?.id, Favs.shared.known(id) == nil {
             Task { await Favs.shared.check(id); syncRemote() }
         }
+        publishNowPlaying()
+    }
+
+    private func publishNowPlaying() {
         guard let t = current else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             return
@@ -1613,7 +1654,7 @@ final class Player: LivePlaybackPort {
             MPMediaItemPropertyAlbumTitle: t.album?.title ?? "",
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying && !loading ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying && !waiting ? 1.0 : 0.0,
         ]
         if let artwork { info[MPMediaItemPropertyArtwork] = artwork }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
