@@ -18,6 +18,15 @@
       "category": "entertainment",
       "versions": [
         {
+          "version": "3.4.0",
+          "buildVersion": "31",
+          "date": "2026-12-05T10:17:27Z",
+          "localizedDescription": "## What's Changed\n* Cut redundant requests, disk I/O, and idle polling across SDAT by @Nichokas in https://github.com/Nichokas/SDAT/pull/355\n* Make Listen Together shrug off coverage drops: faster rejoin, no lost guest actions by @Nichokas in https://github.com/Nichokas/SDAT/pull/356\n\n\n**Full Changelog**: https://github.com/Nichokas/SDAT/compare/v3.3.1...v3.4.0",
+          "downloadURL": "https://github.com/Nichokas/SDAT/releases/download/v3.4.0/SDAT-v3.4.0-unsigned.ipa",
+          "size": 13327474,
+          "minOSVersion": "26.0"
+        },
+        {
           "version": "3.3.1",
           "buildVersion": "30",
           "date": "2026-12-03T18:50:22Z",
@@ -261,11 +270,11 @@
           "minOSVersion": "26.0"
         }
       ],
-      "version": "3.3.1",
-      "versionDate": "2026-12-03T18:50:22Z",
-      "versionDescription": "## What's Changed\n* Create, edit, reorder and delete playlists in the apps by @Nichokas in https://github.com/Nichokas/SDAT/pull/350\n* Sort the collection and playlists, and filter favourite songs by genre by @Nichokas in https://github.com/Nichokas/SDAT/pull/351\n* Allow reordering mobile playlists with exactly 5,000 songs by @Nichokas in https://github.com/Nichokas/SDAT/pull/352\n* Show offline services as plain warning lights without the slash by @Nichokas in https://github.com/Nichokas/SDAT/pull/353\n* Prefer hybrid post-quantum TLS for API requests and Listen Together by @Nichokas in https://github.com/Nichokas/SDAT/pull/354\n\n\n**Full Changelog**: https://github.com/Nichokas/SDAT/compare/v3.3.0...v3.3.1",
-      "downloadURL": "https://github.com/Nichokas/SDAT/releases/download/v3.3.1/SDAT-v3.3.1-unsigned.ipa",
-      "size": 13262352
+      "version": "3.4.0",
+      "versionDate": "2026-12-05T10:17:27Z",
+      "versionDescription": "## What's Changed\n* Cut redundant requests, disk I/O, and idle polling across SDAT by @Nichokas in https://github.com/Nichokas/SDAT/pull/355\n* Make Listen Together shrug off coverage drops: faster rejoin, no lost guest actions by @Nichokas in https://github.com/Nichokas/SDAT/pull/356\n\n\n**Full Changelog**: https://github.com/Nichokas/SDAT/compare/v3.3.1...v3.4.0",
+      "downloadURL": "https://github.com/Nichokas/SDAT/releases/download/v3.4.0/SDAT-v3.4.0-unsigned.ipa",
+      "size": 13327474
     }
   ],
   "news": []
