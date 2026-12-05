@@ -1270,6 +1270,70 @@ mod tests {
         assert!(!connection_went_silent(11 * s + HOST_QUIET_NS, 12 * s, Some(11 * s)));
     }
 
+    fn guest_lists(rec: &Rec) -> Vec<usize> {
+        rec.0.lock().unwrap().iter().filter_map(|e| if let LiveEvent::Guests(g) = e { Some(g.len()) } else { None }).collect()
+    }
+
+    #[test]
+    #[ignore = "experiment"]
+    fn exp_net_hints_during_join() {
+        let cfg = NetConfig::default();
+        let hl = Arc::new(Rec::default());
+        let host = LiveHost::start("Host".into(), &cfg, hl.clone()).unwrap();
+        let gl = Arc::new(Rec::default());
+        let t0 = std::time::Instant::now();
+        let guest = Arc::new(LiveGuest::join(&host.ticket_url(), "Guest".into(), &cfg, gl.clone()).unwrap());
+        let g2 = guest.clone();
+        let hammer = std::thread::spawn(move || {
+            for _ in 0..160 {
+                g2.network_change();
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        });
+        let mut joined_at = None;
+        for _ in 0..300 {
+            std::thread::sleep(Duration::from_millis(50));
+            if joined_at.is_none() && gl.0.lock().unwrap().iter().any(|e| matches!(e, LiveEvent::Guest(GuestEvent::Joined { .. }))) {
+                joined_at = Some(t0.elapsed());
+            }
+        }
+        hammer.join().unwrap();
+        eprintln!("joined after {joined_at:?}; host lists {:?}; guest reconnecting events {}", guest_lists(&hl), gl.0.lock().unwrap().iter().filter(|e| **e == LiveEvent::Reconnecting).count());
+    }
+
+    #[test]
+    #[ignore = "experiment"]
+    fn exp_vanished_guest() {
+        let cfg = NetConfig::default();
+        let hl = Arc::new(Rec::default());
+        let host = LiveHost::start("Host".into(), &cfg, hl.clone()).unwrap();
+        let addr: EndpointAddr = serde_json::from_str(&host.ticket.addr).unwrap();
+        let secret = host.state.lock().unwrap().secret.clone();
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let held = rt.block_on(async {
+            let ep = bind(&cfg, Vec::new()).await.unwrap();
+            let conn = ep.connect(addr, ALPN).await.unwrap();
+            let (mut send, recv) = conn.open_bi().await.unwrap();
+            write_msg(&mut send, &Msg::Hello { proto: PROTO_VERSION, secret, name: "G".into() }).await.unwrap();
+            (ep, conn, send, recv)
+        });
+        for _ in 0..100 {
+            std::thread::sleep(Duration::from_millis(50));
+            if guest_lists(&hl) == [1] { break; }
+        }
+        assert_eq!(guest_lists(&hl), [1]);
+        std::mem::forget(held);
+        rt.shutdown_background();
+        let t0 = std::time::Instant::now();
+        let mut unreachable_at = None;
+        while t0.elapsed() < Duration::from_secs(90) {
+            std::thread::sleep(Duration::from_millis(100));
+            if unreachable_at.is_none() && host.peers_unreachable() { unreachable_at = Some(t0.elapsed()); }
+            if guest_lists(&hl).len() > 1 { break; }
+        }
+        eprintln!("unreachable after {unreachable_at:?}; guest list changed after {:?}: {:?}", t0.elapsed(), guest_lists(&hl));
+    }
+
     /// Real iroh connection between two endpoints on this machine. Needs
     /// network (relays / address lookup), so it is ignored by default:
     /// `cargo test -p tonearm-core --features live-net -- --ignored live_loopback`
