@@ -78,7 +78,9 @@ pub enum Refusal {
 #[derive(Debug, Clone)]
 struct PendingSeek {
     position_ms: i64,
-    /// The song it was meant for: the host applies a seek to whatever plays.
+    /// The queue entry and song it was meant for: the host applies a seek to
+    /// whatever plays.
+    item_id: Option<String>,
     track_id: Option<String>,
     first_ns: i64,
     last_ns: i64,
@@ -211,8 +213,8 @@ impl GuestSession {
         self.check(&cmd, now_ns)?;
         if let GuestCommand::Seek { position_ms } = cmd {
             let first_ns = self.pending_seek.as_ref().map_or(now_ns, |p| p.first_ns);
-            let track_id = self.anchor.as_ref().and_then(|a| a.track_id.clone());
-            self.pending_seek = Some(PendingSeek { position_ms, track_id, first_ns, last_ns: now_ns });
+            let (item_id, track_id) = self.anchor.as_ref().map_or((None, None), |a| (a.item_id.clone(), a.track_id.clone()));
+            self.pending_seek = Some(PendingSeek { position_ms, item_id, track_id, first_ns, last_ns: now_ns });
             return Ok(None);
         }
         self.charge(now_ns)?;
@@ -253,7 +255,8 @@ impl GuestSession {
     /// Over the budget it stays held; any other refusal drops it.
     fn flush_seek(&mut self, now_ns: i64) -> Option<Msg> {
         let p = self.pending_seek.as_ref()?;
-        if self.anchor.as_ref().and_then(|a| a.track_id.as_ref()) != p.track_id.as_ref() {
+        let playing = self.anchor.as_ref().map(|a| (a.item_id.as_ref(), a.track_id.as_ref()));
+        if playing.unwrap_or((None, None)) != (p.item_id.as_ref(), p.track_id.as_ref()) {
             self.pending_seek = None;
             return None;
         }

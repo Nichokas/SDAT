@@ -923,7 +923,13 @@ fn held_seek_never_lands_on_another_song() {
     let o = w.host.set_playback(Some("i2".into()), Some("2".into()), 0, true, t + MS);
     w.deliver(o, t + MS);
     assert!(seeks_sent(&mut w, t + SEEK_MAX_HOLD_NS).is_empty());
-    // Same song: still sent.
+    // Another entry of the same song starts (queued twice).
+    let t = t + 2 * SEEK_MAX_HOLD_NS;
+    assert_eq!(w.guest.command(GuestCommand::Seek { position_ms: 90_000 }, t), Ok(None));
+    let o = w.host.set_playback(Some("i3".into()), Some("2".into()), 0, true, t + MS);
+    w.deliver(o, t + MS);
+    assert!(seeks_sent(&mut w, t + SEEK_MAX_HOLD_NS).is_empty());
+    // Same entry: still sent.
     let t = t + 2 * SEEK_MAX_HOLD_NS;
     assert_eq!(w.guest.command(GuestCommand::Seek { position_ms: 30_000 }, t), Ok(None));
     assert_eq!(seeks_sent(&mut w, t + SEEK_SETTLE_NS), vec![30_000]);
