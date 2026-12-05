@@ -29,6 +29,7 @@ import uniffi.tonearm_ffi.LiveGuestLink
 import uniffi.tonearm_ffi.LiveHost
 import uniffi.tonearm_ffi.LiveObserver
 import uniffi.tonearm_ffi.LivePlayNextObserver
+import uniffi.tonearm_ffi.LiveSendOutcome
 import uniffi.tonearm_ffi.LiveTrackDuration
 import uniffi.tonearm_ffi.LiveUpdate
 import uniffi.tonearm_ffi.Track
@@ -419,7 +420,12 @@ object Live {
     private fun route(cmd: LiveCommand): Boolean {
         val g = guest ?: return false
         if (!guestControl) return refuse()
-        if (!g.sendCommand(cmd)) Chrome.flash("Couldn't reach the host")
+        when (g.sendCommand(cmd)) {
+            LiveSendOutcome.SENT, LiveSendOutcome.INVALID -> {}
+            LiveSendOutcome.UNREACHABLE -> Chrome.flash("Couldn't reach the host")
+            LiveSendOutcome.NOT_ALLOWED -> refuse()
+            LiveSendOutcome.BUSY -> Chrome.flash("Too many requests, try again in a moment")
+        }
         return true
     }
 
@@ -514,7 +520,7 @@ object Live {
         return true
     }
 
-    /** Sends queue requests in order; when the command budget refuses one it retries for about 10 s of reachable host. */
+    /** Sends queue requests in order; when the command budget refuses one it waits for room, an unreachable host gets about 10 s. */
     private fun pumpOutbox() {
         if (outboxJob != null) return
         val s = session ?: return
@@ -528,16 +534,27 @@ object Live {
                     delay(500)
                     continue
                 }
-                val accepted = if (next) g.sendPlayNext(ids) else g.sendCommand(LiveCommand.Enqueue(ids))
-                if (accepted) {
-                    outbox.removeFirst()
-                    failures = 0
-                    continue
-                }
-                if (++failures >= OUTBOX_RETRIES) {
-                    outbox.clear()
-                    Chrome.flash("Couldn't reach the host")
-                    break
+                when (if (next) g.sendPlayNext(ids) else g.sendCommand(LiveCommand.Enqueue(ids))) {
+                    LiveSendOutcome.SENT -> {
+                        outbox.removeFirst()
+                        failures = 0
+                        continue
+                    }
+                    LiveSendOutcome.INVALID -> {
+                        outbox.removeFirst()
+                        continue
+                    }
+                    LiveSendOutcome.NOT_ALLOWED -> {
+                        outbox.clear()
+                        refuse()
+                        break
+                    }
+                    LiveSendOutcome.BUSY -> {}
+                    LiveSendOutcome.UNREACHABLE -> if (++failures >= OUTBOX_RETRIES) {
+                        outbox.clear()
+                        Chrome.flash("Couldn't reach the host")
+                        break
+                    }
                 }
                 delay(500)
             }

@@ -107,6 +107,8 @@ final class Player: LivePlaybackPort {
     private init() {
         configureSession()
         configureRemote()
+        // After init: Live.shared itself holds Player.shared.
+        Task { @MainActor [weak self] in self?.followLiveLock() }
         network.pathUpdateHandler = { [weak self] _ in
             Task { @MainActor in
                 Live.shared.networkChanged()
@@ -1624,9 +1626,28 @@ final class Player: LivePlaybackPort {
         }
     }
 
-    /// Like state shown by the system controls.
+    /// Greys out the system transport while Listen Together's offline lock holds the app's own.
+    private func followLiveLock() {
+        withObservationTracking {
+            _ = (Live.shared.peerOffline, Live.shared.isGuest)
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.syncRemote()
+                self?.followLiveLock()
+            }
+        }
+    }
+
+    /// Like state and Listen Together lock shown by the system controls.
     private func syncRemote() {
         let c = MPRemoteCommandCenter.shared()
+        // Only the offline lock: a guest without control may still resume a
+        // system-paused player locally.
+        let locked = Live.shared.peerOffline
+        for cmd in [c.playCommand, c.pauseCommand, c.togglePlayPauseCommand, c.nextTrackCommand, c.changePlaybackPositionCommand] {
+            cmd.isEnabled = !locked
+        }
+        c.previousTrackCommand.isEnabled = !locked && !Live.shared.isGuest
         let fav = current.flatMap { Favs.shared.known($0.id) } ?? false
         c.likeCommand.isEnabled = current != nil
         c.likeCommand.isActive = fav

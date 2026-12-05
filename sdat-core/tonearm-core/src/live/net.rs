@@ -20,7 +20,7 @@ use tokio::sync::mpsc;
 use super::drift::Correction;
 use super::proto::{self, EndReason, GuestCommand, Msg, RejectReason};
 use super::queue::QueueItem;
-use super::session::{GuestEvent, GuestInfo, GuestLink, GuestLinkInfo, GuestPhase, GuestSession, HostCommand, HostSession, Target, To};
+use super::session::{GuestEvent, GuestInfo, GuestLink, GuestLinkInfo, GuestPhase, GuestSession, HostCommand, HostSession, Refusal, Target, To};
 use super::ticket::Ticket;
 use super::{ALPN, HOST_QUIET_NS, PROTO_VERSION, SILENT_RECONNECT_NS, mono_now_ns};
 
@@ -656,7 +656,7 @@ impl LiveGuest {
                 (state.clone(), tx.clone(), stop.clone(), listener.clone(), path.clone(), endpoint.clone());
             runtime().spawn(async move {
                 let Ok(ep) = bind(&cfg, Vec::new()).await else {
-                    listener.on_event(LiveEvent::Guest(GuestEvent::Ended(EndReason::HostLost)));
+                    listener.on_event(LiveEvent::Guest(GuestEvent::Ended(EndReason::Unreachable)));
                     return;
                 };
                 *endpoint.lock().unwrap_or_else(PoisonError::into_inner) = Some(ep.clone());
@@ -793,14 +793,16 @@ impl LiveGuest {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).guest_control()
     }
 
-    /// Asks the host for a playback change. `false` when it was not sent
-    /// (not connected, not allowed, malformed, or over the per-guest budget,
-    /// which also bounds the outgoing queue).
-    pub fn send_command(&self, cmd: GuestCommand) -> bool {
+    /// Asks the host for a playback change. The per-guest budget also bounds
+    /// the outgoing queue. A seek goes out once seeking settles, replaced by
+    /// any newer one before that.
+    pub fn send_command(&self, cmd: GuestCommand) -> Result<(), Refusal> {
         // Without a stream the command is not charged to the budget.
-        let Some(tx) = self.tx.lock().unwrap_or_else(PoisonError::into_inner).clone() else { return false };
-        let Some(m) = self.state.lock().unwrap_or_else(PoisonError::into_inner).command(cmd, mono_now_ns()) else { return false };
-        tx.send(m).is_ok()
+        let tx = self.tx.lock().unwrap_or_else(PoisonError::into_inner).clone().ok_or(Refusal::Unreachable)?;
+        match self.state.lock().unwrap_or_else(PoisonError::into_inner).command(cmd, mono_now_ns())? {
+            Some(m) => tx.send(m).map_err(|_e| Refusal::Unreachable),
+            None => Ok(()),
+        }
     }
 
     /// Whether the host places our Play Next after the playing track; when
@@ -814,11 +816,11 @@ impl LiveGuest {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).host_supports_seek()
     }
 
-    /// Asks the host to play `track_ids` next; `false` if it was not sent.
-    pub fn send_play_next(&self, track_ids: Vec<String>) -> bool {
-        let Some(tx) = self.tx.lock().unwrap_or_else(PoisonError::into_inner).clone() else { return false };
-        let Some(m) = self.state.lock().unwrap_or_else(PoisonError::into_inner).play_next(track_ids, mono_now_ns()) else { return false };
-        tx.send(m).is_ok()
+    /// Asks the host to play `track_ids` next.
+    pub fn send_play_next(&self, track_ids: Vec<String>) -> Result<(), Refusal> {
+        let tx = self.tx.lock().unwrap_or_else(PoisonError::into_inner).clone().ok_or(Refusal::Unreachable)?;
+        let m = self.state.lock().unwrap_or_else(PoisonError::into_inner).play_next(track_ids, mono_now_ns())?;
+        tx.send(m).map_err(|_e| Refusal::Unreachable)
     }
 
     pub fn reject_reason(&self) -> Option<RejectReason> {
