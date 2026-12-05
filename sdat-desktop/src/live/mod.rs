@@ -173,7 +173,12 @@ fn on_event(ev: &LiveEvent) {
             apply_guest_command(c);
             return;
         }
-        LiveEvent::Guest(GuestEvent::ControlChanged(allowed)) if guest().is_some() => guest_control().set(*allowed),
+        LiveEvent::Guest(GuestEvent::ControlChanged(allowed)) if guest().is_some() => {
+            if !allowed {
+                OUTBOX.with(|o| drop(std::mem::take(&mut *o.borrow_mut())));
+            }
+            guest_control().set(*allowed);
+        }
         LiveEvent::PeersUnreachable(unreachable) if host().is_some() => {
             PEERS_UNREACHABLE.with(|p| p.set(*unreachable));
             refresh_peer_offline();
@@ -193,6 +198,7 @@ fn on_event(ev: &LiveEvent) {
     if guest().is_some() {
         if matches!(ev, LiveEvent::Guest(GuestEvent::Joined { .. })) {
             UPCOMING_FAILED_AT.with(|t| t.set(None));
+            LOADS.with(|l| l.borrow_mut().forget_failure());
         }
         if matches!(ev, LiveEvent::Guest(GuestEvent::Joined { .. } | GuestEvent::QueueChanged | GuestEvent::PlaybackChanged)) {
             refresh_upcoming_metadata();
@@ -218,6 +224,20 @@ pub fn init() {
         refresh_peer_offline();
         CONTINUE
     });
+}
+
+/// The OS reports a usable network, possibly a new one: Listen Together redials
+/// at once instead of waiting out a dial started on the old path, and a host
+/// track that failed to load while offline is tried again right away.
+pub fn network_changed() {
+    if let Some(h) = host() {
+        h.network_change();
+    }
+    if let Some(g) = guest() {
+        g.network_change();
+        LOADS.with(|l| l.borrow_mut().forget_failure());
+        guest_tick();
+    }
 }
 
 fn refresh_peer_offline() {
@@ -528,6 +548,11 @@ fn pump_outbox() {
     }
     glib::spawn_future_local(async {
         loop {
+            // A dead zone does not use up the retries: the requests wait for the reconnect.
+            if peer_offline().get() && guest().is_some() {
+                glib::timeout_future(OUTBOX_RETRY).await;
+                continue;
+            }
             let generation = current_generation();
             let g = guest();
             let step = OUTBOX.with(|o| {
@@ -1010,6 +1035,11 @@ impl LoadGate {
         let first = self.failed.as_ref().is_none_or(|(t, _)| t != track);
         self.failed = Some((track.to_string(), now));
         first
+    }
+    /// The network came back or the session rejoined: a track that failed
+    /// offline may load now, so it is not held back for [`RETRY_FAILED`].
+    pub fn forget_failure(&mut self) {
+        self.failed = None;
     }
     /// A load was dropped because the host moved on.
     pub fn abandon(&mut self, track: &str) {
@@ -1676,6 +1706,17 @@ mod tests {
         assert!(g.begin("1", now + RETRY_FAILED));
         assert!(!g.failed("1", now + RETRY_FAILED), "repeated failure is not reported again");
         assert!(g.begin("2", now), "other tracks are not blocked");
+    }
+
+    #[test]
+    fn track_that_failed_offline_loads_again_once_the_network_is_back() {
+        let now = Instant::now();
+        let mut g = LoadGate::default();
+        assert!(g.begin("1", now));
+        g.failed("1", now);
+        assert!(!g.begin("1", now + Duration::from_secs(1)), "backs off while offline");
+        g.forget_failure();
+        assert!(g.begin("1", now + Duration::from_secs(1)), "retried at once after the reconnect");
     }
 
     #[test]

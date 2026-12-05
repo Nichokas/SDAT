@@ -69,6 +69,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         Handoff.foreground = true
         Downloads.resumePending()
+        Live.onForeground()
     }
 
     // A rotation stops and starts the Activity; the device stays attached through it.

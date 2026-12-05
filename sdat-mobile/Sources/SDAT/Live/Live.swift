@@ -122,10 +122,19 @@ final class Live {
         }
     }
 
+    /// Back from the background: sockets the OS reclaimed while suspended are
+    /// rebuilt now instead of after a timeout.
+    func foregrounded() {
+        host?.networkChange()
+        guest?.networkChange()
+    }
+
     func networkChanged() {
         host?.networkChange()
         guest?.networkChange()
         failedResolve = nil
+        // A stream that failed offline loads again now instead of after `reloadInterval`.
+        loaded = nil
         upNextFailedAt = nil
         refreshUpNext()
         resumeDeferredWork()
@@ -201,7 +210,7 @@ final class Live {
             peersUnreachable = unreachable
             resumeDeferredWork()
         case .joined(let name):
-            hostName = name; reconnecting = false; failedResolve = nil; upNextFailedAt = nil
+            hostName = name; reconnecting = false; failedResolve = nil; loaded = nil; upNextFailedAt = nil
             if mode == .joining { mode = .joined }
             refreshUpNext()
             guestTick()
@@ -466,6 +475,11 @@ final class Live {
         let gen = generation
         outboxTask = Task {
             while let chunk = outbox.first, gen == generation, let guest, guestControl {
+                // A dead zone does not use up the retries: the requests wait for the reconnect.
+                if peerOffline {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    continue
+                }
                 let accepted = chunk.next ? guest.sendPlayNext(trackIds: chunk.ids) : guest.sendCommand(command: .enqueue(trackIds: chunk.ids))
                 if accepted {
                     outbox.removeFirst(); outboxFailures = 0

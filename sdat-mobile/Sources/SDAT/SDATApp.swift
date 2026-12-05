@@ -78,7 +78,10 @@ struct SDATApp: App {
         .onChange(of: phase) { _, p in
             handoff.foreground = p != .background
             if p != .active { Player.shared.persist() }
-            else if session.signedIn { Downloads.shared.resumePending() }
+            else {
+                Live.shared.foregrounded()
+                if session.signedIn { Downloads.shared.resumePending() }
+            }
         }
     }
 }

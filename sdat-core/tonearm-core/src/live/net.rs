@@ -216,8 +216,11 @@ impl Outbox {
         let (tx, rx) = mpsc::channel(OUT_BUFFER);
         (Self { tx, kicked: Arc::default() }, rx)
     }
+    /// A full queue (guest stopped reading) or a closed one (the writer hit a
+    /// dead stream) disconnects the guest, so it reconnects instead of
+    /// silently missing every update.
     fn send(&self, m: Msg) {
-        if let Err(mpsc::error::TrySendError::Full(_)) = self.tx.try_send(m) {
+        if self.tx.try_send(m).is_err() {
             self.kicked.trigger();
         }
     }
@@ -483,7 +486,11 @@ impl GuestConn {
         // Broadcasts reach a connection only once its Hello is accepted.
         if !self.registered && outs.iter().any(|o| matches!(o.msg, Msg::Welcome { .. })) {
             self.registered = true;
-            peers.lock().unwrap_or_else(PoisonError::into_inner).insert(self.peer.clone(), (self.token, self.tx.clone()));
+            // The guest's previous connection (a path lost in a tunnel) would
+            // otherwise linger until QUIC's idle timeout.
+            if let Some((_, old)) = peers.lock().unwrap_or_else(PoisonError::into_inner).insert(self.peer.clone(), (self.token, self.tx.clone())) {
+                old.kicked.trigger();
+            }
         }
         route_from(peers, outs, (!self.registered).then_some((self.peer.as_str(), &self.tx)));
         s.take_commands()
@@ -692,11 +699,14 @@ impl LiveGuest {
                             }
                         };
                         first = false;
-                        immediate_retry = true;
+                        let heard_before = state.lock().unwrap_or_else(PoisonError::into_inner).last_heard_ns();
                         tokio::select! {
                             () = run_guest_conn(send, recv, hello, &state, &tx, &listener, &stop, &mut net_rx) => {}
                             () = watch_path(&conn, &path) => {}
                         }
+                        // Redial at once after a connection that worked; one the
+                        // host closed without a word backs off like a failed dial.
+                        immediate_retry = state.lock().unwrap_or_else(PoisonError::into_inner).last_heard_ns() > heard_before;
                         *path.lock().unwrap_or_else(PoisonError::into_inner) = None;
                         conn.close(0u32.into(), b"bye");
                     }
@@ -1035,6 +1045,14 @@ mod tests {
     }
 
     #[test]
+    fn guest_whose_writer_died_is_kicked() {
+        let (out, rx) = Outbox::new();
+        drop(rx);
+        out.send(Msg::Bye);
+        assert!(out.kicked.is_set(), "a dead outbound stream disconnects the guest so it reconnects");
+    }
+
+    #[test]
     fn stale_connection_does_not_remove_newer_one() {
         let peers: Peers = Arc::default();
         peers.lock().unwrap().insert("g".into(), (1, sender()));
@@ -1221,6 +1239,8 @@ mod tests {
         conn2.on_message(&state, &peers, hello(&secret), RESYNC_MIN_NS);
         assert!(conn2.registered);
         assert!(matches!(rx2.try_recv(), Ok(Msg::Welcome { .. })));
+        assert!(conn1.tx.kicked.is_set(), "the superseded connection is closed instead of lingering");
+        assert!(!conn2.tx.kicked.is_set());
 
         // A buffered Bye on the stale connection must be ignored and keep conn2's guest intact.
         conn1.on_message(&state, &peers, Msg::Bye, RESYNC_MIN_NS + 10);
@@ -1276,6 +1296,11 @@ mod tests {
         assert_eq!(t.track_id.as_deref(), Some("2"));
         assert_eq!(guest.queue().len(), 3);
         assert!(hl.0.lock().unwrap().iter().any(|e| matches!(e, LiveEvent::Guests(g) if g.len() == 1)));
+        // A network change hint on a healthy link keeps the connection: heartbeats keep arriving.
+        guest.network_change();
+        std::thread::sleep(Duration::from_millis(u64::try_from(HOST_QUIET_NS / 1_000_000).unwrap() + 1_500));
+        assert!(!gl.0.lock().unwrap().contains(&LiveEvent::Reconnecting), "healthy link was dropped after a network change");
+        assert!(guest.target(0).is_some());
         host.end();
         std::thread::sleep(Duration::from_secs(2));
         assert!(gl.0.lock().unwrap().contains(&LiveEvent::Guest(GuestEvent::Ended(EndReason::HostEnded))));

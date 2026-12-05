@@ -169,6 +169,8 @@ internal class GuestFollower(
 
     fun onNetworkRestored() {
         failedResolve = null
+        // A stream that failed offline loads again now instead of after RELOAD_MS.
+        loaded = null
     }
 
     fun tick() {

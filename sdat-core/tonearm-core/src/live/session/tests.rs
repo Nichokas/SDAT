@@ -1459,6 +1459,18 @@ fn quiet_host_refuses_commands_instead_of_losing_them() {
 }
 
 #[test]
+fn commands_wait_for_the_welcome_after_a_reconnect() {
+    let mut w = World::new(0, MS);
+    let _ = w.host.set_guest_control(true);
+    w.join(100 * S);
+    let msgs = w.guest.on_reconnect(101 * S);
+    // The host ignores everything but Hello on the new connection until it welcomes it.
+    assert!(w.guest.command(GuestCommand::Next, 101 * S).is_none());
+    w.send_guest(msgs, 101 * S);
+    assert!(w.guest.command(GuestCommand::Next, 101 * S + 2 * MS).is_some());
+}
+
+#[test]
 fn guest_back_after_the_host_forgot_it_is_welcomed_again() {
     let mut w = World::new(0, MS);
     w.host.queue_op(OpKind::Replace { items: items(3) }).expect("replace");

@@ -131,10 +131,13 @@ impl GuestSession {
     }
 
     /// The message for a playback request, or `None` when it cannot be sent
-    /// (not joined, control not allowed, malformed, host quiet past
-    /// [`HOST_QUIET_NS`], or over the budget of [`CMD_BURST`] per [`CMD_WINDOW_NS`]).
+    /// (not joined, rejoining after a reconnect, control not allowed,
+    /// malformed, host quiet past [`HOST_QUIET_NS`], or over the budget of
+    /// [`CMD_BURST`] per [`CMD_WINDOW_NS`]).
     pub fn command(&mut self, cmd: GuestCommand, now_ns: i64) -> Option<Msg> {
-        if self.phase != GuestPhase::Joined || !self.guest_control || !valid_command(&cmd) || self.host_quiet(now_ns) {
+        // Until `Welcome` the host drops everything but `Hello` on the new connection.
+        let rejoining = self.hello_sent_ns.is_some();
+        if self.phase != GuestPhase::Joined || rejoining || !self.guest_control || !valid_command(&cmd) || self.host_quiet(now_ns) {
             return None;
         }
         while self.cmd_times.front().is_some_and(|t| now_ns - t >= CMD_WINDOW_NS) {

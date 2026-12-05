@@ -16,6 +16,7 @@ pub fn init() {
         // the next failed call sets them again.
         if available {
             tonearm_core::diag::reset_service_health();
+            crate::live::network_changed();
         }
         if online().get() != available {
             online().set(available);
