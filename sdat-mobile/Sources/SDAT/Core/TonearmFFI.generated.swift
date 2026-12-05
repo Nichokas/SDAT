@@ -2953,14 +2953,15 @@ public protocol LiveGuestProtocol: AnyObject, Sendable {
     func queueTrackIds()  -> [String]
     
     /**
-     * Asks the host for a playback change; `false` if it was not sent.
+     * Asks the host for a playback change. Seeks are coalesced: a burst
+     * (a scrubber) sends only the last position, once it settles.
      */
-    func sendCommand(command: LiveCommand)  -> Bool
+    func sendCommand(command: LiveCommand)  -> LiveSendOutcome
     
     /**
-     * Asks the host to play these tracks next; `false` if it was not sent.
+     * Asks the host to play these tracks next.
      */
-    func sendPlayNext(trackIds: [String])  -> Bool
+    func sendPlayNext(trackIds: [String])  -> LiveSendOutcome
     
     /**
      * Hears when the host allows or forbids guest control. Read
@@ -3176,10 +3177,11 @@ open func queueTrackIds() -> [String]  {
 }
     
     /**
-     * Asks the host for a playback change; `false` if it was not sent.
+     * Asks the host for a playback change. Seeks are coalesced: a burst
+     * (a scrubber) sends only the last position, once it settles.
      */
-open func sendCommand(command: LiveCommand) -> Bool  {
-    return try!  FfiConverterBool.lift(try! rustCall() {
+open func sendCommand(command: LiveCommand) -> LiveSendOutcome  {
+    return try!  FfiConverterTypeLiveSendOutcome_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_tonearm_ffi_fn_method_liveguest_send_command(
             self.uniffiCloneHandle(),
@@ -3189,10 +3191,10 @@ open func sendCommand(command: LiveCommand) -> Bool  {
 }
     
     /**
-     * Asks the host to play these tracks next; `false` if it was not sent.
+     * Asks the host to play these tracks next.
      */
-open func sendPlayNext(trackIds: [String]) -> Bool  {
-    return try!  FfiConverterBool.lift(try! rustCall() {
+open func sendPlayNext(trackIds: [String]) -> LiveSendOutcome  {
+    return try!  FfiConverterTypeLiveSendOutcome_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_tonearm_ffi_fn_method_liveguest_send_play_next(
             self.uniffiCloneHandle(),
@@ -11662,6 +11664,10 @@ public enum LiveEnd: Equatable, Hashable {
      * Lost contact with the host.
      */
     case hostLost
+    /**
+     * Never got in: the host is down or the invitation is stale.
+     */
+    case unreachable
     case left
     /**
      * Host refused: wrong or old invitation.
@@ -11697,13 +11703,15 @@ public struct FfiConverterTypeLiveEnd: FfiConverterRustBuffer {
         
         case 2: return .hostLost
         
-        case 3: return .left
+        case 3: return .unreachable
         
-        case 4: return .badInvite
+        case 4: return .left
         
-        case 5: return .incompatible
+        case 5: return .badInvite
         
-        case 6: return .full
+        case 6: return .incompatible
+        
+        case 7: return .full
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -11721,20 +11729,24 @@ public struct FfiConverterTypeLiveEnd: FfiConverterRustBuffer {
             writeInt(&buf, Int32(2))
         
         
-        case .left:
+        case .unreachable:
             writeInt(&buf, Int32(3))
         
         
-        case .badInvite:
+        case .left:
             writeInt(&buf, Int32(4))
         
         
-        case .incompatible:
+        case .badInvite:
             writeInt(&buf, Int32(5))
         
         
-        case .full:
+        case .incompatible:
             writeInt(&buf, Int32(6))
+        
+        
+        case .full:
+            writeInt(&buf, Int32(7))
         
         }
     }
@@ -11934,6 +11946,108 @@ public func FfiConverterTypeLivePath_lift(_ buf: RustBuffer) throws -> LivePath 
 #endif
 public func FfiConverterTypeLivePath_lower(_ value: LivePath) -> RustBuffer {
     return FfiConverterTypeLivePath.lower(value)
+}
+
+
+
+/**
+ * What became of a guest playback request.
+ */
+
+public enum LiveSendOutcome: Equatable, Hashable {
+    
+    /**
+     * Sent, or for a seek, sent once seeking settles.
+     */
+    case sent
+    /**
+     * The link to the host is down (or not up yet).
+     */
+    case unreachable
+    /**
+     * The host does not allow guest playback control.
+     */
+    case notAllowed
+    case invalid
+    /**
+     * Too many requests just now; room frees up within two seconds.
+     */
+    case busy
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LiveSendOutcome: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveSendOutcome: FfiConverterRustBuffer {
+    typealias SwiftType = LiveSendOutcome
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveSendOutcome {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .sent
+        
+        case 2: return .unreachable
+        
+        case 3: return .notAllowed
+        
+        case 4: return .invalid
+        
+        case 5: return .busy
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LiveSendOutcome, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .sent:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .unreachable:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .notAllowed:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .invalid:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .busy:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveSendOutcome_lift(_ buf: RustBuffer) throws -> LiveSendOutcome {
+    return try FfiConverterTypeLiveSendOutcome.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveSendOutcome_lower(_ value: LiveSendOutcome) -> RustBuffer {
+    return FfiConverterTypeLiveSendOutcome.lower(value)
 }
 
 
@@ -16251,10 +16365,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_method_liveguest_queue_track_ids() != 33492) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_method_liveguest_send_command() != 64956) {
+    if (uniffi_tonearm_ffi_checksum_method_liveguest_send_command() != 27485) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_method_liveguest_send_play_next() != 27619) {
+    if (uniffi_tonearm_ffi_checksum_method_liveguest_send_play_next() != 60586) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_liveguest_set_control_observer() != 13492) {

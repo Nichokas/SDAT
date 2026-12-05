@@ -5,7 +5,10 @@ use super::super::drift::{Correction, DriftController, HOST_JUMP_MS};
 use super::super::proto::{Anchor, EndReason, FEATURE_PLAY_NEXT, FEATURE_SEEK, GuestCommand, Msg, RejectReason};
 use super::super::queue::{GuestApply, GuestQueue, QueueItem};
 use super::super::{GUEST_RETRY_NS, HOST_QUIET_NS, JOIN_TIMEOUT_NS, MAX_QUEUE, PROTO_VERSION};
-use super::{BURST_INTERVAL_NS, BURST_PINGS, CMD_BURST, CMD_WINDOW_NS, GAP_TIMEOUT_NS, HELLO_RETRY_NS, PING_INTERVAL_NS, valid_command};
+use super::{
+    BURST_INTERVAL_NS, BURST_PINGS, CMD_BURST, CMD_WINDOW_NS, GAP_TIMEOUT_NS, HELLO_RETRY_NS, PING_INTERVAL_NS, SEEK_MAX_HOLD_NS, SEEK_SETTLE_NS,
+    valid_command,
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum GuestPhase {
@@ -56,6 +59,29 @@ pub struct GuestLink {
 /// or the app stopped checking).
 pub const DRIFT_FRESH_NS: i64 = 5_000_000_000;
 
+/// Why a playback request was not sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// Not joined, rejoining after a reconnect, no open stream, or the host
+    /// quiet past [`HOST_QUIET_NS`].
+    Unreachable,
+    /// The host does not allow guest playback commands.
+    NotAllowed,
+    /// Malformed (see [`valid_command`]).
+    Invalid,
+    /// Over the budget of [`CMD_BURST`] per [`CMD_WINDOW_NS`]; it frees up
+    /// within that window.
+    Busy,
+}
+
+/// A seek waiting for the scrubber to settle; a newer one replaces it.
+#[derive(Debug, Clone, Copy)]
+struct PendingSeek {
+    position_ms: i64,
+    first_ns: i64,
+    last_ns: i64,
+}
+
 /// Where the local player should be.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Target {
@@ -94,6 +120,9 @@ pub struct GuestSession {
     /// Our recent command times: the same budget as the host's, so honest
     /// commands are never dropped there and the outgoing queue stays small.
     cmd_times: std::collections::VecDeque<i64>,
+    /// Sent by [`Self::tick`] once the seeks stop for [`SEEK_SETTLE_NS`], so a
+    /// scrub gesture costs one command of the budget.
+    pending_seek: Option<PendingSeek>,
     /// The host advertised [`FEATURE_PLAY_NEXT`].
     host_play_next: bool,
     /// The host advertised [`FEATURE_SEEK`].
@@ -134,6 +163,7 @@ impl GuestSession {
             need_snapshot: false,
             guest_control: false,
             cmd_times: std::collections::VecDeque::new(),
+            pending_seek: None,
             host_play_next: false,
             host_seek: false,
             track_durations_ms: HashMap::new(),
@@ -173,24 +203,65 @@ impl GuestSession {
         self.guest_control
     }
 
-    /// The message for a playback request, or `None` when it cannot be sent
-    /// (not joined, rejoining after a reconnect, control not allowed,
-    /// malformed, host quiet past [`HOST_QUIET_NS`], or over the budget of
-    /// [`CMD_BURST`] per [`CMD_WINDOW_NS`]).
-    pub fn command(&mut self, cmd: GuestCommand, now_ns: i64) -> Option<Msg> {
+    /// The message for a playback request. A seek is held (`Ok(None)`) and
+    /// sent by [`Self::tick`] once seeking settles, with the latest position.
+    pub fn command(&mut self, cmd: GuestCommand, now_ns: i64) -> Result<Option<Msg>, Refusal> {
+        self.check(&cmd, now_ns)?;
+        if let GuestCommand::Seek { position_ms } = cmd {
+            let first_ns = self.pending_seek.map_or(now_ns, |p| p.first_ns);
+            self.pending_seek = Some(PendingSeek { position_ms, first_ns, last_ns: now_ns });
+            return Ok(None);
+        }
+        self.charge(now_ns)?;
+        Ok(Some(Msg::Command { cmd, next: false }))
+    }
+
+    fn check(&self, cmd: &GuestCommand, now_ns: i64) -> Result<(), Refusal> {
         // Until `Welcome` the host drops everything but `Hello` on the new connection.
         let rejoining = self.hello_sent_ns.is_some();
-        if self.phase != GuestPhase::Joined || rejoining || !self.guest_control || !valid_command(&cmd) || self.host_quiet(now_ns) {
-            return None;
+        if self.phase != GuestPhase::Joined || rejoining || self.host_quiet(now_ns) {
+            return Err(Refusal::Unreachable);
         }
+        if !self.guest_control {
+            return Err(Refusal::NotAllowed);
+        }
+        if !valid_command(cmd) {
+            return Err(Refusal::Invalid);
+        }
+        Ok(())
+    }
+
+    /// Takes one command from the budget.
+    fn charge(&mut self, now_ns: i64) -> Result<(), Refusal> {
         while self.cmd_times.front().is_some_and(|t| now_ns - t >= CMD_WINDOW_NS) {
             self.cmd_times.pop_front();
         }
         if self.cmd_times.len() >= CMD_BURST {
-            return None;
+            return Err(Refusal::Busy);
         }
         self.cmd_times.push_back(now_ns);
-        Some(Msg::Command { cmd, next: false })
+        Ok(())
+    }
+
+    /// The held seek once seeking settled (or was held [`SEEK_MAX_HOLD_NS`]).
+    /// Over the budget it stays held; any other refusal drops it.
+    fn flush_seek(&mut self, now_ns: i64) -> Option<Msg> {
+        let p = self.pending_seek?;
+        if now_ns - p.last_ns < SEEK_SETTLE_NS && now_ns - p.first_ns < SEEK_MAX_HOLD_NS {
+            return None;
+        }
+        let cmd = GuestCommand::Seek { position_ms: p.position_ms };
+        match self.check(&cmd, now_ns).and_then(|()| self.charge(now_ns)) {
+            Ok(()) => {
+                self.pending_seek = None;
+                Some(Msg::Command { cmd, next: false })
+            }
+            Err(Refusal::Busy) => None,
+            Err(_) => {
+                self.pending_seek = None;
+                None
+            }
+        }
     }
 
     /// Whether the host places guest Play Next after the playing track.
@@ -207,12 +278,11 @@ impl GuestSession {
     /// Play Next request for `track_ids`, with the same checks as
     /// [`Self::command`]. Hosts without [`FEATURE_PLAY_NEXT`] get a plain
     /// enqueue (the tracks are appended).
-    pub fn play_next(&mut self, track_ids: Vec<String>, now_ns: i64) -> Option<Msg> {
-        let next = self.host_play_next;
-        match self.command(GuestCommand::Enqueue { track_ids }, now_ns)? {
-            Msg::Command { cmd, .. } => Some(Msg::Command { cmd, next }),
-            m => Some(m),
-        }
+    pub fn play_next(&mut self, track_ids: Vec<String>, now_ns: i64) -> Result<Msg, Refusal> {
+        let cmd = GuestCommand::Enqueue { track_ids };
+        self.check(&cmd, now_ns)?;
+        self.charge(now_ns)?;
+        Ok(Msg::Command { cmd, next: self.host_play_next })
     }
 
     fn set_control(&mut self, allowed: bool, ev: &mut Vec<GuestEvent>) {
@@ -243,6 +313,8 @@ impl GuestSession {
         self.clock_unchecked = true;
         self.down_since_ns = None;
         self.reconnects = self.reconnects.saturating_add(1);
+        // A seek from before the drop would move everyone unexpectedly later.
+        self.pending_seek = None;
         self.hello_sent_ns = Some(now_ns);
         let mut v = vec![self.hello()];
         if self.queue.has_snapshot() {
@@ -486,7 +558,8 @@ impl GuestSession {
             return Vec::new();
         }
         if now_ns - self.last_heard_ns > self.timeout_ns() {
-            return self.ended(EndReason::HostLost);
+            let never_joined = self.phase == GuestPhase::Joining;
+            return self.ended(if never_joined { EndReason::Unreachable } else { EndReason::HostLost });
         }
         Vec::new()
     }
@@ -510,6 +583,7 @@ impl GuestSession {
             return (out, ev);
         }
         if self.phase == GuestPhase::Joined {
+            out.extend(self.flush_seek(now_ns));
             let interval = if self.pings_sent < BURST_PINGS || self.clock.offset().is_none() {
                 BURST_INTERVAL_NS
             } else {

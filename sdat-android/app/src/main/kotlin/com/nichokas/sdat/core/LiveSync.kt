@@ -57,6 +57,7 @@ internal fun controlsLocked(isGuest: Boolean, guestControl: Boolean, peerOffline
 internal fun endMessage(reason: LiveEnd) = when (reason) {
     LiveEnd.HOST_ENDED -> "The host ended the session."
     LiveEnd.HOST_LOST -> "Lost connection to the host. The session ended."
+    LiveEnd.UNREACHABLE -> "Couldn't reach the host. The session may have ended, or the invitation is out of date."
     LiveEnd.LEFT -> "You left the session."
     LiveEnd.BAD_INVITE -> "This invitation isn't valid."
     LiveEnd.INCOMPATIBLE -> "The host is using a different version of SDAT. Update both apps."

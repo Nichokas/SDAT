@@ -306,7 +306,7 @@ fn guest_commands_need_permission() {
     let mut w = World::new(0, MS);
     w.join(0);
     assert!(!w.guest.guest_control());
-    assert_eq!(w.guest.command(GuestCommand::Pause, S), None, "locked by default");
+    assert_eq!(w.guest.command(GuestCommand::Pause, S), Err(Refusal::NotAllowed), "locked by default");
     // A guest sending anyway is ignored and told it is locked.
     let r = w.host.on_message("g", Msg::Command { cmd: GuestCommand::Next, next: false }, S);
     assert_eq!(r, vec![to("g", Msg::Control { guest_control: false })]);
@@ -315,7 +315,7 @@ fn guest_commands_need_permission() {
     let o = w.host.set_guest_control(true);
     w.deliver(o, 2 * S);
     assert!(w.events.contains(&GuestEvent::ControlChanged(true)));
-    let m = w.guest.command(GuestCommand::Enqueue { track_ids: vec!["123".into()] }, 3 * S).unwrap();
+    let m = w.guest.command(GuestCommand::Enqueue { track_ids: vec!["123".into()] }, 3 * S).unwrap().unwrap();
     w.send_guest(vec![m], 3 * S);
     let cmds = w.host.take_commands();
     assert_eq!(cmds, vec![HostCommand { peer: "g".into(), name: "Guest".into(), cmd: GuestCommand::Enqueue { track_ids: vec!["123".into()] }, next: false }]);
@@ -338,7 +338,7 @@ fn play_next_needs_permission() {
     w.host.set_play_next(true);
     w.join(0);
     assert!(w.guest.host_supports_play_next());
-    assert_eq!(w.guest.play_next(ids(&["1"]), S), None, "locked by default");
+    assert_eq!(w.guest.play_next(ids(&["1"]), S), Err(Refusal::NotAllowed), "locked by default");
     let r = w.host.on_message("g", Msg::Command { cmd: GuestCommand::Enqueue { track_ids: ids(&["1"]) }, next: true }, S);
     assert_eq!(r, vec![to("g", Msg::Control { guest_control: false })]);
     assert!(w.host.take_commands().is_empty());
@@ -827,9 +827,100 @@ fn guest_limits_its_own_commands() {
     let mut w = World::new(0, MS);
     w.host.set_guest_control(true);
     w.join(0);
-    let sent = (0..100).filter(|i| w.guest.command(GuestCommand::Next, S + i * MS).is_some()).count();
+    let sent = (0..100).filter(|i| w.guest.command(GuestCommand::Next, S + i * MS).is_ok()).count();
     assert_eq!(sent, CMD_BURST);
-    assert!(w.guest.command(GuestCommand::Next, S + CMD_WINDOW_NS).is_some());
+    assert!(w.guest.command(GuestCommand::Next, S + CMD_WINDOW_NS).is_ok());
+}
+
+fn seeks_sent(w: &mut World, t: i64) -> Vec<i64> {
+    let (out, _) = w.guest.tick(t);
+    let seeks = out.iter().filter_map(|m| match m {
+        Msg::Command { cmd: GuestCommand::Seek { position_ms }, .. } => Some(*position_ms),
+        _ => None,
+    });
+    let seeks = seeks.collect();
+    w.send_guest(out, t);
+    seeks
+}
+
+#[test]
+fn scrub_burst_costs_one_command() {
+    let mut w = World::new(0, MS);
+    let _ = w.host.set_guest_control(true);
+    w.join(0);
+    let _ = w.host.take_commands();
+    // A system scrubber fires a burst of seeks in the same millisecond.
+    for p in [5_000, 4_000, 3_000, 2_000, 1_000, 0] {
+        assert_eq!(w.guest.command(GuestCommand::Seek { position_ms: p }, S), Ok(None));
+    }
+    assert!(seeks_sent(&mut w, S + SEEK_SETTLE_NS - MS).is_empty(), "held while seeking may continue");
+    assert_eq!(seeks_sent(&mut w, S + SEEK_SETTLE_NS), vec![0], "only the latest position goes out");
+    assert!(seeks_sent(&mut w, S + 2 * SEEK_SETTLE_NS).is_empty());
+    let cmds = w.host.take_commands();
+    assert_eq!(cmds.iter().map(|c| c.cmd.clone()).collect::<Vec<_>>(), vec![GuestCommand::Seek { position_ms: 0 }]);
+    // The rest of the budget is left for other commands.
+    let left = (0..CMD_BURST).filter(|_| w.guest.command(GuestCommand::Next, S + SEEK_SETTLE_NS + MS).is_ok()).count();
+    assert_eq!(left, CMD_BURST - 1);
+}
+
+#[test]
+fn continuous_seeking_is_sent_once_per_hold() {
+    let mut w = World::new(0, MS);
+    let _ = w.host.set_guest_control(true);
+    w.join(0);
+    let mut sent = Vec::new();
+    let mut t = S;
+    while t < S + 3 * SEEK_MAX_HOLD_NS {
+        assert_eq!(w.guest.command(GuestCommand::Seek { position_ms: t / MS }, t), Ok(None));
+        sent.extend(seeks_sent(&mut w, t));
+        t += 50 * MS;
+    }
+    assert_eq!(sent, vec![2_000, 3_050], "one per hold while the finger moves");
+    // Letting go sends where it stopped.
+    assert_eq!(seeks_sent(&mut w, t + SEEK_SETTLE_NS), vec![(t - 50 * MS) / MS]);
+}
+
+#[test]
+fn seek_over_budget_waits_for_room_instead_of_failing() {
+    let mut w = World::new(0, MS);
+    let _ = w.host.set_guest_control(true);
+    w.join(0);
+    for i in 0..CMD_BURST as i64 {
+        assert!(w.guest.command(GuestCommand::Next, S + i * MS).is_ok());
+    }
+    assert_eq!(w.guest.command(GuestCommand::Next, S + 10 * MS), Err(Refusal::Busy));
+    // The seek is accepted and sent once the budget has room.
+    assert_eq!(w.guest.command(GuestCommand::Seek { position_ms: 7_000 }, S + 10 * MS), Ok(None));
+    assert!(seeks_sent(&mut w, S + SEEK_MAX_HOLD_NS).is_empty());
+    assert_eq!(seeks_sent(&mut w, S + CMD_WINDOW_NS), vec![7_000]);
+}
+
+#[test]
+fn held_seek_is_dropped_by_a_reconnect() {
+    let mut w = World::new(0, MS);
+    let _ = w.host.set_guest_control(true);
+    w.join(0);
+    assert_eq!(w.guest.command(GuestCommand::Seek { position_ms: 7_000 }, S), Ok(None));
+    let msgs = w.guest.on_reconnect(S + MS);
+    w.send_guest(msgs, S + MS);
+    assert!(seeks_sent(&mut w, S + SEEK_MAX_HOLD_NS).is_empty());
+}
+
+#[test]
+fn refusals_say_why() {
+    let mut w = World::new(0, MS);
+    assert_eq!(w.guest.command(GuestCommand::Play, 0), Err(Refusal::Unreachable), "not joined yet");
+    w.join(0);
+    assert_eq!(w.guest.command(GuestCommand::Play, S), Err(Refusal::NotAllowed));
+    let o = w.host.set_guest_control(true);
+    w.deliver(o, S);
+    assert_eq!(w.guest.command(GuestCommand::Enqueue { track_ids: vec!["x".into()] }, S), Err(Refusal::Invalid));
+    for i in 0..CMD_BURST as i64 {
+        assert!(w.guest.command(GuestCommand::Play, S + i * MS).is_ok());
+    }
+    assert_eq!(w.guest.command(GuestCommand::Play, S + 10 * MS), Err(Refusal::Busy), "over budget, not unreachable");
+    assert_eq!(w.guest.play_next(vec!["1".into()], S + 10 * MS), Err(Refusal::Busy));
+    assert_eq!(w.guest.command(GuestCommand::Play, S + CMD_WINDOW_NS), Ok(Some(Msg::Command { cmd: GuestCommand::Play, next: false })));
 }
 
 #[test]
@@ -1100,8 +1191,8 @@ fn pre_join_heartbeats_do_not_prevent_host_timeout() {
     // One more tick past JOIN_TIMEOUT_NS ends cleanly despite the heartbeats.
     let (out, ev) = g.tick(JOIN_TIMEOUT_NS + MS);
     assert!(out.is_empty());
-    assert_eq!(ev, vec![GuestEvent::Ended(EndReason::HostLost)]);
-    assert_eq!(*g.phase(), GuestPhase::Ended(EndReason::HostLost));
+    assert_eq!(ev, vec![GuestEvent::Ended(EndReason::Unreachable)], "never joined, so nothing was lost");
+    assert_eq!(*g.phase(), GuestPhase::Ended(EndReason::Unreachable));
     assert!(g.tick(JOIN_TIMEOUT_NS + 2 * HELLO_RETRY_NS).0.is_empty());
 }
 
@@ -1254,7 +1345,7 @@ fn check_timeout_does_not_consume_hello_retry_timer() {
     let (out, ev) = g.tick(S + HELLO_RETRY_NS);
     assert!(ev.is_empty());
     assert!(out.iter().any(|m| matches!(m, Msg::Hello { .. })), "expected Hello retry, got {out:?}");
-    assert_eq!(g.check_timeout(JOIN_TIMEOUT_NS + MS), vec![GuestEvent::Ended(EndReason::HostLost)]);
+    assert_eq!(g.check_timeout(JOIN_TIMEOUT_NS + MS), vec![GuestEvent::Ended(EndReason::Unreachable)]);
 }
 
 #[test]
@@ -1450,13 +1541,13 @@ fn quiet_host_refuses_commands_instead_of_losing_them() {
     let _ = w.host.set_guest_control(true);
     w.join(100 * S);
     let heard = w.guest.last_heard_ns();
-    assert!(w.guest.command(GuestCommand::Pause, heard + HOST_QUIET_NS - MS).is_some());
+    assert!(w.guest.command(GuestCommand::Pause, heard + HOST_QUIET_NS - MS).is_ok());
     // The link went quiet: the app hears "not sent" instead of a command lost in a dead stream.
-    assert!(w.guest.command(GuestCommand::Pause, heard + HOST_QUIET_NS).is_none());
-    assert!(w.guest.play_next(vec!["1".into()], heard + HOST_QUIET_NS).is_none());
+    assert_eq!(w.guest.command(GuestCommand::Pause, heard + HOST_QUIET_NS), Err(Refusal::Unreachable));
+    assert_eq!(w.guest.play_next(vec!["1".into()], heard + HOST_QUIET_NS), Err(Refusal::Unreachable));
     // A heartbeat brings it back.
     let _ = w.guest.on_message(Msg::Heartbeat { host_mono_ns: heard + HOST_QUIET_NS + S }, heard + HOST_QUIET_NS + S);
-    assert!(w.guest.command(GuestCommand::Play, heard + HOST_QUIET_NS + S).is_some());
+    assert!(w.guest.command(GuestCommand::Play, heard + HOST_QUIET_NS + S).is_ok());
 }
 
 #[test]
@@ -1466,9 +1557,9 @@ fn commands_wait_for_the_welcome_after_a_reconnect() {
     w.join(100 * S);
     let msgs = w.guest.on_reconnect(101 * S);
     // The host ignores everything but Hello on the new connection until it welcomes it.
-    assert!(w.guest.command(GuestCommand::Next, 101 * S).is_none());
+    assert_eq!(w.guest.command(GuestCommand::Next, 101 * S), Err(Refusal::Unreachable));
     w.send_guest(msgs, 101 * S);
-    assert!(w.guest.command(GuestCommand::Next, 101 * S + 2 * MS).is_some());
+    assert!(w.guest.command(GuestCommand::Next, 101 * S + 2 * MS).is_ok());
 }
 
 #[test]

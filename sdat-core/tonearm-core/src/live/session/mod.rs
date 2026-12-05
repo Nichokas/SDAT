@@ -8,7 +8,7 @@ mod tests;
 
 use super::proto::{GuestCommand, Msg};
 
-pub use guest::{DRIFT_FRESH_NS, GuestEvent, GuestLink, GuestPhase, GuestSession, LinkState, Target};
+pub use guest::{DRIFT_FRESH_NS, GuestEvent, GuestLink, GuestPhase, GuestSession, LinkState, Refusal, Target};
 pub use host::HostSession;
 
 /// Guests per session in the MVP star topology.
@@ -46,6 +46,10 @@ pub const MAX_TRACK_ID_LEN: usize = 20;
 /// Per guest: at most [`CMD_BURST`] commands in any [`CMD_WINDOW_NS`].
 pub const CMD_BURST: usize = 5;
 pub const CMD_WINDOW_NS: i64 = 2_000_000_000;
+/// A guest seek is sent once no newer one came for this long (a scrubber
+/// fires many), or after [`SEEK_MAX_HOLD_NS`] of continuous seeking.
+pub const SEEK_SETTLE_NS: i64 = 250_000_000;
+pub const SEEK_MAX_HOLD_NS: i64 = 1_000_000_000;
 /// Accepted commands waiting for the app; older ones are dropped beyond this.
 pub const MAX_PENDING_CMDS: usize = 32;
 
