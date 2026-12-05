@@ -36,8 +36,19 @@ pub const HEARTBEAT_NS: i64 = 2_000_000_000;
 pub const SILENT_RECONNECT_NS: i64 = 5_000_000_000;
 /// Host considers a joined guest unreachable after this long without any message (> 2x guest ping interval).
 pub const PEER_SILENT_NS: i64 = 7_000_000_000;
+/// Guest: no host message for this long (1.5 heartbeats) means the link is probably down.
+///
+/// Commands are then refused instead of vanishing into a dead stream, and
+/// offline playback may move on to the next track.
+pub const HOST_QUIET_NS: i64 = 3_000_000_000;
 pub const JOIN_TIMEOUT_NS: i64 = 15_000_000_000;
+/// Host: how long a silent or dropped guest is kept (and counts as unreachable).
 pub const HOST_TIMEOUT_NS: i64 = 120_000_000_000;
+/// Guest: how long a joined guest keeps reconnecting before giving up.
+///
+/// Longer than [`HOST_TIMEOUT_NS`]: a guest back from a long dead zone is
+/// welcomed again (a fresh `Hello` after the host forgot it) and resyncs.
+pub const GUEST_RETRY_NS: i64 = 600_000_000_000;
 
 /// Random 128-bit id as 32 hex chars (queue entries, ops, sessions).
 pub fn new_id() -> String {

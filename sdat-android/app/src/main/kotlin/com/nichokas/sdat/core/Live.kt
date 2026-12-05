@@ -142,6 +142,12 @@ object Live {
         resumeDeferredWork()
     }
 
+    /** Back from the background: sockets the OS reclaimed while suspended are rebuilt now, not after a timeout. */
+    fun onForeground() {
+        host?.networkChange()
+        guest?.networkChange()
+    }
+
     internal fun resumeDeferredWork() {
         if (peerOffline) return
         if (hostEnqueue.isNotEmpty() && host?.guestControl() == true) pumpHostEnqueue()
@@ -500,7 +506,7 @@ object Live {
         return true
     }
 
-    /** Sends queue requests in order; when the command budget refuses one it retries for about 10 s. */
+    /** Sends queue requests in order; when the command budget refuses one it retries for about 10 s of reachable host. */
     private fun pumpOutbox() {
         if (outboxJob != null) return
         val s = session ?: return
@@ -509,6 +515,11 @@ object Live {
             while (true) {
                 val (ids, next) = outbox.firstOrNull() ?: break
                 val g = guest?.takeIf { guestControl } ?: break
+                // A dead zone does not use up the retries: the requests wait for the reconnect.
+                if (peerOffline) {
+                    delay(500)
+                    continue
+                }
                 val accepted = if (next) g.sendPlayNext(ids) else g.sendCommand(LiveCommand.Enqueue(ids))
                 if (accepted) {
                     outbox.removeFirst()

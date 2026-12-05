@@ -4,7 +4,7 @@ use super::super::clock::{ClockSync, Sample};
 use super::super::drift::{Correction, DriftController, HOST_JUMP_MS};
 use super::super::proto::{Anchor, EndReason, FEATURE_PLAY_NEXT, FEATURE_SEEK, GuestCommand, Msg, RejectReason};
 use super::super::queue::{GuestApply, GuestQueue, QueueItem};
-use super::super::{HOST_TIMEOUT_NS, JOIN_TIMEOUT_NS, MAX_QUEUE, PROTO_VERSION, SILENT_RECONNECT_NS};
+use super::super::{GUEST_RETRY_NS, HOST_QUIET_NS, JOIN_TIMEOUT_NS, MAX_QUEUE, PROTO_VERSION};
 use super::{BURST_INTERVAL_NS, BURST_PINGS, CMD_BURST, CMD_WINDOW_NS, GAP_TIMEOUT_NS, HELLO_RETRY_NS, PING_INTERVAL_NS, valid_command};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -71,9 +71,10 @@ pub struct GuestSession {
     /// Known track durations (ms), supplied by the client for offline
     /// dead-reckoning through the shared queue when the host goes unreachable.
     track_durations_ms: HashMap<String, i64>,
-    /// Last calibrated host-local offset for this host epoch, retained across
-    /// partial reconnects so offline dead-reckoning keeps working in tunnels.
-    last_clock_offset: Option<i64>,
+    /// No pong since the last reconnect: the kept clock estimate still
+    /// steers offline playback, but positions for the rejoined session wait
+    /// for one fresh sample (a device that slept has a shifted offset).
+    clock_unchecked: bool,
 }
 
 impl GuestSession {
@@ -101,7 +102,7 @@ impl GuestSession {
             host_play_next: false,
             host_seek: false,
             track_durations_ms: HashMap::new(),
-            last_clock_offset: None,
+            clock_unchecked: false,
         }
     }
 
@@ -135,10 +136,13 @@ impl GuestSession {
     }
 
     /// The message for a playback request, or `None` when it cannot be sent
-    /// (not joined, control not allowed, malformed, or over the budget of
+    /// (not joined, rejoining after a reconnect, control not allowed,
+    /// malformed, host quiet past [`HOST_QUIET_NS`], or over the budget of
     /// [`CMD_BURST`] per [`CMD_WINDOW_NS`]).
     pub fn command(&mut self, cmd: GuestCommand, now_ns: i64) -> Option<Msg> {
-        if self.phase != GuestPhase::Joined || !self.guest_control || !valid_command(&cmd) {
+        // Until `Welcome` the host drops everything but `Hello` on the new connection.
+        let rejoining = self.hello_sent_ns.is_some();
+        if self.phase != GuestPhase::Joined || rejoining || !self.guest_control || !valid_command(&cmd) || self.host_quiet(now_ns) {
             return None;
         }
         while self.cmd_times.front().is_some_and(|t| now_ns - t >= CMD_WINDOW_NS) {
@@ -185,17 +189,20 @@ impl GuestSession {
     }
 
     /// New connection to the same host (network change, app resumed): the
-    /// clock is re-measured and the queue caught up through `Resync`.
+    /// queue is caught up through `Resync` and a ping burst refreshes the
+    /// clock. The estimate itself is kept: the offset between two monotonic
+    /// clocks does not depend on the network path, and a real jump (device
+    /// sleep) still restarts it on the first pong.
     /// `last_heard_ns` is deliberately kept so repeatedly opening broken
     /// streams cannot extend the session timeout without a real host reply.
     pub fn on_reconnect(&mut self, now_ns: i64) -> Vec<Msg> {
         if matches!(self.phase, GuestPhase::Ended(_) | GuestPhase::Rejected(_)) {
             return Vec::new();
         }
-        self.clock.reset();
         self.drift.reset();
         self.pings_sent = 0;
         self.outstanding.clear();
+        self.clock_unchecked = true;
         self.hello_sent_ns = Some(now_ns);
         let mut v = vec![self.hello()];
         if self.queue.has_snapshot() {
@@ -313,8 +320,11 @@ impl GuestSession {
                 if self.anchor.as_ref().is_some_and(|a| a.epoch != anchor.epoch) {
                     self.queue = GuestQueue::new();
                     self.anchor = None;
-                    self.last_clock_offset = None;
+                    self.clock.reset();
                 }
+                // The snapshot below answers any request still pending from before a drop.
+                self.need_snapshot = false;
+                self.resync_sent_ns = None;
                 let before = self.queue.queue().version;
                 let r = self.queue.apply_snapshot(snapshot);
                 self.queue_result(r, before, now_ns, &mut out, &mut ev);
@@ -336,17 +346,16 @@ impl GuestSession {
             Msg::Pong { id, t0, t1, t2 } => {
                 if self.outstanding.remove(&id) == Some(t0) {
                     let was_calibrated = self.clock.offset().is_some();
-                    self.clock.add(Sample { t0, t1, t2, t3: now_ns });
-                    if let Some(off) = self.clock.offset() {
-                        self.last_clock_offset = Some(off);
+                    let was_usable = was_calibrated && !self.clock_unchecked;
+                    if self.clock.add(Sample { t0, t1, t2, t3: now_ns }) {
+                        self.clock_unchecked = false;
                     }
                     let now_calibrated = self.clock.offset().is_some();
                     if was_calibrated && !now_calibrated {
-                        // Clock jumped: invalidate the retained fallback offset and restart the burst.
-                        self.last_clock_offset = None;
+                        // Clock jumped: restart the burst.
                         self.pings_sent = u64::try_from(self.clock.sample_count()).unwrap_or(0);
                         self.last_ping_ns = now_ns.saturating_sub(BURST_INTERVAL_NS);
-                    } else if !was_calibrated && now_calibrated && self.anchor.is_some() {
+                    } else if !was_usable && now_calibrated && !self.clock_unchecked && self.anchor.is_some() {
                         ev.push(GuestEvent::PlaybackChanged);
                     }
                 }
@@ -401,7 +410,12 @@ impl GuestSession {
     }
 
     fn timeout_ns(&self) -> i64 {
-        if self.phase == GuestPhase::Joining { JOIN_TIMEOUT_NS } else { HOST_TIMEOUT_NS }
+        if self.phase == GuestPhase::Joining { JOIN_TIMEOUT_NS } else { GUEST_RETRY_NS }
+    }
+
+    /// No host message (heartbeats included) for [`HOST_QUIET_NS`]: the link is probably down.
+    fn host_quiet(&self, now_ns: i64) -> bool {
+        now_ns.saturating_sub(self.last_heard_ns) >= HOST_QUIET_NS
     }
 
     /// Checks only the host silence deadline without sending or mutating retry
@@ -489,17 +503,17 @@ impl GuestSession {
     /// and `AVPlayer` positions already are what is heard). `None` until the
     /// clock is calibrated.
     ///
-    /// While the host is silent past [`SILENT_RECONNECT_NS`] and playing,
-    /// advances through the shared queue using known track durations so cached
+    /// While the host is quiet past [`HOST_QUIET_NS`] and playing, advances
+    /// through the shared queue using known track durations so cached
     /// upcoming tracks keep playing in sync through tunnels.
     pub fn target(&self, now_ns: i64, latency_ms: i64) -> Option<Target> {
         let a = self.anchor.as_ref()?;
-        let silent = now_ns.saturating_sub(self.last_heard_ns) >= SILENT_RECONNECT_NS;
-        let host_now = self.clock.to_host(now_ns).or_else(|| {
-            silent.then(|| self.last_clock_offset.and_then(|o| now_ns.checked_add(o))).flatten()
-        })?;
+        if self.clock_unchecked && !self.host_quiet(now_ns) {
+            return None;
+        }
+        let host_now = self.clock.to_host(now_ns)?;
         let mut pos = a.position_at(host_now).saturating_add(if a.playing { latency_ms } else { 0 }).max(0);
-        if a.playing && silent {
+        if a.playing && self.host_quiet(now_ns) {
             let items = &self.queue.queue().items;
             let start = match a.item_id.as_deref() {
                 Some(id) => items.iter().position(|i| i.item_id == id),
