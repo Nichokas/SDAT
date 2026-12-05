@@ -885,6 +885,11 @@ int8_t uniffi_tonearm_ffi_fn_method_liveguest_send_play_next(uint64_t ptr, RustB
 void uniffi_tonearm_ffi_fn_method_liveguest_set_control_observer(uint64_t ptr, RustBuffer observer, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEGUEST_SET_READY_TRACKS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEGUEST_SET_READY_TRACKS
+void uniffi_tonearm_ffi_fn_method_liveguest_set_ready_tracks(uint64_t ptr, RustBuffer track_ids, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEGUEST_SET_SEEK_ONLY
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEGUEST_SET_SEEK_ONLY
 void uniffi_tonearm_ffi_fn_method_liveguest_set_seek_only(uint64_t ptr, int8_t on, RustCallStatus *_Nonnull out_status
@@ -953,6 +958,11 @@ int8_t uniffi_tonearm_ffi_fn_method_livehost_peers_unreachable(uint64_t ptr, Rus
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_PLAY_NEXT_OFFSET
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_PLAY_NEXT_OFFSET
 uint32_t uniffi_tonearm_ffi_fn_method_livehost_play_next_offset(uint64_t ptr, RustBuffer track_ids, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_PLAYBACK_HELD
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_PLAYBACK_HELD
+int8_t uniffi_tonearm_ffi_fn_method_livehost_playback_held(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_SET_CONTROL_OBSERVER
@@ -1098,6 +1108,11 @@ void uniffi_tonearm_ffi_fn_func_audio_cache_cancel(RustBuffer track_id, RustCall
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_AUDIO_CACHE_FILL
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_AUDIO_CACHE_FILL
 uint64_t uniffi_tonearm_ffi_fn_func_audio_cache_fill(RustBuffer track, RustBuffer quality
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_AUDIO_CACHE_HAS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_AUDIO_CACHE_HAS
+int8_t uniffi_tonearm_ffi_fn_func_audio_cache_has(RustBuffer track_id, RustBuffer quality, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_AUDIO_CACHE_LIMIT_DEFAULT
@@ -1864,6 +1879,12 @@ uint16_t uniffi_tonearm_ffi_checksum_func_audio_cache_cancel(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_AUDIO_CACHE_FILL
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_AUDIO_CACHE_FILL
 uint16_t uniffi_tonearm_ffi_checksum_func_audio_cache_fill(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_AUDIO_CACHE_HAS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_AUDIO_CACHE_HAS
+uint16_t uniffi_tonearm_ffi_checksum_func_audio_cache_has(void
     
 );
 #endif
@@ -2695,6 +2716,12 @@ uint16_t uniffi_tonearm_ffi_checksum_method_liveguest_set_control_observer(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEGUEST_SET_READY_TRACKS
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEGUEST_SET_READY_TRACKS
+uint16_t uniffi_tonearm_ffi_checksum_method_liveguest_set_ready_tracks(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEGUEST_SET_SEEK_ONLY
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEGUEST_SET_SEEK_ONLY
 uint16_t uniffi_tonearm_ffi_checksum_method_liveguest_set_seek_only(void
@@ -2758,6 +2785,12 @@ uint16_t uniffi_tonearm_ffi_checksum_method_livehost_peers_unreachable(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEHOST_PLAY_NEXT_OFFSET
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEHOST_PLAY_NEXT_OFFSET
 uint16_t uniffi_tonearm_ffi_checksum_method_livehost_play_next_offset(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEHOST_PLAYBACK_HELD
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEHOST_PLAYBACK_HELD
+uint16_t uniffi_tonearm_ffi_checksum_method_livehost_playback_held(void
     
 );
 #endif

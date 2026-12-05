@@ -712,3 +712,18 @@ fn abort_propagates_to_in_flight_sibling_reads() {
     assert!(started.elapsed() < Duration::from_secs(1), "fill stalled for {:?}", started.elapsed());
     assert!(up.aborted.load(Ordering::SeqCst), "in-flight sibling read must observe window abort");
 }
+
+#[test]
+fn has_reports_a_serving_copy_without_using_it() {
+    let dir = TempDir::new();
+    let fake = Arc::new(Fake::default());
+    let store = open(&dir, LIMIT_DEFAULT, &fake);
+    assert!(!store.has("1", Q));
+    store.fill("1", Q, Vec::new()).unwrap();
+    assert!(store.has("1", Q));
+    assert!(store.has("1", TrackQuality::Lossy), "a better copy serves a lower tier");
+    assert!(!store.has("1", TrackQuality::HighResLossless));
+    let index = fs::read(dir.0.join("index.json")).ok();
+    store.has("1", Q);
+    assert_eq!(fs::read(dir.0.join("index.json")).ok(), index, "polling writes nothing");
+}

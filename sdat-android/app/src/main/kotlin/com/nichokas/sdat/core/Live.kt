@@ -32,6 +32,7 @@ import uniffi.tonearm_ffi.LivePlayNextObserver
 import uniffi.tonearm_ffi.LiveTrackDuration
 import uniffi.tonearm_ffi.LiveUpdate
 import uniffi.tonearm_ffi.Track
+import uniffi.tonearm_ffi.audioCacheHas
 import uniffi.tonearm_ffi.liveIsInvite
 import uniffi.tonearm_ffi.track
 import uniffi.tonearm_ffi.tracksByIds
@@ -192,7 +193,12 @@ object Live {
                 h.setPlayNextObserver(ControlBridge(gen))
                 invite = h.inviteUrl()
                 mode = LiveMode.Hosting
-                publisher = HostPublisher(h, SystemClock::uptimeMillis)
+                publisher = HostPublisher(
+                    h,
+                    SystemClock::uptimeMillis,
+                    pausePlayer = { if (player.playing) player.pause(); watchHold(gen) },
+                    playPlayer = { if (!player.playing) player.toggle() },
+                )
                 player.onLiveHostChange = ::hostTick
                 every(500) { hostTick() }
             } catch (e: CancellationException) {
@@ -226,7 +232,12 @@ object Live {
             player.liveEngine.liveFollowing = true
             player.liveEngine.liveTarget = f::hostPosition
             player.liveEngine.prepareLiveJoin()
-            every(250) { if (mode == LiveMode.Joined) f.tick() }
+            every(250) {
+                if (mode == LiveMode.Joined) {
+                    reportReady(g)
+                    f.tick()
+                }
+            }
         } catch (_: FfiException) {
             mode = LiveMode.Ended("This invitation isn't valid.")
         }
@@ -257,6 +268,7 @@ object Live {
     fun guestLinks(): List<LiveGuestLink> = host?.guestLinks().orEmpty()
 
     private fun finish(m: LiveMode) {
+        val wasHeld = publisher?.held == true
         generation++
         unwatchNetwork()
         session?.cancel()
@@ -269,6 +281,8 @@ object Live {
         host = null
         guest = null
         player.onLiveHostChange = null
+        // Ending while a new track waited for the guests: play it here.
+        if (wasHeld && !player.playing) player.toggle()
         publisher = null
         follower = null
         guestControl = false
@@ -352,10 +366,12 @@ object Live {
         if (peerOffline) return
         when (cmd) {
             LiveCommand.Play -> {
+                if (heldPlayPause(play = true)) return
                 if (!player.playing) player.toggle()
                 hostTick()
             }
             LiveCommand.Pause -> {
+                if (heldPlayPause(play = false)) return
                 if (player.playing) player.toggle()
                 hostTick()
             }
@@ -433,6 +449,8 @@ object Live {
     /** Play/pause from the UI or the media notification. */
     fun userToggle() {
         if (refusesOffline()) return
+        // The held player shows paused: the button asks for play.
+        if (heldPlayPause(play = true)) return
         val hostPlaying = hostPlaying()
         if (hostPlaying && resumeLocally()) return
         val handled = if (hostPlaying) route(LiveCommand.Pause) else requestPlay()
@@ -441,12 +459,14 @@ object Live {
 
     fun userPlay() {
         if (refusesOffline()) return
+        if (heldPlayPause(play = true)) return
         if (hostPlaying() && resumeLocally()) return
         if (!requestPlay() && !player.playing) player.toggle()
     }
 
     fun userPause() {
         if (refusesOffline()) return
+        if (heldPlayPause(play = false)) return
         if (!route(LiveCommand.Pause) && player.playing) player.toggle()
     }
 
@@ -547,6 +567,22 @@ object Live {
 
     // Host
 
+    /** Host: a play or pause while a new track waits for the guests (see [HostPublisher.heldPlayPause]). */
+    private fun heldPlayPause(play: Boolean): Boolean {
+        val p = publisher ?: return false
+        if (!p.heldPlayPause(play)) return false
+        if (!play) hostTick()
+        return true
+    }
+
+    /** Host: polls a held new track until it may start (a few seconds at most). */
+    private fun watchHold(gen: Int) {
+        session?.launch {
+            while (gen == generation && publisher?.pollHold() == false) delay(HostPublisher.HOLD_POLL_MS)
+            if (gen == generation) hostTick()
+        }
+    }
+
     private fun hostTick() {
         val p = publisher ?: return
         val current = player.track
@@ -571,6 +607,15 @@ object Live {
         cache[id] = t
         recordDurations(listOf(t))
         return t
+    }
+
+    /** Tells the host which tracks can start right away (the loaded one and cached upcoming ones). */
+    private fun reportReady(g: LiveGuest) {
+        val e = player.liveEngine
+        val loaded = e.currentId?.takeIf { e.liveHasItem && !e.loading }
+        val quality = prefs.streamingQuality
+        val cached = upNext.take(3).map { it.track.id }.filter { audioCacheHas(it, quality) }
+        g.setReadyTracks(listOfNotNull(loaded) + cached)
     }
 
     private fun recordDurations(tracks: List<Track>) {
