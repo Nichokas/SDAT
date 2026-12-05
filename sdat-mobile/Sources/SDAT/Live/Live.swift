@@ -188,8 +188,8 @@ final class Live {
         loaded = nil
         failedResolve = nil
         lastPausedSeek = nil
-        player.setLiveCacheQueue([])
         player.liveEngine.liveEnded()
+        player.setLiveCacheQueue([])
         invite = nil; guests = []; upNext = []; reconnecting = false; peersUnreachable = false
         mode = m
     }
@@ -643,6 +643,7 @@ final class Live {
             return
         }
         lastPausedSeek = nil
+        if player.resumeStalledFromCache() { return }
         // Measure only while audio really plays with a healthy buffer, and
         // not right after a start or a seek: a player that is still filling
         // reports a frozen position, i.e. a large fake error.

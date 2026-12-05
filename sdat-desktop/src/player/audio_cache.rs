@@ -1,5 +1,6 @@
 //! Plays tracks from the core's audio cache ([`tonearm_core::audio_cache`]) and fills it in the background: the next
-//! track first, so it starts from disk, then the current one, so a replay does.
+//! track first, so it starts from disk, then the current one, so a replay does. A Listen Together guest fills the
+//! current one first, so a dropped link does not cut it off a minute later, then the host's next ones.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -19,6 +20,9 @@ use crate::settings;
 /// The fills wait until this much of the streamed track is buffered (or all of its rest), so on a slow link they
 /// never take bandwidth the stream needs.
 const HEADROOM: Duration = Duration::from_secs(30);
+/// A failed fill is tried this often, this long apart.
+const FILL_TRIES: u32 = 3;
+const FILL_RETRY: Duration = Duration::from_secs(5);
 
 pub fn dir() -> PathBuf {
     glib::user_cache_dir().join(settings::CONFIG_DIR_NAME).join("audio")
@@ -66,23 +70,44 @@ fn fill_planned_tracks() -> ! {
             (p.generation, p.tracks.clone(), p.quality)
         };
         done = generation;
-        for id in tracks {
-            // Begun under the plan's lock: a stall that replaces the plan then cancels this fill, or it never begins.
-            let job = {
-                let p = PLAN.lock().unwrap_or_else(PoisonError::into_inner);
-                if p.generation != generation {
+        'plan: for id in tracks {
+            for attempt in 1..=FILL_TRIES {
+                // Begun under the plan's lock: a stall that replaces the plan then cancels this fill, or it never begins.
+                let job = {
+                    let p = PLAN.lock().unwrap_or_else(PoisonError::into_inner);
+                    if p.generation != generation {
+                        break 'plan;
+                    }
+                    audio_cache::begin(&id, quality, Vec::new())
+                };
+                match job.and_then(audio_cache::Job::finish) {
+                    // A purge (Clear, sign-out) or a new plan also changes the generation, which ends this plan at its
+                    // next track; a cancel of this track alone (it starts streaming) leaves the rest to fill.
+                    Ok(_) | Err(CoreError::Cancelled(_)) => break,
+                    Err(e) => log::warn!("failed to cache track id={id} attempt={attempt} error={e}"),
+                }
+                if attempt == FILL_TRIES || plan_changes_within(generation, FILL_RETRY) {
                     break;
                 }
-                audio_cache::begin(&id, quality, Vec::new())
-            };
-            match job.and_then(audio_cache::Job::finish) {
-                // A purge (Clear, sign-out) or a new plan also changes the generation, which ends this plan at its next
-                // track; a cancel of this track alone (it starts streaming) leaves the rest to fill.
-                Ok(_) | Err(CoreError::Cancelled(_)) => {}
-                Err(e) => log::warn!("failed to cache track id={id} error={e}"),
             }
         }
     }
+}
+
+/// Waits up to `wait` and says whether the plan of `generation` was replaced meanwhile.
+fn plan_changes_within(generation: u64, wait: Duration) -> bool {
+    let p = PLAN.lock().unwrap_or_else(PoisonError::into_inner);
+    let (p, _) = PLAN_CHANGED.wait_timeout_while(p, wait, |p| p.generation == generation).unwrap_or_else(PoisonError::into_inner);
+    p.generation != generation
+}
+
+/// What to fill, most urgent first.
+fn fill_order(guest: bool, current: Option<String>, next: &[String]) -> Vec<String> {
+    if guest {
+        return tonearm_core::live::guest_fills(current.as_deref(), next);
+    }
+    let mut seen = std::collections::HashSet::new();
+    next.iter().cloned().chain(current).filter(|id| seen.insert(id.clone())).collect()
 }
 
 /// The cached copy of `track_id`, as a manifest playbin plays from disk. Blocking.
@@ -183,8 +208,9 @@ pub fn on_playback_state(s: &PlaybackState) {
     if !has_headroom(s) {
         return;
     }
-    let next: Vec<String> = if crate::live::is_guest() {
-        crate::live::upcoming_track_ids(3)
+    let guest = crate::live::is_guest();
+    let next: Vec<String> = if guest {
+        crate::live::upcoming_track_ids(tonearm_core::live::GUEST_FILL_AHEAD)
     } else {
         // With shuffle, each peek past the end of the queue draws a new track: there is no next one to fill.
         let wraps_shuffled = |s: GaplessSource| matches!(s, GaplessSource::BaseQueue { rewound: true }) && shuffle_state_changed().get();
@@ -196,8 +222,7 @@ pub fn on_playback_state(s: &PlaybackState) {
     PENDING.set(false);
     PLANNED_NEXT.with(|n| n.borrow_mut().clone_from(&next));
     let current = track_changed().with(|t| t.as_ref().map(|e| e.track.id().to_owned()));
-    let mut seen = std::collections::HashSet::new();
-    let tracks: Vec<String> = next.into_iter().chain(current).filter(|id| seen.insert(id.clone())).collect();
+    let tracks = fill_order(guest, current, &next);
     // The new plan first, so the worker begins no fill of the old one after the cancels below.
     let mut p = PLAN.lock().unwrap_or_else(PoisonError::into_inner);
     p.generation += 1;
@@ -213,6 +238,14 @@ pub fn on_playback_state(s: &PlaybackState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_guest_fills_the_playing_track_first() {
+        let ids = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(fill_order(true, Some("now".into()), &ids(&["a", "b"])), ids(&["now", "a", "b"]));
+        assert_eq!(fill_order(false, Some("now".into()), &ids(&["a"])), ids(&["a", "now"]));
+        assert_eq!(fill_order(false, Some("a".into()), &ids(&["a"])), ids(&["a"]));
+    }
 
     #[test]
     fn a_failed_copy_counts_only_inside_the_cache_folder() {
