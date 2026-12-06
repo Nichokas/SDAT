@@ -3,8 +3,23 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 core="${CORE_DIR:-$here/..}"
-sdk="$HOME/.swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk"
-export PATH="$HOME/.local/share/swiftly/bin:$PATH"
+case "$(uname)" in
+  Darwin)
+    sdk="$(xcrun -sdk iphoneos --show-sdk-path)"
+    cc="$(xcrun -f clang)"
+    ar="$(xcrun -f ar)"
+    ;;
+  Linux)
+    sdk="$HOME/.swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk"
+    export PATH="$HOME/.local/share/swiftly/bin:$PATH"
+    cc=clang
+    ar=llvm-ar
+    ;;
+  *)
+    echo "unsupported host: $(uname)" >&2
+    exit 1
+    ;;
+esac
 cd "$core"
 # Cargo may use a shared target directory (scripts/setup-sccache.sh), so ask it instead of assuming ./target.
 target="$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
@@ -18,7 +33,7 @@ elif [ "$target" != "$(pwd -P)/target" ]; then
 fi
 # On Linux, link Apple dylibs (iroh-relay) with clang + ld64.lld.
 if [ "$(uname)" = Linux ]; then export CARGO_TARGET_AARCH64_APPLE_IOS_LINKER="$here/scripts/ios-linker.sh"; fi
-SDKROOT="$sdk" IPHONEOS_DEPLOYMENT_TARGET=17.0 CC_aarch64_apple_ios=clang AR_aarch64_apple_ios=llvm-ar \
+SDKROOT="$sdk" IPHONEOS_DEPLOYMENT_TARGET=17.0 CC_aarch64_apple_ios="$cc" AR_aarch64_apple_ios="$ar" \
   cargo rustc -p tonearm-ffi --lib --release --target aarch64-apple-ios --crate-type staticlib 9>&-
 lib="$target/aarch64-apple-ios/release/libtonearm_ffi.a"
 mkdir -p "$here/RustLib"
