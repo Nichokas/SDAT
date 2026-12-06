@@ -1603,6 +1603,8 @@ final class Player: LivePlaybackPort {
                 guard let self, let raw, let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
                 switch type {
                 case .began:
+                    // A Listen Together hold paused the player: it stays paused.
+                    if Live.shared.endHoldPaused() { return }
                     // Remember only real playback; a cold-restored paused state never auto-resumes.
                     if self.playbackRequested, self.isPlaying || self.loading {
                         self.resumeAfterInterruption = true
@@ -1644,8 +1646,10 @@ final class Player: LivePlaybackPort {
                                               object: session, queue: .main) { [weak self] n in
             let raw = n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
             MainActor.assumeIsolated {
-                guard let raw, AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable,
-                      let self, self.playbackRequested, self.isPlaying || self.loading else { return }
+                guard let raw, AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
+                // A Listen Together hold must not start on the speaker once the guests are ready.
+                if Live.shared.endHoldPaused() { return }
+                guard let self, self.playbackRequested, self.isPlaying || self.loading else { return }
                 self.resumeAfterInterruption = false
                 self.liveEngine.noteSystemPause()
                 self.markPaused()

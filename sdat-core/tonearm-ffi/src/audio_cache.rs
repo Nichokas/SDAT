@@ -66,6 +66,13 @@ pub fn audio_cache_lookup(track_id: String, quality: Quality) -> Option<CachedTr
     audio_cache::lookup(&track_id, quality.into()).and_then(cached_track)
 }
 
+/// Whether the cache holds a copy of a track at `quality` or better. Read-only and cheap (no disk access, does
+/// not count as a use), so it can be polled; `audio_cache_lookup` before playing it.
+#[uniffi::export]
+pub fn audio_cache_has(track_id: String, quality: Quality) -> bool {
+    audio_cache::has(&track_id, quality.into())
+}
+
 /// Downloads `track` into the cache unless a copy at `quality` or better is there.
 ///
 /// A fill of a track that is already being filled waits for that one. Fails with `Cancelled` after

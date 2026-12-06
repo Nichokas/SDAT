@@ -160,7 +160,10 @@ object Handoff {
                 // Signed out or into another account meanwhile: nothing of this send applies here.
                 if (gen != generation) return@launch
                 // Not what the user started while the send ran.
-                if ((player.entry to player.controls) == sent && !Live.isGuest) player.pause()
+                if ((player.entry to player.controls) == sent && !Live.isGuest) {
+                    Live.endHoldPaused()
+                    player.pause()
+                }
                 Chrome.flash("Playing on ${device.label}")
             } catch (e: CancellationException) {
                 throw e
@@ -191,6 +194,7 @@ object Handoff {
             // May follow a running Continue here's result, so it waits for that.
             is HandoffEvent.Upcoming -> if (continuing) pendingUpcoming = e else append(e)
             is HandoffEvent.MovedTo -> if (!Live.isGuest) {
+                Live.endHoldPaused()
                 player.pause()
                 Chrome.flash("Playing on ${e.device.label}")
             }

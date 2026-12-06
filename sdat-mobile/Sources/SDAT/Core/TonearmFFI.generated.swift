@@ -2970,6 +2970,14 @@ public protocol LiveGuestProtocol: AnyObject, Sendable {
     func setControlObserver(observer: LiveControlObserver?) 
     
     /**
+     * Tracks this device can start right away: the one loaded in the player
+     * and ready to play, and upcoming ones cached on disk (at most 8 are
+     * kept). The host waits briefly for them before starting a new track.
+     * Cheap to call on every tick; only changes are sent.
+     */
+    func setReadyTracks(trackIds: [String]) 
+    
+    /**
      * No effect any more: the drift policy never changes the rate. Kept for
      * API compatibility.
      */
@@ -3217,6 +3225,21 @@ open func setControlObserver(observer: LiveControlObserver?)  {try! rustCall() {
 }
     
     /**
+     * Tracks this device can start right away: the one loaded in the player
+     * and ready to play, and upcoming ones cached on disk (at most 8 are
+     * kept). The host waits briefly for them before starting a new track.
+     * Cheap to call on every tick; only changes are sent.
+     */
+open func setReadyTracks(trackIds: [String])  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_method_liveguest_set_ready_tracks(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(trackIds),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * No effect any more: the drift policy never changes the rate. Kept for
      * API compatibility.
      */
@@ -3340,6 +3363,14 @@ public protocol LiveHostProtocol: AnyObject, Sendable {
      * each insertion so the next offset sees it.
      */
     func playNextOffset(trackIds: [String])  -> UInt32
+    
+    /**
+     * Whether a new track waits for the guests to have it ready (a few
+     * seconds at most): keep the player paused while it does, and resume
+     * once it is `false`. Meanwhile keep calling `set_playback` with
+     * `playing: true`; `playing: false` (the user paused) ends the wait.
+     */
+    func playbackHeld()  -> Bool
     
     /**
      * Receives guest commands (dropped while none is installed).
@@ -3532,6 +3563,21 @@ open func playNextOffset(trackIds: [String]) -> UInt32  {
     uniffi_tonearm_ffi_fn_method_livehost_play_next_offset(
             self.uniffiCloneHandle(),
         FfiConverterSequenceString.lower(trackIds),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Whether a new track waits for the guests to have it ready (a few
+     * seconds at most): keep the player paused while it does, and resume
+     * once it is `false`. Meanwhile keep calling `set_playback` with
+     * `playing: true`; `playing: false` (the user paused) ends the wait.
+     */
+open func playbackHeld() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_method_livehost_playback_held(
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
 }
@@ -14736,6 +14782,19 @@ public func audioCacheFill(track: Track, quality: Quality)async throws  -> Cache
             errorHandler: FfiConverterTypeFfiError_lift
         )
 }
+/**
+ * Whether the cache holds a copy of a track at `quality` or better. Read-only and cheap (no disk access, does
+ * not count as a use), so it can be polled; `audio_cache_lookup` before playing it.
+ */
+public func audioCacheHas(trackId: String, quality: Quality) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_func_audio_cache_has(
+        FfiConverterString.lower(trackId),
+        FfiConverterTypeQuality_lower(quality),uniffiCallStatus
+    )
+})
+}
 public func audioCacheLimitDefault() -> UInt64  {
     return try!  FfiConverterUInt64.lift(try! rustCall() {
         uniffiCallStatus in
@@ -15972,6 +16031,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_func_audio_cache_fill() != 59007) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_tonearm_ffi_checksum_func_audio_cache_has() != 40076) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_tonearm_ffi_checksum_func_audio_cache_limit_default() != 16931) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -16389,6 +16451,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_method_liveguest_set_control_observer() != 13492) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_tonearm_ffi_checksum_method_liveguest_set_ready_tracks() != 10625) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_tonearm_ffi_checksum_method_liveguest_set_seek_only() != 26510) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -16420,6 +16485,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_livehost_play_next_offset() != 29675) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_method_livehost_playback_held() != 1268) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_livehost_set_control_observer() != 1340) {

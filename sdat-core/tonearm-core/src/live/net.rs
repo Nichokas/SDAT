@@ -409,6 +409,11 @@ impl LiveHost {
         route(&self.peers, outs);
     }
 
+    /// See [`HostSession::playback_held`].
+    pub fn playback_held(&self) -> bool {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).playback_held()
+    }
+
     /// Allows or forbids guest playback commands (off by default).
     pub fn set_guest_control(&self, allowed: bool) {
         let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -843,6 +848,21 @@ impl LiveGuest {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).host_supports_seek()
     }
 
+    /// See [`GuestSession::set_ready_tracks`]. Without a stream the set is
+    /// kept and sent after the next `Welcome`.
+    pub fn set_ready_tracks(&self, track_ids: Vec<String>) {
+        // The transport is read under the session lock: a Welcome handled in
+        // between would otherwise find the set sent while this send is lost.
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let tx = self.tx.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some(m) = s.set_ready_tracks(track_ids)
+            && tx.is_none_or(|tx| tx.send(m).is_err())
+        {
+            // Not delivered: the next Welcome sends it again.
+            s.forget_ready_sent();
+        }
+    }
+
     /// Asks the host to play `track_ids` next.
     pub fn send_play_next(&self, track_ids: Vec<String>) -> Result<(), Refusal> {
         let tx = self.tx.lock().unwrap_or_else(PoisonError::into_inner).clone().ok_or(Refusal::Unreachable)?;
@@ -983,7 +1003,7 @@ async fn run_guest_conn(
             m = inbox.recv() => {
                 let Some(m) = m else { break };
                 let now = mono_now_ns();
-                let (out, ev) = {
+                let ev = {
                     let mut s = state.lock().unwrap_or_else(PoisonError::into_inner);
                     let (mut out, mut ev) = s.on_message(m, now);
                     let heard = s.last_heard_ns();
@@ -995,11 +1015,13 @@ async fn run_guest_conn(
                         out.extend(ping_out);
                         ev.extend(ping_ev);
                     }
-                    (out, ev)
+                    // Queued under the lock, like `LiveGuest::set_ready_tracks`,
+                    // so a newer `Ready` can never be overtaken by this one.
+                    for m in out {
+                        drop(tx.send(m));
+                    }
+                    ev
                 };
-                for m in out {
-                    drop(tx.send(m));
-                }
                 emit(ev);
             }
             _ = iv.tick() => {
