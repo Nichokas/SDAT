@@ -28,6 +28,8 @@ pub enum Ended {
     Closed,
     /// The host went silent.
     Lost,
+    /// Never got in: the host is down or the invitation is stale.
+    Unreachable,
     Rejected(RejectReason),
     /// Could not start or join (the error itself goes to the log).
     Failed,
@@ -59,6 +61,7 @@ pub fn apply_event(phase: &Phase, ev: &LiveEvent) -> Option<Phase> {
             EndReason::HostEnded => Phase::Ended(Ended::Closed),
             EndReason::Left => Phase::Idle,
             EndReason::HostLost | EndReason::Other => Phase::Ended(Ended::Lost),
+            EndReason::Unreachable => Phase::Ended(Ended::Unreachable),
         }),
         (Phase::Listening { host }, LiveEvent::Reconnecting) => Some(Phase::Reconnecting { host: host.clone() }),
         _ => None,
@@ -82,6 +85,7 @@ pub fn ended_message(e: &Ended) -> String {
     match e {
         Ended::Closed => tr("The host ended the session"),
         Ended::Lost => tr("Lost connection to the host"),
+        Ended::Unreachable => tr("Could not reach the host. The session may have ended, or the invitation is out of date."),
         Ended::Rejected(RejectReason::Full) => tr("This session is full"),
         Ended::Rejected(RejectReason::IncompatibleVersion) => tr("The host uses another version of the app. Update both apps and try again."),
         Ended::Rejected(RejectReason::BadSecret | RejectReason::Other) => tr("This invitation is no longer valid"),
@@ -193,7 +197,9 @@ mod tests {
         let end = LiveEvent::Guest(GuestEvent::Ended(EndReason::HostEnded));
         assert_eq!(apply_event(&listening, &end), Some(Phase::Ended(Ended::Closed)));
         let lost = LiveEvent::Guest(GuestEvent::Ended(EndReason::HostLost));
-        assert_eq!(apply_event(&Phase::Joining, &lost), Some(Phase::Ended(Ended::Lost)));
+        assert_eq!(apply_event(&listening, &lost), Some(Phase::Ended(Ended::Lost)));
+        let never_joined = LiveEvent::Guest(GuestEvent::Ended(EndReason::Unreachable));
+        assert_eq!(apply_event(&Phase::Joining, &never_joined), Some(Phase::Ended(Ended::Unreachable)));
     }
 
     #[test]
@@ -255,7 +261,7 @@ mod tests {
 
     #[test]
     fn messages_are_not_empty() {
-        for e in [Ended::Closed, Ended::Lost, Ended::Failed, Ended::Rejected(RejectReason::Full), Ended::Rejected(RejectReason::BadSecret), Ended::Rejected(RejectReason::IncompatibleVersion)] {
+        for e in [Ended::Closed, Ended::Lost, Ended::Unreachable, Ended::Failed, Ended::Rejected(RejectReason::Full), Ended::Rejected(RejectReason::BadSecret), Ended::Rejected(RejectReason::IncompatibleVersion)] {
             assert!(!ended_message(&e).is_empty());
         }
         assert_eq!(status_text(&Phase::Listening { host: "Ana".into() }), "Listening with Ana");

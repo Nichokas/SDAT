@@ -235,6 +235,7 @@ final class Live {
         switch r {
         case .hostEnded: "The host ended the session."
         case .hostLost: "Lost connection to the host. The session ended."
+        case .unreachable: "Couldn't reach the host. The session may have ended, or the invitation is out of date."
         case .left: "You left the session."
         case .badInvite: "This invitation isn't valid."
         case .incompatible: "The host is using a different version of SDAT. Update both apps."
@@ -366,7 +367,12 @@ final class Live {
     private func route(_ cmd: LiveCommand) -> Bool {
         guard let guest else { return false }
         guard guestControl else { refuse(); return true }
-        if !guest.sendCommand(command: cmd) { Chrome.shared.flash("Couldn't reach the host") }
+        switch guest.sendCommand(command: cmd) {
+        case .sent, .invalid: break
+        case .unreachable: Chrome.shared.flash("Couldn't reach the host")
+        case .notAllowed: refuse()
+        case .busy: Chrome.shared.flash("Too many requests, try again in a moment")
+        }
         return true
     }
 
@@ -473,8 +479,8 @@ final class Live {
     private static let maxEnqueue = 50
     private static let outboxRetries = 20
 
-    /// Sends queue requests in order; when the command budget refuses one it
-    /// waits and retries (about 10 s) instead of dropping it.
+    /// Sends queue requests in order. When the command budget refuses one it
+    /// waits for room; an unreachable host gets about 10 s of retries.
     private func pumpOutbox() {
         guard outboxTask == nil else { return }
         let gen = generation
@@ -485,17 +491,25 @@ final class Live {
                     try? await Task.sleep(for: .milliseconds(500))
                     continue
                 }
-                let accepted = chunk.next ? guest.sendPlayNext(trackIds: chunk.ids) : guest.sendCommand(command: .enqueue(trackIds: chunk.ids))
-                if accepted {
+                switch chunk.next ? guest.sendPlayNext(trackIds: chunk.ids) : guest.sendCommand(command: .enqueue(trackIds: chunk.ids)) {
+                case .sent:
                     outbox.removeFirst(); outboxFailures = 0
                     continue
-                }
-                outboxFailures += 1
-                if outboxFailures >= Self.outboxRetries {
+                case .invalid:
+                    outbox.removeFirst()
+                    continue
+                case .notAllowed:
                     outbox = []; outboxFailures = 0
-                    Chrome.shared.flash("Couldn't reach the host")
-                    break
+                    refuse()
+                case .busy: break
+                case .unreachable:
+                    outboxFailures += 1
+                    if outboxFailures >= Self.outboxRetries {
+                        outbox = []; outboxFailures = 0
+                        Chrome.shared.flash("Couldn't reach the host")
+                    }
                 }
+                if outbox.isEmpty { break }
                 try? await Task.sleep(for: .milliseconds(500))
             }
             if gen == generation { outboxTask = nil }

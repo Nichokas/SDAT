@@ -205,32 +205,61 @@ private struct RoutePicker: UIViewRepresentable {
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
 
-/// Seek slider and times. Its own view so the 4 Hz position ticks re-render only this,
-/// not the whole page. No `TimelineView`: a slider inside one lost the end of its drag
-/// and never seeked.
+/// Seek bar and times. Its own view so the 4 Hz position ticks re-render only this,
+/// not the whole page. Not a `Slider`: it sometimes never reported the end of a drag
+/// (inside the paging `TabView`, with its range updated by the player), which left the
+/// thumb frozen where it was let go and never seeked. A `@GestureState` resets on both
+/// end and cancel, so every release seeks once.
 private struct Scrubber: View {
     @Environment(Player.self) private var player
+    /// Where the finger is while dragging.
     @State private var scrub: Double?
-    @State private var editing = false
+    /// The track length when the drag began, so the bar does not rescale under the finger.
+    @State private var dragLength: Double?
+    @GestureState private var dragging = false
 
     var body: some View {
-        let shown = scrub ?? player.position
+        let length = dragLength ?? max(player.duration, 1)
+        let shown = min(max(scrub ?? player.position, 0), length)
+        let locked = Live.shared.playbackLocked
         VStack(spacing: 4) {
-            Slider(
-                // Slider also writes to its binding when its range changes (a new track's
-                // duration); taken as a scrub, that froze the thumb at the old position.
-                value: Binding(get: { shown }, set: { if editing { scrub = $0 } }),
-                in: 0...max(player.duration, 1)
-            ) { editing in
-                self.editing = editing
-                if !editing, let s = scrub {
-                    scrub = nil
-                    // Guests with control ask the host to seek everyone.
-                    if !Live.shared.userSeek(s) { player.seek(to: s) }
+            GeometryReader { geo in
+                let width = max(geo.size.width, 1)
+                let x = CGFloat(shown / length) * width
+                let knob: CGFloat = dragging ? 20 : 12
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.primary.opacity(0.2)).frame(height: 4)
+                    Capsule().fill(Color.primary).frame(width: x, height: 4)
+                    Circle().fill(Color.primary).frame(width: knob, height: knob).offset(x: x - knob / 2)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(.rect)
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .updating($dragging) { _, state, _ in state = true }
+                        .onChanged { v in
+                            let l = dragLength ?? max(player.duration, 1)
+                            dragLength = l
+                            scrub = Double(min(max(v.location.x / width, 0), 1)) * l
+                        }
+                        .onEnded { _ in release() }
+                )
+            }
+            .frame(height: 28)
+            .animation(.spring(duration: 0.2), value: dragging)
+            .allowsHitTesting(!locked)
+            .opacity(locked ? 0.4 : 1)
+            .accessibilityElement()
+            .accessibilityLabel("Position")
+            .accessibilityValue(Fmt.time(shown))
+            .accessibilityAdjustableAction { direction in
+                guard !locked else { return }
+                switch direction {
+                case .increment: seek(to: min(player.position + 15, length))
+                case .decrement: seek(to: max(player.position - 15, 0))
+                @unknown default: break
                 }
             }
-            .disabled(Live.shared.playbackLocked)
-            .tint(.primary)
             HStack {
                 Text(Fmt.time(shown))
                 Spacer()
@@ -238,10 +267,24 @@ private struct Scrubber: View {
             }
             .font(.caption.monospacedDigit()).foregroundStyle(Color.primary.opacity(0.6))
         }
+        // Also runs when the drag is cancelled, where `onEnded` does not.
+        .onChange(of: dragging) { _, now in if !now { release() } }
         .onChange(of: player.current?.id) {
             scrub = nil
-            editing = false
+            dragLength = nil
         }
+    }
+
+    private func release() {
+        dragLength = nil
+        guard let s = scrub else { return }
+        scrub = nil
+        seek(to: s)
+    }
+
+    private func seek(to secs: Double) {
+        // Guests with control ask the host to seek everyone.
+        if !Live.shared.userSeek(secs) { player.seek(to: secs) }
     }
 }
 

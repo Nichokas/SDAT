@@ -872,12 +872,12 @@ RustBuffer uniffi_tonearm_ffi_fn_method_liveguest_queue_track_ids(uint64_t ptr, 
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEGUEST_SEND_COMMAND
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEGUEST_SEND_COMMAND
-int8_t uniffi_tonearm_ffi_fn_method_liveguest_send_command(uint64_t ptr, RustBuffer command, RustCallStatus *_Nonnull out_status
+RustBuffer uniffi_tonearm_ffi_fn_method_liveguest_send_command(uint64_t ptr, RustBuffer command, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEGUEST_SEND_PLAY_NEXT
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEGUEST_SEND_PLAY_NEXT
-int8_t uniffi_tonearm_ffi_fn_method_liveguest_send_play_next(uint64_t ptr, RustBuffer track_ids, RustCallStatus *_Nonnull out_status
+RustBuffer uniffi_tonearm_ffi_fn_method_liveguest_send_play_next(uint64_t ptr, RustBuffer track_ids, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEGUEST_SET_CONTROL_OBSERVER

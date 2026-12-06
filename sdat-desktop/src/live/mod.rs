@@ -18,7 +18,7 @@ use gtk::gio::prelude::*;
 use tonearm_core::live::drift::{Correction, HOST_JUMP_MS, SEEK_MS};
 use tonearm_core::live::net::{LiveEvent, LiveGuest, LiveHost, LiveListener, NetConfig};
 use tonearm_core::live::proto::GuestCommand;
-use tonearm_core::live::session::{GuestEvent, HostCommand};
+use tonearm_core::live::session::{GuestEvent, HostCommand, Refusal};
 use tonearm_core::live::queue::QueueItem;
 use tonearm_core::live::MAX_QUEUE;
 
@@ -519,9 +519,12 @@ pub enum Pump {
     Wait,
     /// The host stayed unreachable; the rest was dropped.
     GaveUp,
+    /// The host took away guest control; the rest was dropped.
+    Refused,
 }
 
-/// Retries for one blocked item, `OUTBOX_RETRY` apart (about 10 s).
+/// Retries for one item while the host is unreachable, `OUTBOX_RETRY` apart
+/// (about 10 s). A full command budget is waited out without counting.
 pub const OUTBOX_RETRIES: u32 = 20;
 const OUTBOX_RETRY: Duration = Duration::from_millis(500);
 
@@ -534,20 +537,29 @@ impl<T: Clone> Outbox<T> {
     }
 
     /// Sends items in order until one is refused; stale items are skipped.
-    pub fn pump(&mut self, generation: u64, mut send: impl FnMut(T) -> bool) -> Pump {
+    pub fn pump(&mut self, generation: u64, mut send: impl FnMut(T) -> Result<(), Refusal>) -> Pump {
         while let Some((g, item)) = self.items.front().cloned() {
             if g != generation {
                 self.items.pop_front();
                 continue;
             }
-            if !send(item) {
-                self.failures += 1;
-                if self.failures >= OUTBOX_RETRIES {
+            match send(item) {
+                Ok(()) | Err(Refusal::Invalid) => {}
+                Err(Refusal::Busy) => return Pump::Wait,
+                Err(Refusal::NotAllowed) => {
                     self.items.clear();
                     self.failures = 0;
-                    return Pump::GaveUp;
+                    return Pump::Refused;
                 }
-                return Pump::Wait;
+                Err(Refusal::Unreachable) => {
+                    self.failures += 1;
+                    if self.failures >= OUTBOX_RETRIES {
+                        self.items.clear();
+                        self.failures = 0;
+                        return Pump::GaveUp;
+                    }
+                    return Pump::Wait;
+                }
             }
             self.failures = 0;
             self.items.pop_front();
@@ -571,13 +583,14 @@ fn pump_outbox() {
             let g = guest();
             let step = OUTBOX.with(|o| {
                 o.borrow_mut().pump(generation, |(cmd, next)| {
-                    g.as_ref().is_some_and(|g| {
-                        guest_control().get()
-                            && match cmd {
-                                GuestCommand::Enqueue { track_ids } if next => g.send_play_next(track_ids),
-                                cmd => g.send_command(cmd),
-                            }
-                    })
+                    let g = g.as_ref().ok_or(Refusal::Unreachable)?;
+                    if !guest_control().get() {
+                        return Err(Refusal::NotAllowed);
+                    }
+                    match cmd {
+                        GuestCommand::Enqueue { track_ids } if next => g.send_play_next(track_ids),
+                        cmd => g.send_command(cmd),
+                    }
                 })
             });
             match step {
@@ -586,6 +599,12 @@ fn pump_outbox() {
                 Pump::GaveUp => {
                     if guest().is_some() {
                         player::toasts().notify(&tr("Could not reach the host, try again in a moment"));
+                    }
+                    break;
+                }
+                Pump::Refused => {
+                    if guest().is_some() {
+                        player::toasts().notify(&tr("The host controls playback"));
                     }
                     break;
                 }
@@ -634,8 +653,11 @@ fn run(r: Route) -> bool {
             true
         }
         Route::Send(cmd) => {
-            if !guest().is_some_and(|g| g.send_command(cmd)) {
-                player::toasts().notify(&tr("Could not reach the host, try again in a moment"));
+            match guest().map_or(Err(Refusal::Unreachable), |g| g.send_command(cmd)) {
+                Ok(()) | Err(Refusal::Invalid) => {}
+                Err(Refusal::Unreachable) => player::toasts().notify(&tr("Could not reach the host, try again in a moment")),
+                Err(Refusal::NotAllowed) => player::toasts().notify(&tr("The host controls playback")),
+                Err(Refusal::Busy) => player::toasts().notify(&tr("Too many requests, try again in a moment")),
             }
             true
         }
@@ -1649,13 +1671,16 @@ mod tests {
         let mut budget = 5;
         let send = |i: i32, budget: &mut i32, sent: &mut Vec<i32>| {
             if *budget == 0 {
-                return false;
+                return Err(Refusal::Busy);
             }
             *budget -= 1;
             sent.push(i);
-            true
+            Ok(())
         };
         assert_eq!(o.pump(1, |i| send(i, &mut budget, &mut sent)), Pump::Wait, "sixth chunk waits");
+        for _ in 0..OUTBOX_RETRIES {
+            assert_eq!(o.pump(1, |i| send(i, &mut budget, &mut sent)), Pump::Wait, "a full budget is not a failure");
+        }
         budget = 5;
         assert_eq!(o.pump(1, |i| send(i, &mut budget, &mut sent)), Pump::Empty);
         assert_eq!(sent, vec![0, 1, 2, 3, 4, 5], "nothing dropped, order kept");
@@ -1667,14 +1692,17 @@ mod tests {
         o.push(1, "old");
         o.push(2, "new");
         let mut sent = Vec::new();
-        assert_eq!(o.pump(2, |i| { sent.push(i); true }), Pump::Empty);
+        assert_eq!(o.pump(2, |i| { sent.push(i); Ok(()) }), Pump::Empty);
         assert_eq!(sent, vec!["new"]);
         o.push(2, "x");
         for _ in 1..OUTBOX_RETRIES {
-            assert_eq!(o.pump(2, |_| false), Pump::Wait);
+            assert_eq!(o.pump(2, |_| Err(Refusal::Unreachable)), Pump::Wait);
         }
-        assert_eq!(o.pump(2, |_| false), Pump::GaveUp);
-        assert_eq!(o.pump(2, |_| true), Pump::Empty, "cleared after giving up");
+        assert_eq!(o.pump(2, |_| Err(Refusal::Unreachable)), Pump::GaveUp);
+        assert_eq!(o.pump(2, |_| Ok(())), Pump::Empty, "cleared after giving up");
+        o.push(2, "y");
+        assert_eq!(o.pump(2, |_| Err(Refusal::NotAllowed)), Pump::Refused);
+        assert!(o.is_empty());
     }
 
     fn v(ids: &[&str]) -> Vec<String> {

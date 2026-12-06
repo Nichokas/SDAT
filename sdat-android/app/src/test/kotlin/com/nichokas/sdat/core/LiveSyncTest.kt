@@ -21,6 +21,7 @@ import uniffi.tonearm_ffi.LiveLinkState
 import uniffi.tonearm_ffi.LivePath
 import uniffi.tonearm_ffi.LivePlayNextObserver
 import uniffi.tonearm_ffi.LiveQueueEntry
+import uniffi.tonearm_ffi.LiveSendOutcome
 import uniffi.tonearm_ffi.LiveTarget
 import uniffi.tonearm_ffi.LiveTrackDuration
 import uniffi.tonearm_ffi.LiveUpdate
@@ -85,8 +86,8 @@ private class FakeGuest : LiveGuestInterface {
     override fun queue() = emptyList<LiveQueueEntry>()
     override fun queueTrackIds() = emptyList<String>()
     override fun setTrackDurations(durations: List<LiveTrackDuration>) = Unit
-    override fun sendCommand(command: LiveCommand) = true
-    override fun sendPlayNext(trackIds: List<String>) = true
+    override fun sendCommand(command: LiveCommand) = LiveSendOutcome.SENT
+    override fun sendPlayNext(trackIds: List<String>) = LiveSendOutcome.SENT
     override fun setControlObserver(observer: LiveControlObserver?) = Unit
     override fun setSeekOnly(on: Boolean) = Unit
 }
