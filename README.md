@@ -8,6 +8,10 @@
   Unofficial TIDAL player for iPhone, Android and the Linux desktop, built on one shared Rust core.
 </p>
 
+<p align="center">
+  <a href="https://app.codspeed.io/Nichokas/SDAT?utm_source=badge"><img src="https://img.shields.io/endpoint?url=https://codspeed.io/badge.json" alt="CodSpeed"/></a>
+</p>
+
 <h3 align="center">
   <a href="https://altdirect.app/?url=https://raw.githubusercontent.com/Nichokas/SDAT/main/feather/source.json&app=com.nichokas.SDAT"><img src="https://altdirect.app/assets/png/AltSource_Blue.png" height="56" alt="Add the SDAT source to Feather"></a>
   &nbsp;
@@ -63,6 +67,7 @@ The root `Cargo.toml` is a workspace with `sdat-core/tonearm-core`, `sdat-core/t
 
 ```sh
 cargo test -p tonearm-core -p tonearm-ffi   # core
+cargo codspeed build -p tonearm-core && cargo codspeed run -p tonearm-core   # core benchmarks (cargo install cargo-codspeed)
 cargo run -p sdat-desktop                   # desktop (needs GTK4, libadwaita, GStreamer, libsecret)
 sdat-mobile/scripts/build-rust.sh           # iOS static lib + Swift bindings, then `xtool dev` in sdat-mobile/
 cd sdat-android && ./gradlew assembleDebug  # Android

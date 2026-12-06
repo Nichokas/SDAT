@@ -46,3 +46,18 @@ live-net = ["dep:iroh", "dep:tokio", "dep:rustls"]
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+divan = { version = "6.1.0", package = "codspeed-divan-compat" }
+
+[[bench]]
+name = "api_decode"
+harness = false
+
+[[bench]]
+name = "hls"
+harness = false
+
+[[bench]]
+name = "live"
+harness = false
