@@ -996,7 +996,8 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         val t = track ?: return
         val mine = entry
         scope.launch {
-            if (local(t) == null || mine != entry || origin != Origin.NETWORK) return@launch
+            // A pause during the disk lookup wins.
+            if (local(t) == null || mine != entry || origin != Origin.NETWORK || !player.playWhenReady) return@launch
             Log.i("SDAT/audio-cache", "stream of ${t.id} stalled; going on from its cached copy")
             restart(t, liveEngine.livePositionMs / 1000.0, play = true)
         }
