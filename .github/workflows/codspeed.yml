@@ -1,0 +1,44 @@
+name: CodSpeed
+
+# Runs the tonearm-core benchmarks (`sdat-core/tonearm-core/benches/`) in CodSpeed's CPU simulation and
+# uploads them; CodSpeed then reports on each PR how they changed against main.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # Lets CodSpeed start runs on past commits to build up the history.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codspeed-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  benchmarks:
+    name: Run benchmarks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # OIDC authentication with CodSpeed, so no token secret is needed.
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: codspeed
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-codspeed
+      - name: Build the benchmarks
+        run: cargo codspeed build -m simulation -p tonearm-core --locked
+      - name: Run the benchmarks
+        uses: CodSpeedHQ/action@v5
+        with:
+          mode: simulation
+          run: cargo codspeed run -p tonearm-core
