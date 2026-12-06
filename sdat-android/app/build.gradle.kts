@@ -87,6 +87,7 @@ abstract class BuildRustCore : DefaultTask() {
 
 val repo = rootProject.layout.projectDirectory.dir("..")
 val buildRustCore = tasks.register<BuildRustCore>("buildRustCore") {
+    val configuredNdkVersion = android.ndkVersion
     script.set(repo.file("scripts/build-rust-android.sh"))
     sources.from(
         repo.file("scripts/build-rust-android.sh"),
@@ -96,10 +97,18 @@ val buildRustCore = tasks.register<BuildRustCore>("buildRustCore") {
     )
     toolchain.set(
         providers.exec { commandLine("rustc", "-vV") }.standardOutput.asText
-            .map { "$it\nndk ${android.ndkVersion}" },
+            .map { "$it\nndk $configuredNdkVersion" },
     )
     // The script reads these from the environment, so they must be part of the cache key.
-    for (name in listOf("ANDROID_API", "ANDROID_NDK_HOME", "RUSTFLAGS", "SDAT_LASTFM_API_KEY", "SDAT_LASTFM_SECRET")) {
+    for (name in listOf(
+        "ANDROID_API",
+        "ANDROID_NDK_HOME",
+        "RUSTFLAGS",
+        "CARGO_PROFILE_RELEASE_LTO",
+        "CARGO_PROFILE_RELEASE_CODEGEN_UNITS",
+        "SDAT_LASTFM_API_KEY",
+        "SDAT_LASTFM_SECRET",
+    )) {
         environment.put(name, providers.environmentVariable(name).orElse(""))
     }
     jniLibs.set(layout.buildDirectory.dir("generated/rust/jniLibs"))

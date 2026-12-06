@@ -47,6 +47,9 @@ jobs:
             tasks: assembleRelease
     env:
       NDK_VERSION: 27.1.12297006
+      # Release workflows keep fat LTO + 1 CGU for lean APKs; PR/main checks skip LTO to saturate all cores.
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -73,7 +76,7 @@ jobs:
       # change leaves an exact-hit cache whose artifacts are all stale and never get saved again.
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: android-${{ env.NDK_VERSION }}-${{ hashFiles('scripts/build-rust-android.sh') }}
+          shared-key: android-ci-${{ env.NDK_VERSION }}-${{ hashFiles('scripts/build-rust-android.sh') }}
           # Both legs build the same Rust, so one save is enough.
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.variant == 'debug' }}
       - name: Install cargo-ndk

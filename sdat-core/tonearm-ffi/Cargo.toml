@@ -11,21 +11,6 @@ publish = false
 name = "tonearm_ffi"
 crate-type = ["lib", "staticlib", "cdylib"]
 
-[[bin]]
-name = "uniffi-bindgen-swift"
-path = "src/bin/uniffi-bindgen-swift.rs"
-required-features = ["bindgen"]
-
-[[bin]]
-name = "uniffi-bindgen"
-path = "src/bin/uniffi-bindgen.rs"
-required-features = ["bindgen"]
-
-[features]
-default = []
-# Host-only tools that generate the Swift and Kotlin bindings.
-bindgen = ["uniffi/cli"]
-
 [dependencies]
 tonearm-core = { path = "../tonearm-core", features = ["live-net"] }
 uniffi = "0.32"

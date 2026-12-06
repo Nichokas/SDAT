@@ -13,7 +13,7 @@ Notes for coding agents working on SDAT, a TIDAL player for Fedora (GTK), iPhone
 - `obtainium/README.md` – how to add the Android app to Obtainium; it reads the `android-v*` GitHub releases directly, so there is no source file to maintain.
 - `feather/source.json` – Feather source for iOS sideloading; updated by CI, not by hand.
 - `benchmarks/android-glass` – standalone Android app that measures frame times of SDAT's heaviest screens with frosted, tinted and no glass (the app itself no longer blurs); see its README.
-- Root `Cargo.toml` is the workspace (`sdat-desktop`, `tonearm-core`, `tonearm-ffi`) with strict lints.
+- Root `Cargo.toml` is the workspace (`sdat-desktop`, `tonearm-core`, `tonearm-ffi`, `tonearm-bindgen`) with strict lints.
 
 ## Build and test
 

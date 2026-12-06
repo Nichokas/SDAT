@@ -2,7 +2,7 @@
 # Microsoft Pragmatic Rust Guidelines, M-STATIC-VERIFICATION.
 [workspace]
 resolver = "3"
-members = ["sdat-desktop", "sdat-core/tonearm-core", "sdat-core/tonearm-ffi"]
+members = ["sdat-desktop", "sdat-core/tonearm-core", "sdat-core/tonearm-ffi", "sdat-core/tonearm-bindgen"]
 
 [workspace.package]
 edition = "2024"
