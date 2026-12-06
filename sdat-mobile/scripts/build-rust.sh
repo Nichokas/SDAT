@@ -24,7 +24,7 @@ lib="$target/aarch64-apple-ios/release/libtonearm_ffi.a"
 mkdir -p "$here/RustLib"
 cp "$lib" "$here/RustLib/libtonearm_ffi.a"
 tmp="$(mktemp -d)"
-cargo run -q -p tonearm-ffi --features bindgen --bin uniffi-bindgen-swift -- \
+cargo run -q -p tonearm-bindgen --bin uniffi-bindgen-swift -- \
   --swift-sources --headers "$lib" "$tmp" 9>&-
 cp "$tmp/tonearm_ffiFFI.h" "$here/Sources/tonearm_ffiFFI/include/"
 cp "$tmp/tonearm_ffi.swift" "$here/Sources/SDAT/Core/TonearmFFI.generated.swift"

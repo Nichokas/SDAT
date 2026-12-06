@@ -71,24 +71,44 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
 
       - name: Toolchain info
+        id: rust-env
         run: |
-          xcodebuild -version
-          xcrun -sdk iphoneos --show-sdk-path
+          set -euo pipefail
+          sdk_path="$(xcrun -sdk iphoneos --show-sdk-path)"
+          sdk_ver="$(xcrun -sdk iphoneos --show-sdk-build-version)"
+          echo "$sdk_path ($sdk_ver)"
           swift --version
+          command -v rustc >/dev/null || rustup toolchain install stable --profile minimal
+          toolchain_hash="$({ rustc -vV; swift --version; echo "iphoneos-sdk=$sdk_path ($sdk_ver)"; } | shasum -a 256 | cut -c1-16)"
+          echo "toolchain_hash=$toolchain_hash" >> "$GITHUB_OUTPUT"
+
+      # Swift-only PRs reuse main's non-release Rust archive and bindings instead of recompiling Rust.
+      # Releases always skip this cache so Last.fm build-time keys are compiled in.
+      - name: Restore Rust core archive
+        id: ios-rust-core
+        if: env.RELEASE_TAG == ''
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            sdat-mobile/RustLib/libtonearm_ffi.a
+            sdat-mobile/Sources/tonearm_ffiFFI/include/tonearm_ffiFFI.h
+            sdat-mobile/Sources/SDAT/Core/TonearmFFI.generated.swift
+          key: ios-rust-core-v1-${{ steps.rust-env.outputs.toolchain_hash }}-${{ hashFiles('sdat-core/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/ios-build.yml') }}
 
       - name: Install Rust iOS target
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup target add aarch64-apple-ios
+        if: steps.ios-rust-core.outputs.cache-hit != 'true'
+        run: rustup target add aarch64-apple-ios
 
       # Keyed on rustc and on this file, which holds the build flags: either changing otherwise leaves an
       # exact-hit cache whose artifacts are all stale and never get saved again.
       - uses: Swatinem/rust-cache@v2
+        if: steps.ios-rust-core.outputs.cache-hit != 'true'
         with:
-          shared-key: ios-${{ hashFiles('.github/workflows/ios-build.yml') }}
+          shared-key: ios-v2-${{ hashFiles('.github/workflows/ios-build.yml') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build Rust core and Swift bindings
+        if: steps.ios-rust-core.outputs.cache-hit != 'true'
         # Release builds only, so code in a pull request never sees the key.
         env:
           SDAT_LASTFM_API_KEY: ${{ env.RELEASE_TAG != '' && github.event_name != 'pull_request' && secrets.SDAT_LASTFM_API_KEY || '' }}
@@ -106,14 +126,38 @@ jobs:
           mkdir -p "$app/RustLib"
           cp "$lib" "$app/RustLib/libtonearm_ffi.a"
           tmp="$(mktemp -d)"
-          cargo run -q -p tonearm-ffi --features bindgen --bin uniffi-bindgen-swift -- \
+          cargo run -q -p tonearm-bindgen --bin uniffi-bindgen-swift -- \
             --swift-sources --headers "$lib" "$tmp"
           cp "$tmp/tonearm_ffiFFI.h" "$app/Sources/tonearm_ffiFFI/include/"
           cp "$tmp/tonearm_ffi.swift" "$app/Sources/SDAT/Core/TonearmFFI.generated.swift"
           du -h "$app/RustLib/libtonearm_ffi.a"
 
+      - name: Save Rust core archive
+        if: github.ref == 'refs/heads/main' && env.RELEASE_TAG == '' && steps.ios-rust-core.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            sdat-mobile/RustLib/libtonearm_ffi.a
+            sdat-mobile/Sources/tonearm_ffiFFI/include/tonearm_ffiFFI.h
+            sdat-mobile/Sources/SDAT/Core/TonearmFFI.generated.swift
+          key: ios-rust-core-v1-${{ steps.rust-env.outputs.toolchain_hash }}-${{ hashFiles('sdat-core/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/ios-build.yml') }}
+
       - name: Install xtool
-        run: brew install xtool-org/tap/xtool && xtool --version
+        run: |
+          set -euo pipefail
+          zip="$RUNNER_TEMP/xtool.app.zip"
+          curl -fsSL -o "$zip" https://github.com/xtool-org/xtool/releases/download/1.24.0/xtool.app.zip
+          echo "a56e98d69dea02a97a17e609f0ae8771c57ffaab23f1d62513fd9ada222026b3  $zip" | shasum -a 256 -c
+          ditto -xk "$zip" /Applications
+          echo "/Applications/xtool.app/Contents/Resources/bin" >> "$GITHUB_PATH"
+          /Applications/xtool.app/Contents/Resources/bin/xtool --version
+
+      - name: Restore SwiftPM cache
+        id: spm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: ios-spm-v1-${{ hashFiles('sdat-mobile/Package.swift') }}
 
       # Only for release builds: PR, branch and dispatch builds keep the empty DSN, so the app never starts Sentry.
       - name: Set the Sentry DSN
@@ -159,6 +203,13 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/out"
           (cd "$tmp" && zip -qry "$GITHUB_WORKSPACE/out/SDAT-unsigned.ipa" .)
           unzip -l "$GITHUB_WORKSPACE/out/SDAT-unsigned.ipa" | awk '/Payload\/[^\/]+\.app\// && n++ < 5'
+
+      - name: Save SwiftPM cache
+        if: github.ref == 'refs/heads/main' && steps.spm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: ios-spm-v1-${{ hashFiles('sdat-mobile/Package.swift') }}
 
       # Sentry symbolicates crashes only with the dSYM whose UUID matches the shipped binary, and dsymutil can
       # build it only while the object files and Rust archive of this build are still on disk.

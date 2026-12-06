@@ -57,7 +57,7 @@ jobs:
     container: fedora:latest
     steps:
       - name: Install GTK/GStreamer deps
-        run: dnf -y install --setopt=install_weak_deps=False tar zstd cargo rust gcc git-core gtk4-devel libadwaita-devel gstreamer1-devel gstreamer1-plugins-base-devel libsecret-devel openssl-devel glib2-devel
+        run: dnf -y install --setopt=install_weak_deps=False --setopt=max_parallel_downloads=10 --setopt=timeout=15 --setopt=minrate=10000 tar zstd cargo rust gcc git-core gtk4-devel libadwaita-devel gstreamer1-devel gstreamer1-plugins-base-devel libsecret-devel openssl-devel glib2-devel
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -70,49 +70,80 @@ jobs:
         run: cargo test -p sdat-desktop --locked
   desktop-windows:
     needs: review-gate
+    name: desktop-windows (${{ matrix.task }})
     runs-on: windows-latest
+    # Debug unit tests and the release bundle share no Cargo outputs, so run them side by side.
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [test, bundle]
     env:
       # Outside the MSYS2 home, so rust-cache finds the registry.
       CARGO_HOME: ${{ github.workspace }}\..\cargo-home
+      MSYSTEM: UCRT64
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld
     steps:
-      # UCRT64 packages GTK, libadwaita and GStreamer for Windows; its own Rust matches their C runtime.
-      - uses: msys2/setup-msys2@v2
-        id: msys2
-        with:
-          msystem: UCRT64
-          update: true
-          install: >-
-            mingw-w64-ucrt-x86_64-rust
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-pkgconf
-            mingw-w64-ucrt-x86_64-gtk4
-            mingw-w64-ucrt-x86_64-libadwaita
-            mingw-w64-ucrt-x86_64-gstreamer
-            mingw-w64-ucrt-x86_64-gst-plugins-base
-            mingw-w64-ucrt-x86_64-gst-plugins-good
-            mingw-w64-ucrt-x86_64-gst-plugins-bad
-            mingw-w64-ucrt-x86_64-glib-networking
-            mingw-w64-ucrt-x86_64-adwaita-icon-theme
-            mingw-w64-ucrt-x86_64-hicolor-icon-theme
-            mingw-w64-ucrt-x86_64-librsvg
-            mingw-w64-ucrt-x86_64-ntldd
-            zip
-      - name: Put the UCRT64 toolchain on PATH
-        run: Add-Content $env:GITHUB_PATH "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Configure MSYS2 path and Defender exclusions
+        run: |
+          $msys2Dir = "$env:RUNNER_TEMP\msys64"
+          Add-Content $env:GITHUB_ENV "MSYS2_DIR=$msys2Dir"
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:CARGO_HOME, $msys2Dir -ErrorAction SilentlyContinue
+      # Caching the installed prefix skips ~2 min of pacman extraction on every run and keeps
+      # PRs from writing ~400 MB pacman tarball caches into the 10 GB quota.
+      - name: Restore MSYS2 UCRT64 environment
+        id: msys2-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.MSYS2_DIR }}
+          key: msys2-ucrt64-v1-${{ hashFiles('sdat-desktop/packaging/windows/msys2-packages.txt') }}
+      - name: Read MSYS2 package list
+        if: steps.msys2-cache.outputs.cache-hit != 'true'
+        id: msys2-pkgs
+        run: |
+          $pkgs = (Get-Content sdat-desktop/packaging/windows/msys2-packages.txt | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^#' }) -join ' '
+          Add-Content $env:GITHUB_OUTPUT "packages=$pkgs"
+      # UCRT64 packages GTK, libadwaita and GStreamer for Windows; its own Rust matches their C runtime.
+      - uses: msys2/setup-msys2@v2
+        if: steps.msys2-cache.outputs.cache-hit != 'true'
+        with:
+          msystem: UCRT64
+          location: ${{ runner.temp }}
+          update: true
+          cache: false
+          install: ${{ steps.msys2-pkgs.outputs.packages }}
+      - name: Clean MSYS2 package cache before saving
+        if: github.ref == 'refs/heads/main' && matrix.task == 'test' && steps.msys2-cache.outputs.cache-hit != 'true'
+        run: |
+          Remove-Item -Recurse -Force "$env:MSYS2_DIR\var\cache\pacman\pkg\*" -ErrorAction SilentlyContinue
+          taskkill /F /FI "MODULES eq msys-2.0.dll" 2>$null
+          exit 0
+      - name: Save MSYS2 UCRT64 environment
+        if: github.ref == 'refs/heads/main' && matrix.task == 'test' && steps.msys2-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.MSYS2_DIR }}
+          key: msys2-ucrt64-v1-${{ hashFiles('sdat-desktop/packaging/windows/msys2-packages.txt') }}
+      - name: Put the UCRT64 toolchain on PATH
+        run: Add-Content $env:GITHUB_PATH "$env:MSYS2_DIR\ucrt64\bin"
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: desktop-windows
+          shared-key: desktop-windows-${{ matrix.task }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test core and desktop app
+        if: matrix.task == 'test'
         run: cargo test -p tonearm-core -p sdat-desktop --locked
       - name: Bundle the portable zip
-        shell: msys2 {0}
+        if: matrix.task == 'bundle'
         timeout-minutes: 20
-        run: sdat-desktop/packaging/windows/bundle.sh
+        env:
+          CHERE_INVOKING: "1"
+          MSYS2_PATH_TYPE: minimal
+        run: '& "$env:MSYS2_DIR\usr\bin\bash.exe" -leo pipefail sdat-desktop/packaging/windows/bundle.sh'
       - uses: actions/upload-artifact@v4
+        if: matrix.task == 'bundle'
         with:
           name: SDAT-windows-x86_64
           path: dist/SDAT-windows-x86_64.zip
