@@ -498,7 +498,7 @@ fn sign_in(window: &adw::ApplicationWindow) {
             Ok(d) => d,
             Err(e) => {
                 toast(&tr("Sign in failed or aborted"));
-                log::error!("{e:#}");
+                log::log!(crate::diagnostics::level_of(&e), "sign in failed error={e:#}");
                 return;
             }
         };
@@ -513,7 +513,7 @@ fn sign_in(window: &adw::ApplicationWindow) {
         match r {
             Err(e) => {
                 toast(&tr("Sign in failed or aborted"));
-                log::error!("{e:#}");
+                log::log!(crate::diagnostics::level_of(&e), "sign in failed error={e:#}");
             }
             Ok(resp) => {
                 let token = resp.refresh_token.clone();

@@ -333,7 +333,7 @@ pub fn continue_here() {
             Ok(()) => apply_upcoming(),
             Err(e) => {
                 UPCOMING.with(RefCell::take);
-                log::error!("handoff: continue here failed error={e:#}");
+                log::log!(crate::diagnostics::level_of(&e), "handoff: continue here failed error={e:#}");
                 player::toasts().notify(&tr("Could not continue playback here"));
                 banner().set(ELSEWHERE.with(|s| s.borrow().clone()));
             }

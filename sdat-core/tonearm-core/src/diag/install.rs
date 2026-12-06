@@ -9,10 +9,18 @@ use super::{Level, Via, ingest, redact};
 /// Crates whose debug and trace output verbose mode keeps; the rest (hyper, rustls, iroh) would flood the buffer.
 const OWN_CRATES: [&str; 3] = ["tonearm_core", "tonearm_ffi", "sdat_desktop"];
 
+fn own(target: &str) -> bool {
+    OWN_CRATES.iter().any(|c| target.strip_prefix(c).is_some_and(|rest| rest.is_empty() || rest.starts_with("::")))
+}
+
 fn accepts(level: log::Level, target: &str, max: LevelFilter) -> bool {
-    level <= max
-        && (level <= log::Level::Info
-            || OWN_CRATES.iter().any(|c| target.strip_prefix(c).is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))))
+    level <= max && (level <= log::Level::Info || own(target))
+}
+
+/// A dependency's error (rustls failing a certificate, say) comes back to our code as the error it then
+/// reports itself: as an error it would reach the sink twice for one failure.
+fn level(level: log::Level, target: &str) -> Level {
+    if level == log::Level::Error && !own(target) { Level::Warn } else { level.into() }
 }
 
 struct Logger;
@@ -26,7 +34,7 @@ impl Log for Logger {
 
     fn log(&self, record: &Record) {
         if self.enabled(record.metadata()) {
-            ingest(record.level().into(), record.target(), &record.args().to_string(), None, Via::Logger);
+            ingest(level(record.level(), record.target()), record.target(), &record.args().to_string(), None, Via::Logger);
         }
     }
 
@@ -64,7 +72,7 @@ pub(super) fn install() {
 mod tests {
     use log::{Level, LevelFilter};
 
-    use super::accepts;
+    use super::{accepts, level};
 
     #[test]
     fn verbose_keeps_debug_from_own_crates_only() {
@@ -74,5 +82,12 @@ mod tests {
         assert!(!accepts(Level::Debug, "tonearm_corex", LevelFilter::Debug));
         assert!(accepts(Level::Info, "iroh::magicsock", LevelFilter::Debug));
         assert!(!accepts(Level::Debug, "tonearm_core", LevelFilter::Info));
+    }
+
+    #[test]
+    fn errors_of_dependencies_are_warnings() {
+        assert_eq!(level(Level::Error, "rustls_platform_verifier::verification::others"), super::Level::Warn);
+        assert_eq!(level(Level::Error, "sdat_desktop::router"), super::Level::Error);
+        assert_eq!(level(Level::Warn, "iroh::magicsock"), super::Level::Warn);
     }
 }

@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use sentry::protocol::{Attachment, Breadcrumb};
+use tonearm_core::CoreError;
 use tonearm_core::diag::{self, Event, Level, Sink};
 
 use crate::settings::{self, Consent};
@@ -102,6 +103,12 @@ pub fn close() {
     sentry::Hub::main().bind_client(None);
     // Not the client guard of `sentry::init`: its drop closes whatever client the dropping thread's hub holds.
     client.close(Some(FLUSH));
+}
+
+/// How to log a failure. One of the user's network (offline, DNS, a proxy that intercepts TLS) is no SDAT bug:
+/// a warning, which reaches Sentry only as a breadcrumb.
+pub fn level_of(e: &anyhow::Error) -> log::Level {
+    if matches!(e.downcast_ref::<CoreError>(), Some(CoreError::Network(_))) { log::Level::Warn } else { log::Level::Error }
 }
 
 /// The sink handed to `diag::init`. It does nothing while Sentry is not running.
