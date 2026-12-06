@@ -105,9 +105,7 @@ pub fn close() {
     client.close(Some(FLUSH));
 }
 
-/// How to log a failure. One of the user's network (offline, DNS, a proxy that intercepts TLS) is no SDAT bug:
-/// a warning, which reaches Sentry only as a breadcrumb.
-pub fn level_of(e: &anyhow::Error) -> log::Level {
+pub fn warn_on_network(e: &anyhow::Error) -> log::Level {
     if matches!(e.downcast_ref::<CoreError>(), Some(CoreError::Network(_))) { log::Level::Warn } else { log::Level::Error }
 }
 
@@ -175,6 +173,15 @@ mod tests {
 
     fn event(level: Level, target: &str, message: &str, backtrace: Option<&str>) -> Event {
         Event { seq: 1, at_ms: 0, level, target: target.into(), message: message.into(), backtrace: backtrace.map(Into::into) }
+    }
+
+    #[test]
+    fn only_network_failures_are_warnings() {
+        use anyhow::Context as _;
+        let tls = Err::<(), _>(CoreError::Network("invalid peer certificate: UnknownIssuer".into())).context("handler failed").unwrap_err();
+        assert_eq!(warn_on_network(&tls), log::Level::Warn);
+        assert_eq!(warn_on_network(&CoreError::http(500u16, "unexpected status code: 500").into()), log::Level::Error);
+        assert_eq!(warn_on_network(&anyhow::anyhow!("tracklist produced no valid tracks to be played")), log::Level::Error);
     }
 
     #[test]

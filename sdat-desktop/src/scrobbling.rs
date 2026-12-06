@@ -25,10 +25,7 @@ pub fn lastfm_unconfigure() {
     tonearm_core::lastfm_stats::forget();
 }
 
-/// A rejected session is no failure to report: it would keep showing as logged in while nothing
-/// scrobbles, so log out and preferences offers to log in again. Logins from before the SDAT API
-/// key end up here.
-fn lastfm_failed(what: &str, e: &tonearm_core::CoreError, sk: String) {
+fn log_error_or_log_out(what: &str, e: &tonearm_core::CoreError, sk: String) {
     if !matches!(e, tonearm_core::CoreError::LastFm { code: LASTFM_ERR_INVALID_SESSION, .. }) {
         log::error!("error while {what} error={e:#}");
         return;
@@ -72,7 +69,7 @@ fn now_playing(meta: TrackMeta) {
         if c.lfm
             && let Err(e) = lastfm_call("track.updateNowPlaying", &lastfm_track_params(&meta, &c.lfm_sk), true, true)
         {
-            lastfm_failed("updating now playing", &e, c.lfm_sk);
+            log_error_or_log_out("updating now playing", &e, c.lfm_sk);
         }
     });
 }
@@ -88,7 +85,7 @@ fn scrobble(meta: TrackMeta, listened_at: i64) {
             // Last.fm expects the time the track started playing.
             p.push(("timestamp", listened_at.to_string()));
             if let Err(e) = lastfm_call("track.scrobble", &p, true, true) {
-                lastfm_failed("scrobbling", &e, c.lfm_sk);
+                log_error_or_log_out("scrobbling", &e, c.lfm_sk);
             }
         }
     });

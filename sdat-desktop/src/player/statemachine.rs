@@ -839,7 +839,7 @@ impl Machine {
                 };
                 if let Err(e) = r {
                     // Deviation from Go: don't stay stuck in PREPARING with a spinner.
-                    log::log!(crate::diagnostics::level_of(&e), "failed to start playback: {e:#}");
+                    log::log!(crate::diagnostics::warn_on_network(&e), "failed to start playback: {e:#}");
                     self.stopped_after_failed_start.set(true);
                     self.state.set(State::Stopped);
                     if let Err(e) = on_stopped(&*self.playbin) {
@@ -878,7 +878,7 @@ impl Machine {
                 }
                 .await;
                 if let Err(e) = &r {
-                    log::log!(crate::diagnostics::level_of(e), "failed to enqueue next track: {e:#}");
+                    log::log!(crate::diagnostics::warn_on_network(e), "failed to enqueue next track: {e:#}");
                 }
                 // Without a next URI the track ends in EOS, and `on_eos_stopped` starts the next queued track.
                 // PlayingGapless -> Playing runs no exit or entry action (the worker never stopped), so the
@@ -906,7 +906,7 @@ impl Machine {
                 };
                 if let Err(e) = r {
                     // Stuck in PlayingRetrying, Play would do nothing.
-                    log::log!(crate::diagnostics::level_of(&e), "failed to reload the stream: {e:#}");
+                    log::log!(crate::diagnostics::warn_on_network(&e), "failed to reload the stream: {e:#}");
                     let track = track_changed().with(|t| t.as_ref().map(|e| e.track.id().to_string()));
                     self.retry_position.set(None);
                     self.state.set(State::Stopped);

@@ -427,18 +427,21 @@ thread_local! {
     static ERRORS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Errors logged so far, by every test: `needle` must be unique to the asking one.
-fn logged_errors(needle: &str) -> usize {
+fn capture_log() -> u64 {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| tonearm_core::diag::init(None, None));
-    tonearm_core::diag::events_since(0).iter().filter(|e| e.level == tonearm_core::diag::Level::Error && e.message.contains(needle)).count()
+    tonearm_core::diag::events_since(0).last().map_or(0, |e| e.seq)
 }
 
-/// Media keys and MPRIS pause a paused player and play a playing one: nothing to do, and no failure.
+fn logged_errors(since: u64, needle: &str) -> usize {
+    tonearm_core::diag::events_since(since).iter().filter(|e| e.level == tonearm_core::diag::Level::Error && e.message.contains(needle)).count()
+}
+
 #[test]
 fn pause_while_paused_and_play_while_playing_change_nothing() {
     let ctx = glib::MainContext::new();
     ctx.with_thread_default(|| {
+        let log = capture_log();
         let pb = Rc::new(Testbin::default());
         let m = test_machine(&pb);
         m.state.set(State::Paused);
@@ -450,7 +453,7 @@ fn pause_while_paused_and_play_while_playing_change_nothing() {
         while ctx.iteration(false) {}
         assert_eq!(m.state.get(), State::Playing);
         assert_eq!(pb.state.get(), None, "the pipeline was not touched");
-        assert_eq!(logged_errors("state=Paused trigger=TRIGGER_PAUSE") + logged_errors("state=Playing trigger=TRIGGER_RESUME"), 0);
+        assert_eq!(logged_errors(log, "state=Paused trigger=TRIGGER_PAUSE") + logged_errors(log, "state=Playing trigger=TRIGGER_RESUME"), 0);
     })
     .unwrap();
 }
@@ -673,6 +676,7 @@ fn failed_start_clears_and_reports() {
     let ctx = glib::MainContext::new();
     ctx.with_thread_default(|| {
         ERRORS.with(|v| v.borrow_mut().clear());
+        let log = capture_log();
         let pb = Rc::new(Testbin { state_error: Some("start failed in failed_start_clears_and_reports"), ..Default::default() });
         let m = test_machine(&pb);
         track_changed().set(Some(TrackChangedEvent { track: Track::default(), skip_history: false }));
@@ -681,7 +685,7 @@ fn failed_start_clears_and_reports() {
         assert_eq!(m.state.get(), State::Stopped);
         assert!(track_changed().get().is_none());
         assert_eq!(ERRORS.with(|v| v.borrow().len()), 1);
-        assert_eq!(logged_errors("start failed in failed_start_clears_and_reports"), 1, "one failure, one report");
+        assert_eq!(logged_errors(log, "start failed in failed_start_clears_and_reports"), 2, "once for the failure and once for the pipeline reset that fails too, not twice for the failure");
     })
     .unwrap();
 }
@@ -712,6 +716,7 @@ fn failed_reload_stops() {
     let ctx = glib::MainContext::new();
     ctx.with_thread_default(|| {
         ERRORS.with(|v| v.borrow_mut().clear());
+        let log = capture_log();
         let pb = Rc::new(Testbin { state_error: Some("reload failed in failed_reload_stops"), ..Default::default() });
         let m = test_machine(&pb);
         m.state.set(State::Paused);
@@ -720,7 +725,7 @@ fn failed_reload_stops() {
         while ctx.iteration(false) {}
         assert_eq!(m.state.get(), State::Stopped);
         assert_eq!(ERRORS.with(|v| v.borrow().len()), 1);
-        assert_eq!(logged_errors("reload failed in failed_reload_stops"), 1, "one failure, one report");
+        assert_eq!(logged_errors(log, "reload failed in failed_reload_stops"), 2, "once for the failure and once for the pipeline reset that fails too, not twice for the failure");
     })
     .unwrap();
 }
