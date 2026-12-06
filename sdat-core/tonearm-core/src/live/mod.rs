@@ -50,6 +50,23 @@ pub const HOST_TIMEOUT_NS: i64 = 120_000_000_000;
 /// welcomed again (a fresh `Hello` after the host forgot it) and resyncs.
 pub const GUEST_RETRY_NS: i64 = 600_000_000_000;
 
+/// How many of the host's upcoming tracks a guest keeps whole in its audio cache.
+pub const GUEST_FILL_AHEAD: usize = 3;
+
+/// Tracks a guest downloads whole into its audio cache, most urgent first.
+///
+/// The `playing` one comes first: its stream buffers only about a minute ahead, so a dead zone would cut it off
+/// mid-song. The next [`GUEST_FILL_AHEAD`] of `upcoming` follow. Callers skip the ones already on disk.
+pub fn guest_fills(playing: Option<&str>, upcoming: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = playing.map(str::to_owned).into_iter().collect();
+    for id in upcoming.iter().take(GUEST_FILL_AHEAD) {
+        if !out.contains(id) {
+            out.push(id.clone());
+        }
+    }
+    out
+}
+
 /// Random 128-bit id as 32 hex chars (queue entries, ops, sessions).
 pub fn new_id() -> String {
     format!("{:032x}", rand::random::<u128>())
@@ -62,4 +79,21 @@ pub fn mono_now_ns() -> i64 {
     use std::time::Instant;
     static BASE: OnceLock<Instant> = OnceLock::new();
     i64::try_from(BASE.get_or_init(Instant::now).elapsed().as_nanos()).unwrap_or(i64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_guest_fills_the_playing_track_before_the_next_ones() {
+        assert_eq!(guest_fills(Some("now"), &ids(&["a", "b", "c", "d"])), ids(&["now", "a", "b", "c"]));
+        assert_eq!(guest_fills(None, &ids(&["a", "b"])), ids(&["a", "b"]));
+        // The same song queued again is one file.
+        assert_eq!(guest_fills(Some("a"), &ids(&["a", "b", "b"])), ids(&["a", "b"]));
+    }
 }

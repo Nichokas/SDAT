@@ -334,6 +334,12 @@ pub enum LiveCorrection {
     Seek { position_ms: i64 },
 }
 
+/// What a guest keeps whole in its audio cache, most urgent first: `playing`, then the next few of `upcoming`.
+#[uniffi::export]
+pub fn live_guest_fills(playing: Option<String>, upcoming: Vec<String>) -> Vec<String> {
+    tonearm_core::live::guest_fills(playing.as_deref(), &upcoming)
+}
+
 /// A session this device joined.
 #[derive(uniffi::Object)]
 pub struct LiveGuest(net::LiveGuest, ControlSlot);

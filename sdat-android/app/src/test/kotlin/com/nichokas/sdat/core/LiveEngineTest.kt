@@ -31,6 +31,52 @@ class LiveEngineTest {
         assertEquals(10L, engine.liveSettledAt)
     }
 
+    @Test fun aGuestStreamStalledForTwoSecondsMovesToTheCachedCopy() = runBlocking {
+        var now = 0L
+        val port = TestPort()
+        val engine = LiveEngine(port, this) { now }
+        engine.liveFollowing = true
+
+        engine.resumeStalledFromCache()
+        now = STALL_SWITCH_MS - 1
+        engine.resumeStalledFromCache()
+        assertEquals(0, port.cacheResumes)
+        now = STALL_SWITCH_MS
+        engine.resumeStalledFromCache()
+        assertEquals(1, port.cacheResumes)
+
+        // Audio that advances again starts the count over.
+        port.advancing = true
+        engine.resumeStalledFromCache()
+        port.advancing = false
+        now += 1
+        engine.resumeStalledFromCache()
+        now += STALL_SWITCH_MS - 1
+        engine.resumeStalledFromCache()
+        assertEquals(1, port.cacheResumes)
+
+        // A rebuffer counts as loading but is the stall itself; a fetch of the stream is not.
+        port.loading = true
+        now += 1
+        engine.resumeStalledFromCache()
+        assertEquals(2, port.cacheResumes)
+        port.fetching = true
+        now += 10 * STALL_SWITCH_MS
+        engine.resumeStalledFromCache()
+        now += 10 * STALL_SWITCH_MS
+        engine.resumeStalledFromCache()
+        assertEquals(2, port.cacheResumes)
+        port.fetching = false
+
+        // A track already playing from disk has nothing to move to.
+        port.isLocal = true
+        now += 10 * STALL_SWITCH_MS
+        engine.resumeStalledFromCache()
+        now += 10 * STALL_SWITCH_MS
+        engine.resumeStalledFromCache()
+        assertEquals(2, port.cacheResumes)
+    }
+
     @Test fun hostUsesTheRequestedPositionWhileTheNewItemLoads() = runBlocking {
         val port = TestPort()
         val engine = LiveEngine(port, this) { 0L }
@@ -244,6 +290,7 @@ class LiveEngineTest {
         override var bufferedMs = 20_000L
         override var isLocal = false
         var prepareLiveJoinCalls = 0
+        var cacheResumes = 0
         val seekCalls = mutableListOf<Long>()
         var inFlightLoad: Job? = null
         val queue = PlayQueue<String> { it }
@@ -261,6 +308,7 @@ class LiveEngineTest {
         override fun toggle() { requested = !requested }
         override fun load(track: Track, atMs: Long, playing: Boolean) = Unit
         override fun followingChanged() = Unit
+        override fun resumeFromCache() { cacheResumes++ }
         override fun prepareLiveJoin() {
             prepareLiveJoinCalls++
             inFlightLoad?.cancel()
