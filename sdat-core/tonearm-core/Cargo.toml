@@ -61,3 +61,7 @@ harness = false
 [[bench]]
 name = "live"
 harness = false
+
+[[bench]]
+name = "playqueue"
+harness = false

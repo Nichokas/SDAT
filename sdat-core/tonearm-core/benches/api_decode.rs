@@ -81,18 +81,3 @@ fn resolve_tracks(bencher: divan::Bencher, n: usize) {
     assert_eq!(resolve(&page).len(), n);
     bencher.bench(|| resolve(black_box(&page)));
 }
-
-/// Both steps, as a paginator does for each page.
-#[divan::bench(args = SIZES)]
-fn decode_and_resolve_page(bencher: divan::Bencher, n: usize) {
-    let page = playlist_page(n);
-    bencher.bench(|| {
-        let r: Relationships = openapi::from_slice_lenient(black_box(page.as_bytes())).expect("page decodes");
-        resolve(&r)
-    });
-}
-
-#[divan::bench]
-fn parse_iso8601_duration() -> Option<std::time::Duration> {
-    openapi::parse_iso8601_duration(black_box("P1DT2H34M56S"))
-}
