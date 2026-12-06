@@ -46,6 +46,8 @@ private class FakeHost : LiveHostInterface {
 
     override fun setPlayback(itemId: String?, trackId: String?, positionMs: Long, playing: Boolean) {
         anchors += Anchor(itemId, trackId, positionMs, playing)
+        // A pause ends the core's hold.
+        if (!playing) held = false
     }
 
     override fun end() = Unit
@@ -196,6 +198,18 @@ class HostPublisherTest {
         assertEquals(listOf("pause", "pause"), player)
     }
 
+    @Test fun aSkippedToTrackThatStartsInStepIsPausedToo() {
+        publish(0, 0)
+        host.held = true
+        publish(1_000, 100, queue = listOf("b", "c"))
+        publish(1_200, 0, playing = false, queue = listOf("c"))
+        // It starts where the held anchor already puts it: no new anchor goes out.
+        val sent = host.anchors.size
+        publish(1_250, 50, playing = true, queue = listOf("c"))
+        assertEquals(sent, host.anchors.size)
+        assertEquals(listOf("pause", "pause"), player)
+    }
+
     @Test fun aPauseWhileHeldEndsTheWait() {
         publish(0, 0)
         host.held = true
@@ -205,7 +219,7 @@ class HostPublisherTest {
         assertTrue(publisher.heldPlayPause(play = false))
         publish(1_100, 100, playing = false, queue = listOf("b", "c"))
         assertFalse(host.anchors.last().playing)
-        host.held = false
+        assertFalse(host.held)
         assertTrue(publisher.pollHold())
         assertEquals("the user's pause is kept", listOf("pause"), player)
         assertFalse(publisher.heldPlayPause(play = true))

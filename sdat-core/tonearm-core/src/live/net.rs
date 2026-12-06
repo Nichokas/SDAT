@@ -851,8 +851,10 @@ impl LiveGuest {
     /// See [`GuestSession::set_ready_tracks`]. Without a stream the set is
     /// kept and sent after the next `Welcome`.
     pub fn set_ready_tracks(&self, track_ids: Vec<String>) {
-        let tx = self.tx.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        // The transport is read under the session lock: a Welcome handled in
+        // between would otherwise find the set sent while this send is lost.
         let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let tx = self.tx.lock().unwrap_or_else(PoisonError::into_inner).clone();
         if let Some(m) = s.set_ready_tracks(track_ids)
             && tx.is_none_or(|tx| tx.send(m).is_err())
         {

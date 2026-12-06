@@ -591,10 +591,7 @@ final class Live {
     /// Returns whether it was held.
     @discardableResult
     func endHoldPaused() -> Bool {
-        guard host != nil, held else { return false }
-        held = false
-        hostTick()
-        return true
+        heldPlayPause(play: false)
     }
 
     /// Host: a play or pause asked while the player is held. A pause ends the

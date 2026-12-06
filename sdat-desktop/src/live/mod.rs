@@ -908,6 +908,12 @@ fn recording_anchors() -> bool {
 /// `seek_target`: the position a seek (or fresh track start / repeat) just
 /// asked for; the pipeline may still report the previous position.
 fn publish_playback_at(seek_target: Option<Duration>) {
+    publish(seek_target, false);
+}
+
+/// `paused`: published paused whatever the player reports, as a queued pause
+/// has not reached it yet.
+fn publish(seek_target: Option<Duration>, paused: bool) {
     let h = host();
     let recording = recording_anchors();
     if h.is_none() && !recording {
@@ -916,7 +922,7 @@ fn publish_playback_at(seek_target: Option<Duration>) {
     let ps = player::playback_state_changed().get();
     LAST_STATUS.with(|l| l.set(Some((ps.status, ps.loading || ps.buffering))));
     // A held player still means to play (see `HostSession::playback_held`).
-    let playing = ps.status == PlaybackStatus::Playing && !ps.loading && !ps.buffering || HELD.with(Cell::get);
+    let playing = !paused && (ps.status == PlaybackStatus::Playing && !ps.loading && !ps.buffering || HELD.with(Cell::get));
     let item = CURRENT_ITEM.with(|c| c.borrow().clone());
     let track = if item.is_some() || recording { player::current_track_id() } else { None };
     let changed = LAST_TRACK.with(|l| {
@@ -986,7 +992,7 @@ fn held_play_pause(play: bool) -> bool {
         // A real pause: a replacement track still loading (Next while held)
         // would otherwise start on its own.
         player::pause();
-        publish_playback();
+        publish(None, true);
     }
     true
 }

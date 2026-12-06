@@ -143,15 +143,19 @@ internal class HostPublisher(
         val s = sent
         if (!force && s != null && s.item == item && s.playing == playing && at - s.at < REFRESH_MS) {
             val expected = s.ms + if (playing) at - s.at else 0
-            if (abs(expected - positionMs) < JUMP_MS) return
+            if (abs(expected - positionMs) < JUMP_MS) return holdPlayer(playerPlaying)
         }
         host.setPlayback(item, current, positionMs, playing)
         sent = Anchor(item, playing, positionMs, at)
-        // Also a replacement track (Next while held), which loads to play.
-        if (host.playbackHeld() && (!held || playerPlaying)) {
-            held = true
-            pausePlayer()
-        }
+        holdPlayer(playerPlaying)
+    }
+
+    /** Pauses the player while the host holds its track: when the hold begins, and when a replacement track (Next
+     * while held) starts playing, whether or not its anchor was resent. */
+    private fun holdPlayer(playerPlaying: Boolean) {
+        if (!host.playbackHeld() || held && !playerPlaying) return
+        held = true
+        pausePlayer()
     }
 
     /** Call often while [held]: starts the player once the host lets the new track start. True when no longer held. */

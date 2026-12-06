@@ -1861,6 +1861,9 @@ fn only_a_new_track_waits_and_a_pause_ends_the_hold() {
     // The user pauses while it waits: the hold ends, guests stay paused.
     let a = sent_anchor(&h.set_playback(Some("i2".into()), Some("2".into()), 50, false, 3 * S)).expect("published");
     assert!(!a.playing && !h.playback_held());
+    // Resumed while b still lacks it: it does not wait again.
+    let a = sent_anchor(&h.set_playback(Some("i2".into()), Some("2".into()), 50, true, 3 * S + 500 * MS)).expect("published");
+    assert!(a.playing && !h.playback_held());
     // Back on the first track: pause, resume and seek never wait.
     ready_from(&mut h, "a", &["1"], 4 * S);
     ready_from(&mut h, "b", &["1"], 4 * S);

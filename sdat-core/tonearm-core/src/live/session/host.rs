@@ -700,8 +700,10 @@ impl HostSession {
                 gate.position_ms = position_ms.max(0);
                 return Vec::new();
             }
-            // Paused by the user, or another track: the hold ends.
+            // Paused by the user, or another track: the hold ends. A resume of
+            // the same track does not wait again.
             self.gate = None;
+            self.started = !track_changed;
         }
         if track_changed {
             self.started = false;
