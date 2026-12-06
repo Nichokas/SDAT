@@ -585,11 +585,23 @@ object Live {
 
     // Host
 
+    /**
+     * Host: playback paused from outside Listen Together (a handoff to another device) while a new track waited for
+     * the guests: the wait ends without its automatic start.
+     */
+    fun endHoldPaused() {
+        heldPlayPause(play = false)
+    }
+
     /** Host: a play or pause while a new track waits for the guests (see [HostPublisher.heldPlayPause]). */
     private fun heldPlayPause(play: Boolean): Boolean {
         val p = publisher ?: return false
         if (!p.heldPlayPause(play)) return false
-        if (!play) hostTick()
+        if (!play) {
+            // A real pause: a replacement track still loading (Next while held) would otherwise start on its own.
+            if (player.playing) player.pause()
+            hostTick()
+        }
         return true
     }
 

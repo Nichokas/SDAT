@@ -657,6 +657,11 @@ impl HostSession {
         self.gate.is_some()
     }
 
+    #[cfg(test)]
+    pub(super) fn ready_peers(&self) -> usize {
+        self.ready.len()
+    }
+
     /// Joined guests that announced ready tracks, are reachable, and cannot
     /// start `track` right away. Unreachable guests are never waited for.
     fn waits_for(&self, track: &str, now_ns: i64) -> bool {
@@ -760,6 +765,7 @@ impl HostSession {
         for p in expired {
             self.guests.remove(&p);
             self.peer_last_heard_ns.remove(&p);
+            self.ready.remove(&p);
         }
         let mut out = self.release_if_ready(now_ns);
         if self.pending_anchor && now_ns - self.last_anchor_sent_ns >= DEBOUNCE_NS {

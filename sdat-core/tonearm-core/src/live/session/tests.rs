@@ -1873,6 +1873,15 @@ fn only_a_new_track_waits_and_a_pause_ends_the_hold() {
 }
 
 #[test]
+fn expired_guest_forgets_its_ready_tracks() {
+    let mut h = host_with_ready_guests();
+    assert_eq!(h.ready_peers(), 2);
+    // a and b fall silent with no transport callback; the timeout drops them.
+    h.tick(S + HOST_TIMEOUT_NS + S);
+    assert_eq!(h.ready_peers(), 0);
+}
+
+#[test]
 fn reconnected_guest_must_announce_ready_tracks_again() {
     let mut h = host_with_ready_guests();
     // b reconnects: until it reports again it is treated like an older app.

@@ -967,6 +967,13 @@ fn hold_player(local_playing: bool) {
     });
 }
 
+/// Host: playback paused from outside Listen Together (a handoff to another
+/// device) while a new track waited for the guests: the wait ends without
+/// its automatic start.
+pub fn end_hold_paused() {
+    held_play_pause(false);
+}
+
 /// Host: a play or pause asked while the player is held. A pause ends the
 /// wait and keeps the player paused; a play is what the release does
 /// anyway. Returns whether it was handled here.
@@ -976,6 +983,9 @@ fn held_play_pause(play: bool) -> bool {
     }
     if !play {
         HELD.with(|h| h.set(false));
+        // A real pause: a replacement track still loading (Next while held)
+        // would otherwise start on its own.
+        player::pause();
         publish_playback();
     }
     true

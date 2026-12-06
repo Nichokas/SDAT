@@ -169,7 +169,10 @@ final class HandoffHub {
                 // Signed out or into another account meanwhile: nothing of this send applies.
                 guard gen == generation else { return }
                 // Not what the user started while the send ran.
-                if (player.starts, player.plays) == sent, !Live.shared.isGuest { player.pause() }
+                if (player.starts, player.plays) == sent, !Live.shared.isGuest {
+                    Live.shared.endHoldPaused()
+                    player.pause()
+                }
                 Chrome.shared.flash("Playing on \(Self.name(device))")
             } catch {
                 if gen == generation { Chrome.shared.flash("Couldn't send to \(Self.name(device))") }
@@ -203,6 +206,7 @@ final class HandoffHub {
             Chrome.shared.flash("Continued from \(Self.name(r.from))")
         case .movedTo(let d):
             guard !Live.shared.isGuest else { return }
+            Live.shared.endHoldPaused()
             player.pause()
             Chrome.shared.flash("Playing on \(Self.name(d))")
         case .upcoming(let currentId, let tracks):

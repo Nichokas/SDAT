@@ -198,6 +198,7 @@ fn on_event(ev: HandoffEvent) {
             // What follows a resume here no longer starts.
             forget_resume();
             // Also when paused: a pause cancels a resume that would start playing later.
+            crate::live::end_hold_paused();
             player::pause();
             player::toasts().notify(&trf("Playing on %s", &[&name(&d)]));
         }
@@ -359,6 +360,7 @@ pub fn send_to(device_id: String) {
             Ok(()) => {
                 // Not what the user (or a joined Listen Together host) started while the send ran.
                 if (starts(), player::play_requests(), player::plays()) == sent && !crate::live::is_guest() {
+                    crate::live::end_hold_paused();
                     player::pause();
                 }
                 player::toasts().notify(&trf("Playing on %s", &[&target]));

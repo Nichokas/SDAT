@@ -585,10 +585,12 @@ final class Live {
         }
     }
 
-    /// Host: the system paused audio (headphones unplugged, a call) while a
-    /// new track waited for the guests. The wait ends without its automatic
-    /// start, so nothing plays on the speaker. Returns whether it was held.
-    func cancelHoldForSystemPause() -> Bool {
+    /// Host: something outside Listen Together paused playback (headphones
+    /// unplugged, a call, a handoff to another device) while a new track
+    /// waited for the guests. The wait ends without its automatic start.
+    /// Returns whether it was held.
+    @discardableResult
+    func endHoldPaused() -> Bool {
         guard host != nil, held else { return false }
         held = false
         hostTick()
@@ -602,6 +604,9 @@ final class Live {
         guard host != nil, held else { return false }
         if !play {
             held = false
+            // A real pause: a replacement track still loading (Next while
+            // held) would otherwise start on its own.
+            if player.isPlaying { player.pause() }
             hostTick()
         }
         return true

@@ -1001,7 +1001,7 @@ async fn run_guest_conn(
             m = inbox.recv() => {
                 let Some(m) = m else { break };
                 let now = mono_now_ns();
-                let (out, ev) = {
+                let ev = {
                     let mut s = state.lock().unwrap_or_else(PoisonError::into_inner);
                     let (mut out, mut ev) = s.on_message(m, now);
                     let heard = s.last_heard_ns();
@@ -1013,11 +1013,13 @@ async fn run_guest_conn(
                         out.extend(ping_out);
                         ev.extend(ping_ev);
                     }
-                    (out, ev)
+                    // Queued under the lock, like `LiveGuest::set_ready_tracks`,
+                    // so a newer `Ready` can never be overtaken by this one.
+                    for m in out {
+                        drop(tx.send(m));
+                    }
+                    ev
                 };
-                for m in out {
-                    drop(tx.send(m));
-                }
                 emit(ev);
             }
             _ = iv.tick() => {
