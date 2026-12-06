@@ -13,15 +13,15 @@ pub struct Testbin {
     pub volume: Cell<f64>,
     pub volume_should_error: bool,
     pub state: Cell<Option<gst::State>>,
-    pub state_should_error: bool,
+    pub state_error: Option<&'static str>,
     pub uri: RefCell<String>,
     pub seeks: RefCell<Vec<Duration>>,
 }
 
 impl Playbin for Testbin {
     fn set_state(&self, state: gst::State) -> Result<()> {
-        if self.state_should_error {
-            anyhow::bail!("set state failed");
+        if let Some(e) = self.state_error {
+            anyhow::bail!(e);
         }
         if self.reset_position_on_ready && matches!(state, gst::State::Ready | gst::State::Null) {
             self.position.set(Duration::ZERO);
@@ -114,7 +114,7 @@ fn on_playing_returns_state_error_without_updating_playback_state() {
     let initial = PlaybackState { duration: secs(60), position: secs(15), status: PlaybackStatus::Paused, loading: true, buffering: false };
     playback_state_changed().set(initial);
     let seen = capture_next_state();
-    assert!(on_playing(Rc::new(Testbin { state_should_error: true, ..Default::default() }), false).is_err());
+    assert!(on_playing(Rc::new(Testbin { state_error: Some("set state failed"), ..Default::default() }), false).is_err());
     assert!(seen.borrow().is_none());
     assert_eq!(playback_state_changed().get(), initial);
     stop_worker();
@@ -152,7 +152,7 @@ fn on_stopped_returns_state_error_without_updating_playback_state() {
     let initial = PlaybackState { duration: secs(60), position: secs(15), status: PlaybackStatus::Playing, loading: true, buffering: false };
     playback_state_changed().set(initial);
     let seen = capture_next_state();
-    assert!(on_stopped(&Testbin { state_should_error: true, ..Default::default() }).is_err());
+    assert!(on_stopped(&Testbin { state_error: Some("set state failed"), ..Default::default() }).is_err());
     assert!(seen.borrow().is_none());
     assert_eq!(playback_state_changed().get(), initial);
 }
@@ -427,6 +427,37 @@ thread_local! {
     static ERRORS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
+fn capture_log() -> u64 {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| tonearm_core::diag::init(None, None));
+    tonearm_core::diag::events_since(0).last().map_or(0, |e| e.seq)
+}
+
+fn logged_errors(since: u64, needle: &str) -> usize {
+    tonearm_core::diag::events_since(since).iter().filter(|e| e.level == tonearm_core::diag::Level::Error && e.message.contains(needle)).count()
+}
+
+#[test]
+fn pause_while_paused_and_play_while_playing_change_nothing() {
+    let ctx = glib::MainContext::new();
+    ctx.with_thread_default(|| {
+        let log = capture_log();
+        let pb = Rc::new(Testbin::default());
+        let m = test_machine(&pb);
+        m.state.set(State::Paused);
+        m.fire(Trigger::Pause);
+        while ctx.iteration(false) {}
+        assert_eq!(m.state.get(), State::Paused);
+        m.state.set(State::Playing);
+        m.fire(Trigger::Resume);
+        while ctx.iteration(false) {}
+        assert_eq!(m.state.get(), State::Playing);
+        assert_eq!(pb.state.get(), None, "the pipeline was not touched");
+        assert_eq!(logged_errors(log, "state=Paused trigger=TRIGGER_PAUSE") + logged_errors(log, "state=Playing trigger=TRIGGER_RESUME"), 0);
+    })
+    .unwrap();
+}
+
 /// #77: a stream that runs dry holds the pipeline paused (so the position
 /// stops) and shows as loading until its buffer is full again.
 #[test]
@@ -645,7 +676,8 @@ fn failed_start_clears_and_reports() {
     let ctx = glib::MainContext::new();
     ctx.with_thread_default(|| {
         ERRORS.with(|v| v.borrow_mut().clear());
-        let pb = Rc::new(Testbin { state_should_error: true, ..Default::default() });
+        let log = capture_log();
+        let pb = Rc::new(Testbin { state_error: Some("start failed in failed_start_clears_and_reports"), ..Default::default() });
         let m = test_machine(&pb);
         track_changed().set(Some(TrackChangedEvent { track: Track::default(), skip_history: false }));
         m.fire(Trigger::PlayTrack(Track::default(), false));
@@ -653,6 +685,7 @@ fn failed_start_clears_and_reports() {
         assert_eq!(m.state.get(), State::Stopped);
         assert!(track_changed().get().is_none());
         assert_eq!(ERRORS.with(|v| v.borrow().len()), 1);
+        assert_eq!(logged_errors(log, "start failed in failed_start_clears_and_reports"), 2, "once for the failure and once for the pipeline reset that fails too, not twice for the failure");
     })
     .unwrap();
 }
@@ -664,7 +697,7 @@ fn accepted_start_drops_a_deferred_report() {
     let ctx = glib::MainContext::new();
     ctx.with_thread_default(|| {
         ERRORS.with(|v| v.borrow_mut().clear());
-        let pb = Rc::new(Testbin { state_should_error: true, ..Default::default() });
+        let pb = Rc::new(Testbin { state_error: Some("set state failed"), ..Default::default() });
         let m = test_machine(&pb);
         m.fire(Trigger::PlayTrack(Track::default(), false));
         m.queue.borrow_mut().push_back(Trigger::ReportError(Some("a".into()), "old".into()));
@@ -683,7 +716,8 @@ fn failed_reload_stops() {
     let ctx = glib::MainContext::new();
     ctx.with_thread_default(|| {
         ERRORS.with(|v| v.borrow_mut().clear());
-        let pb = Rc::new(Testbin { state_should_error: true, ..Default::default() });
+        let log = capture_log();
+        let pb = Rc::new(Testbin { state_error: Some("reload failed in failed_reload_stops"), ..Default::default() });
         let m = test_machine(&pb);
         m.state.set(State::Paused);
         m.reload_on_resume.set(true);
@@ -691,6 +725,7 @@ fn failed_reload_stops() {
         while ctx.iteration(false) {}
         assert_eq!(m.state.get(), State::Stopped);
         assert_eq!(ERRORS.with(|v| v.borrow().len()), 1);
+        assert_eq!(logged_errors(log, "reload failed in failed_reload_stops"), 2, "once for the failure and once for the pipeline reset that fails too, not twice for the failure");
     })
     .unwrap();
 }
@@ -875,7 +910,7 @@ fn playing_retrying_seeks_only_on_stream_start_and_preserves_across_pause() {
         }
 
         // Starting a different track clears retry_position without seeking.
-        let pb = Rc::new(Testbin { state: Cell::new(Some(gst::State::Playing)), state_should_error: true, ..Default::default() });
+        let pb = Rc::new(Testbin { state: Cell::new(Some(gst::State::Playing)), state_error: Some("set state failed"), ..Default::default() });
         let m = test_machine(&pb);
         m.state.set(State::PlayingRetrying);
         m.retry_position.set(Some(secs(55)));
@@ -947,7 +982,7 @@ fn retry_and_paused_token_expired_capture_position_before_ready() {
             state: Cell::new(Some(gst::State::Playing)),
             position: Cell::new(secs(64)),
             reset_position_on_ready: true,
-            state_should_error: true,
+            state_error: Some("set state failed"),
             ..Default::default()
         });
         playback_state_changed().set(PlaybackState { position: secs(5), status: PlaybackStatus::Playing, ..Default::default() });

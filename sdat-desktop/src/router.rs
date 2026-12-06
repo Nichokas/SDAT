@@ -185,7 +185,7 @@ fn navigate_inner(path: String, off_record: bool) {
                 let r = h(args).await;
                 match &r.error {
                     Some(e) => {
-                        log::error!("handler failed path={path} error={e:#}");
+                        log::log!(crate::diagnostics::warn_on_network(e), "handler failed path={path} error={e:#}");
                         (error_response(e), false)
                     }
                     None => (r, true),

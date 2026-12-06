@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use sentry::protocol::{Attachment, Breadcrumb};
+use tonearm_core::CoreError;
 use tonearm_core::diag::{self, Event, Level, Sink};
 
 use crate::settings::{self, Consent};
@@ -104,6 +105,10 @@ pub fn close() {
     client.close(Some(FLUSH));
 }
 
+pub fn warn_on_network(e: &anyhow::Error) -> log::Level {
+    if matches!(e.downcast_ref::<CoreError>(), Some(CoreError::Network(_))) { log::Level::Warn } else { log::Level::Error }
+}
+
 /// The sink handed to `diag::init`. It does nothing while Sentry is not running.
 pub fn sink() -> Box<dyn Sink> {
     Box::new(SentrySink)
@@ -168,6 +173,15 @@ mod tests {
 
     fn event(level: Level, target: &str, message: &str, backtrace: Option<&str>) -> Event {
         Event { seq: 1, at_ms: 0, level, target: target.into(), message: message.into(), backtrace: backtrace.map(Into::into) }
+    }
+
+    #[test]
+    fn only_network_failures_are_warnings() {
+        use anyhow::Context as _;
+        let tls = Err::<(), _>(CoreError::Network("invalid peer certificate: UnknownIssuer".into())).context("handler failed").unwrap_err();
+        assert_eq!(warn_on_network(&tls), log::Level::Warn);
+        assert_eq!(warn_on_network(&CoreError::http(500u16, "unexpected status code: 500").into()), log::Level::Error);
+        assert_eq!(warn_on_network(&anyhow::anyhow!("tracklist produced no valid tracks to be played")), log::Level::Error);
     }
 
     #[test]
