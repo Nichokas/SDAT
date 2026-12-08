@@ -983,6 +983,32 @@ fn switch_row(title: &str, subtitle: &str, s: &gio::Settings, key: &str) -> adw:
     r
 }
 
+fn bit_perfect_row(pb: &gio::Settings) -> adw::SwitchRow {
+    let row = switch_row(&tr("Bit-Perfect Playback"), "", pb, settings::BIT_PERFECT);
+    on_state(player::output::bit_perfect_changed(), &row, |r, s| {
+        r.set_subtitle(&bit_perfect_subtitle(*s == player::output::BitPerfect::Unavailable));
+    });
+    row
+}
+
+#[cfg(unix)]
+fn bit_perfect_subtitle(unavailable: bool) -> String {
+    if unavailable {
+        tr("Install pipewire-gstreamer for untouched output. Until then normalization and the volume slider are off, but the system may still resample")
+    } else {
+        tr("Send tracks to your device untouched, at their own sample rate: turns off normalization and the volume slider. Set the system volume to 100% or use your DAC's volume")
+    }
+}
+
+#[cfg(windows)]
+fn bit_perfect_subtitle(unavailable: bool) -> String {
+    if unavailable {
+        tr("Exclusive output is not available. Normalization and the volume slider are off, but Windows may still resample")
+    } else {
+        tr("Send tracks to your device untouched, in exclusive mode: turns off normalization and the volume slider. Other apps can't play sound meanwhile")
+    }
+}
+
 fn entry_row(title: &str, s: &gio::Settings, key: &str) -> adw::EntryRow {
     let r = adw::EntryRow::builder().title(title).build();
     settings::bind(s, key, &r, "text");
@@ -1067,23 +1093,33 @@ fn present_preferences(window: &adw::ApplicationWindow) {
         };
         settings::set_replay_gain_mode(m);
     });
+    let normalize = switch_row(&tr("Normalize Volume"), &tr("Set the same volume for all tracks"), &pb, "normalize-volume");
+    let mut playback_rows: Vec<gtk::Widget> = vec![
+        switch_row(
+            &tr("Enable Autoplay"),
+            &tr("Allow SDAT to start a mix with the current playing song when you're at the end of an album/queue"),
+            &pb,
+            "allow-autoplay",
+        )
+        .upcast(),
+        normalize.clone().upcast(),
+    ];
+    if settings::bit_perfect_supported() {
+        playback_rows.push(bit_perfect_row(&pb).upcast());
+    }
+    playback_rows.push(rg.clone().upcast());
+    on_state(player::output::bit_perfect_changed(), &normalize, move |n, s| {
+        let off = *s == player::output::BitPerfect::Off;
+        n.set_sensitive(off);
+        rg.set_sensitive(off);
+    });
     d.add(&page(
         &tr("Playback"),
         "media-playback-start-symbolic",
         &[group(
             &tr("Playback"),
             &tr("Configure the behaviour of SDAT regarding playback"),
-            &[
-                switch_row(
-                    &tr("Enable Autoplay"),
-                    &tr("Allow SDAT to start a mix with the current playing song when you're at the end of an album/queue"),
-                    &pb,
-                    "allow-autoplay",
-                )
-                .upcast_ref(),
-                switch_row(&tr("Normalize Volume"), &tr("Set the same volume for all tracks"), &pb, "normalize-volume").upcast_ref(),
-                rg.upcast_ref(),
-            ],
+            &playback_rows.iter().collect::<Vec<_>>(),
         )],
     ));
 
