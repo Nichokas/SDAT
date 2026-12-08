@@ -1111,6 +1111,7 @@ fn present_preferences(window: &adw::ApplicationWindow) {
     on_state(player::output::bit_perfect_changed(), &normalize, move |n, s| {
         let off = *s == player::output::BitPerfect::Off;
         n.set_sensitive(off);
+        n.set_subtitle(&if off { tr("Set the same volume for all tracks") } else { tr("Off while bit-perfect playback is on") });
         rg.set_sensitive(off);
     });
     d.add(&page(
