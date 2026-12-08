@@ -567,6 +567,8 @@ final class Player: LivePlaybackPort {
         normalize()
         if Preferences.shared.streamRequest != request { reloadQuality() }
         guard on else { Self.preferSampleRate(0); return }
+        // A next track prepared while bit-perfect was off has no rate to switch to.
+        invalidatePreload()
         guard let s = loaded else { return }
         Task {
             let rated = await Self.withSampleRate(s)
