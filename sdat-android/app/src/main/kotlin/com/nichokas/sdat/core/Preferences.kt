@@ -46,10 +46,10 @@ val Quality.detail: String
         Quality.AAC -> "Up to 320 kbps AAC"
     }
 
-/** Whether the device decodes TIDAL's Dolby Atmos mixes; ExoPlayer plays E-AC-3 JOC with a plain E-AC-3 decoder too. */
+/** A plain E-AC-3 decoder would play only the mix's 5.1 bed, without its objects. */
 val hasAtmosDecoder: Boolean by lazy {
     MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { codec ->
-        !codec.isEncoder && codec.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_AUDIO_EAC3, true) || it.equals(MediaFormat.MIMETYPE_AUDIO_EAC3_JOC, true) }
+        !codec.isEncoder && codec.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_AUDIO_EAC3_JOC, true) }
     }
 }
 
@@ -82,7 +82,7 @@ enum class Accent(val key: String, val label: String) {
 class Preferences(
     context: Context,
     private val cacheLimitDefault: () -> ULong = ::audioCacheLimitDefault,
-    val atmosSupported: Boolean = hasAtmosDecoder,
+    private val atmosDecoder: () -> Boolean = { hasAtmosDecoder },
 ) {
     private val d = context.getSharedPreferences("preferences", Context.MODE_PRIVATE)
 
@@ -108,6 +108,8 @@ class Preferences(
         set(on) { atmos.value = on; d.edit { putBoolean("dolbyAtmos", on) } }
     /** What every stream and cache lookup asks for; set through [Playback.setStreamingQuality] and [Playback.setDolbyAtmos]. */
     val streamRequest get() = StreamRequest(streamingQuality, dolbyAtmos && atmosSupported)
+    /** Read only when needed: listing the codecs is too slow for app start. */
+    val atmosSupported get() = atmosDecoder()
     var downloadOverCellular: Boolean
         get() = cellular.value
         set(on) { cellular.value = on; d.edit { putBoolean("downloadOverCellular", on) } }

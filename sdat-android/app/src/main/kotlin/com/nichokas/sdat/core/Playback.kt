@@ -500,6 +500,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
                 dropPreload()
                 syncPreload()
             }
+            syncLiveCache()
             return
         }
         restart(t, position)

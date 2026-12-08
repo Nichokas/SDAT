@@ -573,10 +573,18 @@ final class Player: LivePlaybackPort {
         return [i - 1, i + 1].contains { queue.indices.contains($0) && queue[$0].track.album?.id == album }
     }
 
-    /// A track not loaded yet (restored, or a failed start) fetches the new quality on its first play.
+    /// A track not loaded yet (restored, or a failed start) fetches the new request on its first play. A downloaded
+    /// track keeps playing; what was preloaded or filled for the old request is fetched again.
     func reloadQuality() {
-        guard let t = current, !needsStart, origin != .downloaded else { return }
-        start(t, resumeAt: liveEngine.loadResumeAt ?? position)
+        guard let t = current, !needsStart else { return }
+        // Replanning keeps a running guest fill whose track it still wants, whatever request that fill was made for.
+        cancelLiveFill()
+        if origin == .downloaded {
+            if preloaded?.source.origin != .downloaded { invalidatePreload() }
+            syncLiveCache()
+            return
+        }
+        restart(t, at: liveEngine.loadResumeAt ?? position, online: false)
     }
 
     // MARK: internals

@@ -15,7 +15,7 @@ import uniffi.tonearm_ffi.StreamRequest
 class StreamRequestTest {
     private val context = RuntimeEnvironment.getApplication()
 
-    private fun preferences(atmosSupported: Boolean) = Preferences(context, cacheLimitDefault = { 0u }, atmosSupported = atmosSupported)
+    private fun preferences(atmosSupported: Boolean) = Preferences(context, cacheLimitDefault = { 0u }, atmosDecoder = { atmosSupported })
 
     @Test fun atmosIsOffUntilTurnedOn() {
         assertEquals(StreamRequest(Quality.HI_FI, atmos = false), preferences(atmosSupported = true).streamRequest)
@@ -23,7 +23,7 @@ class StreamRequestTest {
 
     @Test fun atmosIsAskedForOnceOnAndKeptAcrossLaunches() {
         preferences(atmosSupported = true).apply { streamingQuality = Quality.CD; dolbyAtmos = true }
-        val relaunched = Preferences(context, cacheLimitDefault = { 0u }, atmosSupported = true)
+        val relaunched = Preferences(context, cacheLimitDefault = { 0u }, atmosDecoder = { true })
         assertEquals(StreamRequest(Quality.CD, atmos = true), relaunched.streamRequest)
     }
 
