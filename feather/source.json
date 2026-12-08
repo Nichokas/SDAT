@@ -18,6 +18,15 @@
       "category": "entertainment",
       "versions": [
         {
+          "version": "3.5.1",
+          "buildVersion": "33",
+          "date": "2026-12-08T12:08:47Z",
+          "localizedDescription": "## What's Changed\n* Add CodSpeed benchmarks for tonearm-core by @codspeed[bot] in https://github.com/Nichokas/SDAT/pull/364\n* Make iOS Rust builds work on macOS and Linux by @Nichokas in https://github.com/Nichokas/SDAT/pull/365\n* Keep network failures and handled cases out of Sentry errors by @Nichokas in https://github.com/Nichokas/SDAT/pull/366\n* Replace the iOS cover backdrop with a halo of the cover's main hues by @Nichokas in https://github.com/Nichokas/SDAT/pull/367\n* Theme the Android player and album buttons from the cover's colour by @Nichokas in https://github.com/Nichokas/SDAT/pull/368\n\n## New Contributors\n* @codspeed[bot] made their first contribution in https://github.com/Nichokas/SDAT/pull/364\n\n**Full Changelog**: https://github.com/Nichokas/SDAT/compare/v3.5.0...v3.5.1",
+          "downloadURL": "https://github.com/Nichokas/SDAT/releases/download/v3.5.1/SDAT-v3.5.1-unsigned.ipa",
+          "size": 13405279,
+          "minOSVersion": "26.0"
+        },
+        {
           "version": "3.5.0",
           "buildVersion": "32",
           "date": "2026-12-06T10:17:06Z",
@@ -279,11 +288,11 @@
           "minOSVersion": "26.0"
         }
       ],
-      "version": "3.5.0",
-      "versionDate": "2026-12-06T10:17:06Z",
-      "versionDescription": "## What's Changed\n* iOS: show a spinner and hold the system clock while a track buffers by @Nichokas in https://github.com/Nichokas/SDAT/pull/357\n* Show live connection diagnostics in the Listen Together sheet by @Nichokas in https://github.com/Nichokas/SDAT/pull/358\n* Reach the relay at once when a guest is back in coverage by @Nichokas in https://github.com/Nichokas/SDAT/pull/360\n* Coalesce guest seeks, say why a guest command was refused, and fix the iOS seek bar losing its release by @Nichokas in https://github.com/Nichokas/SDAT/pull/359\n* Hold the playing track whole in the cache for Listen Together guests by @Nichokas in https://github.com/Nichokas/SDAT/pull/361\n* Start a new Listen Together track once reachable guests have it ready by @Nichokas in https://github.com/Nichokas/SDAT/pull/362\n* Cut CI wait times across Windows, Android, and iOS builds by @Nichokas in https://github.com/Nichokas/SDAT/pull/363\n\n\n**Full Changelog**: https://github.com/Nichokas/SDAT/compare/v3.4.0...v3.5.0",
-      "downloadURL": "https://github.com/Nichokas/SDAT/releases/download/v3.5.0/SDAT-v3.5.0-unsigned.ipa",
-      "size": 13407938
+      "version": "3.5.1",
+      "versionDate": "2026-12-08T12:08:47Z",
+      "versionDescription": "## What's Changed\n* Add CodSpeed benchmarks for tonearm-core by @codspeed[bot] in https://github.com/Nichokas/SDAT/pull/364\n* Make iOS Rust builds work on macOS and Linux by @Nichokas in https://github.com/Nichokas/SDAT/pull/365\n* Keep network failures and handled cases out of Sentry errors by @Nichokas in https://github.com/Nichokas/SDAT/pull/366\n* Replace the iOS cover backdrop with a halo of the cover's main hues by @Nichokas in https://github.com/Nichokas/SDAT/pull/367\n* Theme the Android player and album buttons from the cover's colour by @Nichokas in https://github.com/Nichokas/SDAT/pull/368\n\n## New Contributors\n* @codspeed[bot] made their first contribution in https://github.com/Nichokas/SDAT/pull/364\n\n**Full Changelog**: https://github.com/Nichokas/SDAT/compare/v3.5.0...v3.5.1",
+      "downloadURL": "https://github.com/Nichokas/SDAT/releases/download/v3.5.1/SDAT-v3.5.1-unsigned.ipa",
+      "size": 13405279
     }
   ],
   "news": []
