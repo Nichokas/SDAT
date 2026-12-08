@@ -1,6 +1,8 @@
 package com.nichokas.sdat.core
 
 import android.content.Context
+import android.media.MediaCodecList
+import android.media.MediaFormat
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -11,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
 import uniffi.tonearm_ffi.Quality
+import uniffi.tonearm_ffi.StreamRequest
 import uniffi.tonearm_ffi.VolumeNormalization
 import uniffi.tonearm_ffi.audioCacheLimitDefault
 import uniffi.tonearm_ffi.diagClear
@@ -43,6 +46,13 @@ val Quality.detail: String
         Quality.AAC -> "Up to 320 kbps AAC"
     }
 
+/** Whether the device decodes TIDAL's Dolby Atmos mixes; ExoPlayer plays E-AC-3 JOC with a plain E-AC-3 decoder too. */
+val hasAtmosDecoder: Boolean by lazy {
+    MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { codec ->
+        !codec.isEncoder && codec.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_AUDIO_EAC3, true) || it.equals(MediaFormat.MIMETYPE_AUDIO_EAC3_JOC, true) }
+    }
+}
+
 /** Keys and copy as on iOS. */
 val VolumeNormalization.key: String
     get() = when (this) {
@@ -69,10 +79,15 @@ enum class Accent(val key: String, val label: String) {
 }
 
 /** User preferences. Secrets never go here; see [Secrets]. */
-class Preferences(context: Context, private val cacheLimitDefault: () -> ULong = ::audioCacheLimitDefault) {
+class Preferences(
+    context: Context,
+    private val cacheLimitDefault: () -> ULong = ::audioCacheLimitDefault,
+    val atmosSupported: Boolean = hasAtmosDecoder,
+) {
     private val d = context.getSharedPreferences("preferences", Context.MODE_PRIVATE)
 
     private val quality = mutableStateOf(Quality.HI_FI)
+    private val atmos = mutableStateOf(false)
     private val cellular = mutableStateOf(false)
     private val preload = mutableStateOf(true)
     private val autoplayOn = mutableStateOf(true)
@@ -88,6 +103,11 @@ class Preferences(context: Context, private val cacheLimitDefault: () -> ULong =
     var streamingQuality: Quality
         get() = quality.value
         set(q) { quality.value = q; d.edit { putString("streamingQuality", q.key) } }
+    var dolbyAtmos: Boolean
+        get() = atmos.value
+        set(on) { atmos.value = on; d.edit { putBoolean("dolbyAtmos", on) } }
+    /** What every stream and cache lookup asks for; set through [Playback.setStreamingQuality] and [Playback.setDolbyAtmos]. */
+    val streamRequest get() = StreamRequest(streamingQuality, dolbyAtmos && atmosSupported)
     var downloadOverCellular: Boolean
         get() = cellular.value
         set(on) { cellular.value = on; d.edit { putBoolean("downloadOverCellular", on) } }
@@ -143,6 +163,7 @@ class Preferences(context: Context, private val cacheLimitDefault: () -> ULong =
 
     private fun load() {
         quality.value = qualityOf(d.getString("streamingQuality", null)) ?: Quality.HI_FI
+        atmos.value = d.getBoolean("dolbyAtmos", false)
         cellular.value = d.getBoolean("downloadOverCellular", false)
         preload.value = d.getBoolean("preloadNext", true)
         autoplayOn.value = d.getBoolean("autoplay", true)

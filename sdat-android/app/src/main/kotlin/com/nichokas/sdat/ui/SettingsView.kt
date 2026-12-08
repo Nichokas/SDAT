@@ -80,7 +80,7 @@ import uniffi.tonearm_ffi.audioCacheLimitPresets
 
 /** iOS SettingsView: same sections, rows and confirmations. */
 @Composable
-fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashReporting: CrashReporting, setQuality: (Quality) -> Unit, setPreload: (Boolean) -> Unit, setAutoplay: (Boolean) -> Unit, setNormalization: (VolumeNormalization) -> Unit, onBack: () -> Unit) {
+fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashReporting: CrashReporting, setQuality: (Quality) -> Unit, setDolbyAtmos: (Boolean) -> Unit, setPreload: (Boolean) -> Unit, setAutoplay: (Boolean) -> Unit, setNormalization: (VolumeNormalization) -> Unit, onBack: () -> Unit) {
     val context = LocalContext.current
     var confirmLogout by remember { mutableStateOf(false) }
     var confirmErase by remember { mutableStateOf(false) }
@@ -108,6 +108,13 @@ fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashRe
         item {
             Section("Playback") {
                 QualityRow("Streaming quality", prefs.streamingQuality, setQuality)
+                ToggleRow(
+                    "Dolby Atmos",
+                    prefs.dolbyAtmos && prefs.atmosSupported,
+                    setDolbyAtmos,
+                    subtitle = if (prefs.atmosSupported) "Play the Atmos mix of tracks that have one" else "This device can't play Dolby Atmos",
+                    enabled = prefs.atmosSupported,
+                )
                 ToggleRow("Preload next tracks", prefs.preloadNext, setPreload)
                 ToggleRow("Autoplay similar music", prefs.autoplay, setAutoplay)
                 ListRow("Normalize volume", trailing = { ChoiceMenu(prefs.volumeNormalization, VolumeNormalization.entries, { it.label }, "Normalize volume", setNormalization) })
@@ -239,8 +246,8 @@ internal fun Section(title: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-internal fun ToggleRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit, first: Boolean = false) {
-    ListRow(title, showTopSeparator = !first, trailing = { Switch(checked, onChange) })
+internal fun ToggleRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit, first: Boolean = false, subtitle: String? = null, enabled: Boolean = true) {
+    ListRow(title, subtitle = subtitle, showTopSeparator = !first, enabled = enabled, trailing = { Switch(checked, onChange, enabled = enabled) })
 }
 
 /** One swatch per [Accent], each in its own scheme's accent for the current light or dark mode. */

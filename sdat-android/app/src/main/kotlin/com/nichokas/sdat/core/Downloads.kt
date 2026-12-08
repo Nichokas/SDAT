@@ -29,6 +29,7 @@ import org.json.JSONArray
 import uniffi.tonearm_ffi.AlbumDetail
 import uniffi.tonearm_ffi.Gain
 import uniffi.tonearm_ffi.Quality
+import uniffi.tonearm_ffi.StreamRequest
 import uniffi.tonearm_ffi.Track
 import uniffi.tonearm_ffi.album
 import uniffi.tonearm_ffi.stream
@@ -291,8 +292,8 @@ object Downloads {
 
     /** Leaves no file of [t] behind unless it returns. */
     private suspend fun fetch(t: Track): DownloadEntry {
-        // Always the top tier the account and track allow, whatever the streaming setting.
-        val s = stream(t.id, Quality.HI_FI)
+        // Always the top stereo tier the account and track allow, whatever the streaming settings.
+        val s = stream(t.id, StreamRequest(Quality.HI_FI, atmos = false))
         var (text, base) = manifest(s.url)
         var variant: Hls.Variant? = null
         if (Hls.isMaster(text)) {

@@ -170,9 +170,9 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
     val shuffle get() = queue.shuffle
     val repeat get() = queue.repeat
     val source get() = queue.source
-    /** Keeps the previous track's value until the new stream's real quality is known. */
-    private var shownQuality by mutableStateOf<Quality?>(null)
-    val badgeQuality get() = shownQuality ?: prefs.streamingQuality
+    /** Keeps the previous track's value until the new stream's real sound is known. */
+    private var shownSound by mutableStateOf<Sound?>(null)
+    val badge get() = shownSound ?: Sound.Stereo(prefs.streamingQuality)
     val streamingQuality get() = prefs.streamingQuality
     private var fetching by mutableStateOf(false)
     private var buffering by mutableStateOf(false)
@@ -484,10 +484,16 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         changed()
     }
 
-    /** Reloads the current stream at the same position and keeps downloaded playback going. */
-    fun setStreamingQuality(q: Quality) {
-        if (q == prefs.streamingQuality) return
-        prefs.streamingQuality = q
+    fun setStreamingQuality(q: Quality) = changeStreamRequest { prefs.streamingQuality = q }
+
+    fun setDolbyAtmos(on: Boolean) = changeStreamRequest { prefs.dolbyAtmos = on }
+
+    /** Reloads the current stream at the same position when [change] alters [Preferences.streamRequest], and keeps
+     * downloaded playback going. */
+    private fun changeStreamRequest(change: () -> Unit) {
+        val before = prefs.streamRequest
+        change()
+        if (prefs.streamRequest == before) return
         val t = track ?: return
         if (origin == Origin.DOWNLOADED && Downloads.localStream(t.id) != null) {
             if (preloaded?.source?.origin != Origin.DOWNLOADED) {
@@ -803,7 +809,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
             try {
                 val src = source(t, online)
                 if (!isActive || mine != entry) return@launch
-                shownQuality = src.quality
+                shownSound = src.sound
                 origin = src.origin
                 loudness.load(src, inAlbum())
                 val preparedMs = if (liveEngine.aligning) {
@@ -858,7 +864,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         entry++
         position = 0.0
         duration = t.durationSecs.toDouble()
-        shownQuality = src.quality
+        shownSound = src.sound
         origin = src.origin
         loudness.load(src, inAlbum())
         listen = newListen(t)
@@ -926,7 +932,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
     private suspend fun nextSource(next: Track): Source {
         // A lookup protects the files of the last two tracks looked up: the playing one first, as it may have been
         // the preload a moment ago, then the next.
-        track?.let { AudioCache.lookup(it.id, prefs.streamingQuality) }
+        track?.let { AudioCache.lookup(it.id, prefs.streamRequest) }
         local(next)?.let { return it }
         if (AudioCache.on) fills.inTime(next, preload = true) { fills.filling != null }?.let { return cachedSource(it) }
         return streamed(next)
@@ -973,7 +979,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
             val t = targets[i]
             val cached = local(t) != null
             // A lookup protects the files of the last two tracks looked up: the playing one stays among them.
-            track?.takeIf { it.id != t.id }?.let { AudioCache.lookup(it.id, prefs.streamingQuality) }
+            track?.takeIf { it.id != t.id }?.let { AudioCache.lookup(it.id, prefs.streamRequest) }
             if (cached || fills.forGuest(t) != null) {
                 i++
                 failures = 0
@@ -1016,13 +1022,13 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
     private suspend fun source(t: Track, online: Boolean = false): Source = (if (online) null else local(t)) ?: streamed(t)
 
     private suspend fun local(t: Track): Source? {
-        Downloads.localStream(t.id)?.let { return Source(Uri.fromFile(it.playlist).toString(), it.quality, Origin.DOWNLOADED, it.trackGain, it.albumGain) }
-        return AudioCache.lookup(t.id, prefs.streamingQuality)?.let(::cachedSource)
+        Downloads.localStream(t.id)?.let { return Source(Uri.fromFile(it.playlist).toString(), Sound.Stereo(it.quality), Origin.DOWNLOADED, it.trackGain, it.albumGain) }
+        return AudioCache.lookup(t.id, prefs.streamRequest)?.let(::cachedSource)
     }
 
     private suspend fun streamed(t: Track): Source {
-        val s = stream(t.id, prefs.streamingQuality)
-        return Source(s.url, s.actualQuality, Origin.NETWORK, s.trackGain, s.albumGain)
+        val s = stream(t.id, prefs.streamRequest)
+        return Source(s.url, s.sound, Origin.NETWORK, s.trackGain, s.albumGain)
     }
 
     private fun dropPreload() {
@@ -1143,7 +1149,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         duration = 0.0
         queue.clear()
         replaceInfinite(null)
-        shownQuality = null
+        shownSound = null
         error = null
         origin = Origin.NETWORK
         buffering = false
@@ -1173,10 +1179,10 @@ private const val HANDOFF_WAIT_MS = 20_000L
 
 enum class Origin { NETWORK, CACHED, DOWNLOADED }
 
-internal class Source(val uri: String, val quality: Quality, val origin: Origin, val trackGain: Gain?, val albumGain: Gain?)
+internal class Source(val uri: String, val sound: Sound, val origin: Origin, val trackGain: Gain?, val albumGain: Gain?)
 
 private fun cachedSource(c: CachedTrack) =
-    Source(Uri.fromFile(File(c.playlistPath)).toString(), c.quality, Origin.CACHED, c.trackGain, c.albumGain)
+    Source(Uri.fromFile(File(c.playlistPath)).toString(), c.sound, Origin.CACHED, c.trackGain, c.albumGain)
 
 private class Preloaded(val item: MediaItem, val source: Source)
 
@@ -1338,10 +1344,25 @@ val Stream.actualQuality get() = when {
     else -> Quality.AAC
 }
 
-val Quality.badgeText get() = when (this) {
-    Quality.HI_FI -> "Hi-Res Lossless"
-    Quality.CD -> "CD Quality"
-    Quality.AAC -> "AAC"
+/** What a stream or cached copy sounds like, as the player's badge shows it. */
+sealed interface Sound {
+    data object DolbyAtmos : Sound
+    data class Stereo(val quality: Quality) : Sound
+}
+
+/** A Dolby Atmos mix lists `EAC3_JOC` alone, and its quality says AAC. */
+private fun sound(formats: List<String>, stereo: Quality) = if ("EAC3_JOC" in formats) Sound.DolbyAtmos else Sound.Stereo(stereo)
+
+val Stream.sound get() = sound(formats, actualQuality)
+val CachedTrack.sound get() = sound(formats, quality)
+
+val Sound.badgeText get() = when (this) {
+    Sound.DolbyAtmos -> "Dolby Atmos"
+    is Sound.Stereo -> when (quality) {
+        Quality.HI_FI -> "Hi-Res Lossless"
+        Quality.CD -> "CD Quality"
+        Quality.AAC -> "AAC"
+    }
 }
 
 internal fun progress(position: Double, duration: Double) = if (duration > 0) minOf(position / duration, 1.0) else 0.0

@@ -644,8 +644,8 @@ object Live {
     private fun reportReady(g: LiveGuest) {
         val e = player.liveEngine
         val loaded = e.currentId?.takeIf { e.liveHasItem && !e.loading }
-        val quality = prefs.streamingQuality
-        val cached = upNext.take(3).map { it.track.id }.filter { audioCacheHas(it, quality) }
+        val request = prefs.streamRequest
+        val cached = upNext.take(3).map { it.track.id }.filter { audioCacheHas(it, request) }
         g.setReadyTracks(listOfNotNull(loaded) + cached)
     }
 

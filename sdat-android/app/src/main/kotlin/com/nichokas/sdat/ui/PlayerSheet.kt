@@ -78,6 +78,7 @@ import com.nichokas.sdat.core.Fmt
 import com.nichokas.sdat.core.Live
 import com.nichokas.sdat.core.Origin
 import com.nichokas.sdat.core.Playback
+import com.nichokas.sdat.core.Sound
 import com.nichokas.sdat.core.artistLine
 import com.nichokas.sdat.core.badgeText
 import com.nichokas.sdat.core.coverUrlLarge
@@ -357,15 +358,15 @@ private fun showOutputSwitcher(context: Context): Boolean {
 /** The quality playing now; tapping it picks the streaming quality, which applies at once. */
 @Composable
 private fun QualityBadge(playback: Playback, modifier: Modifier = Modifier) {
-    val q = playback.badgeQuality
+    val sound = playback.badge
     QualityMenu(playback.streamingQuality, playback::setStreamingQuality) { toggle ->
         Row(
             modifier.clickable(onClickLabel = "Maximum quality", role = Role.Button, onClick = toggle).heightIn(min = 44.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            QualityLogo(q, 16.dp)
-            Text(q.badgeText, style = SdatType.caption1, fontWeight = FontWeight.SemiBold, color = SdatTheme.colors.secondaryContent, maxLines = 1)
+            if (sound is Sound.Stereo) QualityLogo(sound.quality, 16.dp)
+            Text(sound.badgeText, style = SdatType.caption1, fontWeight = FontWeight.SemiBold, color = SdatTheme.colors.secondaryContent, maxLines = 1)
             SdatIcon("chevron.up.chevron.down", null, size = 11.dp, tint = SdatTheme.colors.tertiaryContent)
         }
     }
