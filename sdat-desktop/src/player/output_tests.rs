@@ -94,10 +94,9 @@ fn decode(path: &std::path::Path) -> Received {
     std::mem::take(&mut *received.lock().unwrap())
 }
 
-/// Plays the files gaplessly through playbin3, set up by [`apply`] as the player does with bit-perfect playback on
-/// or off, and with an appsink as the device. Returns what reached it and whether the format guard fired.
-fn play(paths: &[&std::path::Path], bit_perfect: bool) -> (Received, bool) {
-    let mut uris = paths.iter().map(|p| glib::filename_to_uri(p, None).unwrap().to_string()).collect::<Vec<_>>().into_iter();
+/// playbin3 set up by [`apply`] as the player does with bit-perfect playback on or off, with an appsink as the
+/// device, and what reaches it.
+fn player(bit_perfect: bool) -> (gst::Element, Arc<Mutex<Received>>) {
     let playbin = gst::ElementFactory::make("playbin3").build().unwrap();
     let (sink, received) = appsink();
     guard_stream_format(&sink);
@@ -106,8 +105,18 @@ fn play(paths: &[&std::path::Path], bit_perfect: bool) -> (Received, bool) {
     assert!(!pending(&playbin));
     playbin.set_property("audio-filter", super::super::replaygain::passthrough().unwrap());
     playbin.set_property("volume", volume_for(bit_perfect, 0.99));
-    playbin.set_property("uri", uris.next().unwrap());
-    let next = Mutex::new(uris);
+    (playbin, received)
+}
+
+fn uri(path: &std::path::Path) -> String {
+    glib::filename_to_uri(path, None).unwrap().to_string()
+}
+
+/// Plays the files gaplessly through [`player`]. Returns what reached the sink and whether the format guard fired.
+fn play(paths: &[&std::path::Path], bit_perfect: bool) -> (Received, bool) {
+    let (playbin, received) = player(bit_perfect);
+    playbin.set_property("uri", uri(paths[0]));
+    let next = Mutex::new(paths[1..].iter().map(|p| uri(p)).collect::<Vec<_>>().into_iter());
     playbin.connect("about-to-finish", false, move |args| {
         if let Some(uri) = next.lock().unwrap().next() {
             args[0].get::<gst::Element>().unwrap().set_property("uri", uri);
@@ -159,5 +168,23 @@ fn gapless_stream_in_another_format_is_held_back_for_a_restart() {
     assert!(changed, "the sink must ask for a restart");
     assert_eq!(played.caps.len(), 1, "no buffer in the new format may reach the sink");
     assert!(played.bytes == first.bytes);
+    let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
+}
+
+/// The restart the guard asks for: through NULL, the same sink takes the new format.
+#[test]
+fn restart_through_null_takes_the_new_format() {
+    gst::init().unwrap();
+    let (a, b) = (flac("restart-a", 44_100), flac("restart-b", 96_000));
+    let (playbin, received) = player(true);
+    playbin.set_property("uri", uri(&a));
+    assert!(!run(&playbin));
+    received.lock().unwrap().bytes.clear();
+    playbin.set_property("uri", uri(&b));
+    assert!(!run(&playbin), "a stream after NULL is a new connection, not a format change");
+    let played = std::mem::take(&mut *received.lock().unwrap());
+    let second = decode(&b);
+    assert!(same_format(played.caps.last().unwrap(), &second.caps[0]));
+    assert!(played.bytes == second.bytes);
     let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
 }
