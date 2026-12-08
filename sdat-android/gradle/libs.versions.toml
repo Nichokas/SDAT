@@ -14,6 +14,7 @@ coil = "3.6.3"
 media3 = "1.11.1"
 zxing = "3.5.4"
 sentry = "8.64.0"
+materialColorUtilities = "6.1.0"
 
 [libraries]
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
@@ -34,6 +35,8 @@ media3-session = { module = "androidx.media3:media3-session", version.ref = "med
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 # Core only: no NDK, replay or integration modules, so the APK gains no native library.
 sentry-android-core = { module = "io.sentry:sentry-android-core", version.ref = "sentry" }
+# Pure Kotlin port of Google's material-color-utilities: builds a Material scheme from a cover's colour.
+material-color-utilities = { module = "com.materialkolor:material-color-utilities", version.ref = "materialColorUtilities" }
 junit = { module = "junit:junit", version.ref = "junit" }
 robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
 compose-ui-test-junit4 = { module = "androidx.compose.ui:ui-test-junit4" }

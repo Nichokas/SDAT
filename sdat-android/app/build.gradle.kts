@@ -139,6 +139,7 @@ dependencies {
     implementation(libs.jna) { artifact { type = "aar" } }
     implementation(libs.zxing.core)
     implementation(libs.sentry.android.core)
+    implementation(libs.material.color.utilities)
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
     testImplementation(platform(libs.compose.bom))

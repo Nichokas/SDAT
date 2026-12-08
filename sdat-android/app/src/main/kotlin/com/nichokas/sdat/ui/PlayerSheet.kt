@@ -92,9 +92,9 @@ import com.nichokas.sdat.ui.kit.menuAnchor
 import kotlinx.coroutines.launch
 import uniffi.tonearm_ffi.Track
 
-/** The full player, in the app's theme and accent; swipe left, or tap the queue button, for the queue. */
+/** The full player, in a theme seeded from the playing cover; swipe left, or tap the queue button, for the queue. */
 @Composable
-fun PlayerSheet(playback: Playback, onDismiss: () -> Unit) {
+fun PlayerSheet(playback: Playback, onDismiss: () -> Unit) = CoverTheme(playback.track?.album?.coverUrl) {
     BottomSheet(onDismissRequest = onDismiss, title = "Now Playing") {
         val track = playback.track ?: return@BottomSheet
         val pager = rememberPagerState { 2 }

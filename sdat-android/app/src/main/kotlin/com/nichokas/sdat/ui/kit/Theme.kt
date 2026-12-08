@@ -1,6 +1,8 @@
 package com.nichokas.sdat.ui.kit
 
 import android.content.Context
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.LocalContentColor
@@ -125,10 +127,28 @@ object SdatTheme {
 fun SdatTheme(accent: Accent = Accent.System, isDark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
     val context = LocalContext.current
     val scheme = remember(accent, isDark, context) { colorScheme(accent, isDark, context) }
-    val colors = remember(scheme) { scheme.palette(isDark) }
+    SdatTheme(scheme, isDark, content)
+}
+
+/** [content] in [scheme]; the palette eases into a new scheme instead of jumping. */
+@Composable
+fun SdatTheme(scheme: ColorScheme, isDark: Boolean, content: @Composable () -> Unit) {
+    val colors = remember(scheme, isDark) { scheme.palette(isDark) }.eased()
     MaterialTheme(colorScheme = scheme, typography = MaterialTheme.typography.copy(bodyLarge = SdatType.body, bodyMedium = SdatType.subheadline)) {
         CompositionLocalProvider(LocalPalette provides colors, LocalContentColor provides colors.content, content = content)
     }
+}
+
+@Composable
+private fun Palette.eased(): Palette {
+    @Composable fun Color.ease() = animateColorAsState(this, tween(500), label = "palette").value
+    return copy(
+        accent = accent.ease(), onAccent = onAccent.ease(),
+        content = content.ease(), secondaryContent = secondaryContent.ease(), tertiaryContent = tertiaryContent.ease(),
+        frame = frame.ease(), sheet = sheet.ease(), elevatedBackground = elevatedBackground.ease(), fill = fill.ease(),
+        separator = separator.ease(), inverse = inverse.ease(), onInverse = onInverse.ease(),
+        destructive = destructive.ease(), onDestructive = onDestructive.ease(),
+    )
 }
 
 private fun style(size: Int, leading: Int, tracking: Float, weight: Int = 400) = TextStyle(
