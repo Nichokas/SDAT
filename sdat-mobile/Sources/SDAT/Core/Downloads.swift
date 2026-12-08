@@ -322,7 +322,7 @@ final class Downloads {
         defer { net.finishTasksAndInvalidate() }
         // Always the top tier (core asks TIDAL for FLAC_HIRES,FLAC,AACLC,HEAACV1 and it
         // returns the best the account/track allows), independent of the streaming setting.
-        let s = try await SDAT.stream(trackId: t.id, quality: .hiFi)
+        let s = try await SDAT.stream(trackId: t.id, request: StreamRequest(quality: .hiFi, atmos: false))
         var (text, base) = try await Self.playlist(s.url, net)
         var variant: Variant?
         if text.contains("#EXT-X-STREAM-INF") {

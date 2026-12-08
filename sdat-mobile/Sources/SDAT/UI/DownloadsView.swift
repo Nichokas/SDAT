@@ -65,7 +65,7 @@ struct DownloadsView: View {
                                 TrackRow(track: c.track)
                                 VStack(alignment: .trailing, spacing: 2) {
                                     Text(Fmt.cacheBytes(c.bytes)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                    Text(c.quality.badgeText).font(.caption2.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
+                                    Text(c.delivery.badgeText).font(.caption2.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
                                 }
                             }
                         }

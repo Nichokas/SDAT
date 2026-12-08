@@ -639,8 +639,8 @@ final class Live {
     private func reportReady(_ guest: LiveGuest) {
         var ids: [String] = []
         if let c = player.current, player.liveEngine.liveHasItem, !player.loading { ids.append(c.id) }
-        let quality = Preferences.shared.streamingQuality
-        ids += upNext.prefix(3).map(\.track.id).filter { audioCacheHas(trackId: $0, quality: quality) }
+        let request = Preferences.shared.streamRequest
+        ids += upNext.prefix(3).map(\.track.id).filter { audioCacheHas(trackId: $0, request: request) }
         guest.setReadyTracks(trackIds: ids)
     }
 
