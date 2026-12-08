@@ -149,12 +149,14 @@ fun DetailPage(
                 } else {
                     Text(subtitle, style = SdatType.subheadline, color = SdatTheme.colors.secondaryContent, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp))
                 }
-                PlayShuffleButtons(
-                    play = { player.playInOrder(tracks, title) },
-                    shuffle = { player.playShuffled(tracks, title) },
-                    enabled = tracks.isNotEmpty(),
-                    modifier = Modifier.padding(top = 20.dp),
-                )
+                CoverTheme(cover) {
+                    PlayShuffleButtons(
+                        play = { player.playInOrder(tracks, title) },
+                        shuffle = { player.playShuffled(tracks, title) },
+                        enabled = tracks.isNotEmpty(),
+                        modifier = Modifier.padding(top = 20.dp),
+                    )
+                }
                 if (paginationError != null && onRetryMore != null) {
                     Text("Couldn't load all tracks", style = SdatType.body, modifier = Modifier.padding(top = 16.dp))
                     Text(paginationError, style = SdatType.footnote, color = SdatTheme.colors.secondaryContent, textAlign = TextAlign.Center)
