@@ -35,9 +35,12 @@ val MixerFormat.label: String
 data class LosslessBits(val bits: Int)
 
 /** The offered format that takes [bits]-deep samples unchanged: the narrowest container that holds them, so a DAC
- * that offers 16-bit receives a CD track as 16-bit. */
+ * that offers 16-bit receives a CD track as 16-bit. None above 24 bits: the decoder's float keeps only 24. */
 fun bitPerfectFormat(offered: Collection<MixerFormat>, bits: Int, sampleRate: Int, channels: Int): MixerFormat? =
-    offered.filter { it.sampleRate == sampleRate && it.channels == channels && it.container.bits >= bits }.minByOrNull { it.container.bits }
+    if (bits > FLOAT_EXACT_BITS) null
+    else offered.filter { it.sampleRate == sampleRate && it.channels == channels && it.container.bits >= bits }.minByOrNull { it.container.bits }
+
+private const val FLOAT_EXACT_BITS = 24
 
 /** The depth in a FLAC stream's STREAMINFO. Media3 keeps that block in the initialization data after `fLaC` and the
  * block header, from an MP4 `dfLa` box as from a FLAC file. */

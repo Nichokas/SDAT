@@ -35,6 +35,10 @@ class BitPerfectTest {
         assertNull(bitPerfectFormat(dac, bits = 16, sampleRate = 44_100, channels = 1))
     }
 
+    @Test fun aThirtyTwoBitTrackIsNeverBitPerfectThroughFloat() {
+        assertNull(bitPerfectFormat(dac, bits = 32, sampleRate = 44_100, channels = 2))
+    }
+
     @Test fun labelsTheFormatTheDacReceives() {
         assertEquals("16-bit · 44.1 kHz", MixerFormat(PcmContainer.Int16, 44_100, 2).label)
         assertEquals("32-bit · 192 kHz", MixerFormat(PcmContainer.Int32, 192_000, 2).label)
