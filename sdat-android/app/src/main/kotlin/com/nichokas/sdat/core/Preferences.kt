@@ -88,6 +88,7 @@ class Preferences(
 
     private val quality = mutableStateOf(Quality.HI_FI)
     private val atmos = mutableStateOf(false)
+    private val bitPerfectOn = mutableStateOf(false)
     private val cellular = mutableStateOf(false)
     private val preload = mutableStateOf(true)
     private val autoplayOn = mutableStateOf(true)
@@ -106,8 +107,14 @@ class Preferences(
     var dolbyAtmos: Boolean
         get() = atmos.value
         set(on) { atmos.value = on; d.edit { putBoolean("dolbyAtmos", on) } }
-    /** What every stream and cache lookup asks for; set through [Playback.setStreamingQuality] and [Playback.setDolbyAtmos]. */
-    val streamRequest get() = StreamRequest(streamingQuality, dolbyAtmos && atmosSupported)
+    /** Set through [Playback.setBitPerfect]. Keeps [dolbyAtmos] and [volumeNormalization] as chosen; playback leaves
+     * both off while it is on. */
+    var bitPerfect: Boolean
+        get() = bitPerfectOn.value
+        set(on) { bitPerfectOn.value = on; d.edit { putBoolean("bitPerfect", on) } }
+    /** What every stream and cache lookup asks for; set through [Playback.setStreamingQuality], [Playback.setDolbyAtmos]
+     * and [Playback.setBitPerfect]. */
+    val streamRequest get() = StreamRequest(streamingQuality, dolbyAtmos && atmosSupported && !bitPerfect)
     /** Read only when needed: listing the codecs is too slow for app start. */
     val atmosSupported get() = atmosDecoder()
     var downloadOverCellular: Boolean
@@ -166,6 +173,7 @@ class Preferences(
     private fun load() {
         quality.value = qualityOf(d.getString("streamingQuality", null)) ?: Quality.HI_FI
         atmos.value = d.getBoolean("dolbyAtmos", false)
+        bitPerfectOn.value = d.getBoolean("bitPerfect", false)
         cellular.value = d.getBoolean("downloadOverCellular", false)
         preload.value = d.getBoolean("preloadNext", true)
         autoplayOn.value = d.getBoolean("autoplay", true)

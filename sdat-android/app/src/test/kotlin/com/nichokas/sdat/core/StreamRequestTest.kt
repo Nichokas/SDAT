@@ -31,4 +31,11 @@ class StreamRequestTest {
         val prefs = preferences(atmosSupported = false).apply { dolbyAtmos = true }
         assertEquals(StreamRequest(Quality.HI_FI, atmos = false), prefs.streamRequest)
     }
+
+    @Test fun bitPerfectAsksForTheStereoMixAndKeepsTheAtmosChoice() {
+        val prefs = preferences(atmosSupported = true).apply { dolbyAtmos = true; bitPerfect = true }
+        assertEquals(StreamRequest(Quality.HI_FI, atmos = false), prefs.streamRequest)
+        prefs.bitPerfect = false
+        assertEquals(StreamRequest(Quality.HI_FI, atmos = true), prefs.streamRequest)
+    }
 }
