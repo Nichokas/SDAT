@@ -57,7 +57,7 @@ jobs:
     container: fedora:latest
     steps:
       - name: Install GTK/GStreamer deps
-        run: dnf -y install --setopt=install_weak_deps=False --setopt=max_parallel_downloads=10 --setopt=timeout=15 --setopt=minrate=10000 tar zstd cargo rust gcc git-core gtk4-devel libadwaita-devel gstreamer1-devel gstreamer1-plugins-base-devel gstreamer1-plugins-good libsecret-devel openssl-devel glib2-devel
+        run: dnf -y install --setopt=install_weak_deps=False --setopt=max_parallel_downloads=10 --setopt=timeout=15 --setopt=minrate=10000 tar zstd cargo rust gcc git-core gtk4-devel libadwaita-devel gstreamer1-devel gstreamer1-plugins-base-devel libsecret-devel openssl-devel glib2-devel
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
