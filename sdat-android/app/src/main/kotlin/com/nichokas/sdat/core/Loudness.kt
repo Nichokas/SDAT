@@ -40,7 +40,8 @@ internal class Loudness(private val player: Player, private val prefs: Preferenc
     }
 
     fun normalize() {
-        val gain = source?.let { normalizedVolume(it.trackGain, it.albumGain, prefs.volumeNormalization, inAlbum).toFloat() } ?: 1f
-        player.volume = if (prefs.bitPerfect) 1f else controllerVolume * gain
+        player.volume = if (prefs.bitPerfect) 1f else controllerVolume * gain()
     }
+
+    private fun gain() = source?.let { normalizedVolume(it.trackGain, it.albumGain, prefs.volumeNormalization, inAlbum).toFloat() } ?: 1f
 }
