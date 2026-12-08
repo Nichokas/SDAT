@@ -1107,12 +1107,12 @@ void uniffi_tonearm_ffi_fn_func_audio_cache_cancel(RustBuffer track_id, RustCall
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_AUDIO_CACHE_FILL
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_AUDIO_CACHE_FILL
-uint64_t uniffi_tonearm_ffi_fn_func_audio_cache_fill(RustBuffer track, RustBuffer quality
+uint64_t uniffi_tonearm_ffi_fn_func_audio_cache_fill(RustBuffer track, RustBuffer request
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_AUDIO_CACHE_HAS
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_AUDIO_CACHE_HAS
-int8_t uniffi_tonearm_ffi_fn_func_audio_cache_has(RustBuffer track_id, RustBuffer quality, RustCallStatus *_Nonnull out_status
+int8_t uniffi_tonearm_ffi_fn_func_audio_cache_has(RustBuffer track_id, RustBuffer request, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_AUDIO_CACHE_LIMIT_DEFAULT
@@ -1129,7 +1129,7 @@ RustBuffer uniffi_tonearm_ffi_fn_func_audio_cache_limit_presets(RustCallStatus *
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_AUDIO_CACHE_LOOKUP
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_AUDIO_CACHE_LOOKUP
-RustBuffer uniffi_tonearm_ffi_fn_func_audio_cache_lookup(RustBuffer track_id, RustBuffer quality, RustCallStatus *_Nonnull out_status
+RustBuffer uniffi_tonearm_ffi_fn_func_audio_cache_lookup(RustBuffer track_id, RustBuffer request, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_AUDIO_CACHE_OPEN
@@ -1508,7 +1508,7 @@ double uniffi_tonearm_ffi_fn_func_normalized_volume(RustBuffer track_gain, RustB
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_STREAM
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_STREAM
-uint64_t uniffi_tonearm_ffi_fn_func_stream(RustBuffer track_id, RustBuffer quality
+uint64_t uniffi_tonearm_ffi_fn_func_stream(RustBuffer track_id, RustBuffer request
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_TRACK_RADIO

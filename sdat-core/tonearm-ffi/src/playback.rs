@@ -7,7 +7,7 @@ use tonearm_core::model::{self, Normalization, ReplayGainMode};
 use tonearm_core::service;
 
 use crate::convert::tracks;
-use crate::{FfiError, Mix, Quality, Track, TrackPager, run};
+use crate::{FfiError, Mix, Quality, StreamRequest, Track, TrackPager, run};
 
 /// `ReplayGain` of a track or album (dB and linear peak).
 #[derive(Debug, Clone, Copy, uniffi::Record)]
@@ -20,9 +20,9 @@ pub struct Gain {
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct Stream {
     pub url: String,
-    /// Tier actually delivered (may be lower than requested).
+    /// Tier actually delivered (may be lower than requested); `Aac` for a Dolby Atmos mix.
     pub quality: Quality,
-    /// `HEAACV1`, `AACLC`, `FLAC`, `FLAC_HIRES`.
+    /// `HEAACV1`, `AACLC`, `FLAC`, `FLAC_HIRES`, or `EAC3_JOC` alone for a Dolby Atmos mix.
     pub formats: Vec<String>,
     pub track_gain: Option<Gain>,
     pub album_gain: Option<Gain>,
@@ -62,10 +62,10 @@ pub fn normalized_volume(track_gain: Option<Gain>, album_gain: Option<Gain>, mod
     model::normalized_volume(normalization(track_gain), normalization(album_gain), mode, in_album)
 }
 
-/// HLS stream of a track at `quality`. URLs expire: fetch right before playing.
+/// HLS stream of a track for `request`. URLs expire: fetch right before playing.
 #[uniffi::export]
-pub async fn stream(track_id: String, quality: Quality) -> Result<Stream, FfiError> {
-    let m = run(move || service::get_track_manifest_hls(&track_id, quality.into())).await?;
+pub async fn stream(track_id: String, request: StreamRequest) -> Result<Stream, FfiError> {
+    let m = run(move || service::get_track_manifest_hls(&track_id, request.into())).await?;
     Ok(Stream { url: m.url, quality: m.quality.into(), formats: m.formats, track_gain: gain(m.track_normalization), album_gain: gain(m.album_normalization) })
 }
 

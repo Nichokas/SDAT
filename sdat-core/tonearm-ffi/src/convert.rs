@@ -34,6 +34,21 @@ impl From<Quality> for model::TrackQuality {
     }
 }
 
+/// What a stream or cache fill asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct StreamRequest {
+    pub quality: Quality,
+    /// A track with a Dolby Atmos mix comes as that mix (`EAC3_JOC`) whatever `quality` is; any other track comes
+    /// at `quality` or below.
+    pub atmos: bool,
+}
+
+impl From<StreamRequest> for model::StreamRequest {
+    fn from(r: StreamRequest) -> Self {
+        Self { quality: r.quality.into(), atmos: r.atmos }
+    }
+}
+
 impl From<model::TrackQuality> for Quality {
     fn from(q: model::TrackQuality) -> Self {
         match q {

@@ -1491,7 +1491,7 @@ fn report_ready(g: &LiveGuest, not_playable: bool) {
     let loaded = player::current_track_id().filter(|_| !not_playable);
     let cached = if settings::audio_cache_limit() > 0 {
         let quality = settings::audio_quality();
-        upcoming_track_ids(3).into_iter().filter(|id| tonearm_core::audio_cache::has(id, quality)).collect()
+        upcoming_track_ids(3).into_iter().filter(|id| tonearm_core::audio_cache::has(id, quality.into())).collect()
     } else {
         Vec::new()
     };

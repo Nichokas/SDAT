@@ -5,7 +5,7 @@ use crate::error::{bail, CoreError, CoreResult as Result};
 use crate::api::{self, openapi};
 use crate::genres::{FavouriteTrack, resolve_favourite_tracks};
 use crate::sort::{AlbumSort, ArtistSort, CollectionKey, Order, PlaylistSort, TrackSort};
-use crate::model::{Track, track_from_openapi, Album, album_from_openapi, AlbumInfo, album_info_from_openapi, Artist, artist_page_from_v2, ArtistInfo, artist_from_openapi, Playlist, playlist_from_openapi, PlaylistInfo, playlist_info_from_openapi, TrackManifest, TrackQuality, manifest_from_openapi};
+use crate::model::{Track, track_from_openapi, Album, album_from_openapi, AlbumInfo, album_info_from_openapi, Artist, artist_page_from_v2, ArtistInfo, artist_from_openapi, Playlist, playlist_from_openapi, PlaylistInfo, playlist_info_from_openapi, StreamRequest, TrackManifest, manifest_from_openapi};
 
 pub const CURSOR_END: &str = "END_REACHED";
 
@@ -132,7 +132,7 @@ pub fn get_tracks(ids: &[String]) -> Result<Vec<Track>> {
     Ok(ids.iter().filter_map(|id| found.get(id).cloned()).collect())
 }
 pub fn get_track_manifest(id: &str) -> Result<TrackManifest> {
-    let formats = openapi::manifest_formats_for_quality(crate::config::get().audio_quality());
+    let formats = openapi::manifest_formats(crate::config::get().audio_quality().into());
     Ok(manifest_from_openapi(&api::track_manifest(id, &formats)?))
 }
 /// Lyrics of a track: synced LRC text when available, else plain text.
@@ -155,9 +155,9 @@ pub fn get_lyrics(id: &str) -> Result<Option<Lyrics>> {
     Ok(None)
 }
 
-/// HLS manifest for `quality` (for `AVPlayer`; it cannot read DASH).
-pub fn get_track_manifest_hls(id: &str, quality: TrackQuality) -> Result<TrackManifest> {
-    let formats = openapi::manifest_formats_for_quality(quality);
+/// HLS manifest for `request` (for `AVPlayer`; it cannot read DASH).
+pub fn get_track_manifest_hls(id: &str, request: StreamRequest) -> Result<TrackManifest> {
+    let formats = openapi::manifest_formats(request);
     Ok(manifest_from_openapi(&api::track_manifest_hls(id, &formats)?))
 }
 pub fn get_track_radio(id: &str) -> Result<Option<PlaylistInfo>> {

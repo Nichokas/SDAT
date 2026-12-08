@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 use url::Url;
 
 use crate::error::{CoreError, CoreResult};
-use crate::model::{Normalization, TrackManifest, TrackQuality};
+use crate::api::openapi;
+use crate::model::{Normalization, StreamRequest, TrackManifest, TrackQuality};
 
 /// Size limits a front end offers. 0 turns the cache off: nothing is filled and everything not playing is evicted.
 pub const LIMIT_PRESETS: [u64; 6] = [0, 512 << 20, 1 << 30, 2 << 30, 5 << 30, 10 << 30];
@@ -90,9 +91,25 @@ pub const fn serves(requested: TrackQuality, delivered: TrackQuality, wanted: Tr
     rank(requested) >= rank(wanted) && (rank(delivered) >= rank(wanted) || rank(delivered) >= rank(TrackQuality::Lossless))
 }
 
+/// [`serves`] with Dolby Atmos. TIDAL sends a track's Atmos mix for any tier once a request asks for Atmos, so an Atmos
+/// copy plays for every Atmos request and for nothing else. A stereo copy fetched without asking for Atmos never
+/// stands in for an Atmos request: the track may have a mix.
+const fn serves_request(requested: StreamRequest, delivered: TrackQuality, delivered_atmos: bool, wanted: StreamRequest) -> bool {
+    if delivered_atmos {
+        wanted.atmos
+    } else {
+        (requested.atmos || !wanted.atmos) && serves(requested.quality, delivered, wanted.quality)
+    }
+}
+
+/// Whether a fill for `running` also fetches what `wanted` asks for, so `wanted` can wait for it.
+const fn covers(running: StreamRequest, wanted: StreamRequest) -> bool {
+    running.atmos == wanted.atmos && rank(running.quality) >= rank(wanted.quality)
+}
+
 /// Where a fill gets its bytes.
 pub trait Upstream: Send + Sync {
-    fn manifest(&self, track: &TrackId, quality: TrackQuality) -> CoreResult<TrackManifest>;
+    fn manifest(&self, track: &TrackId, request: StreamRequest) -> CoreResult<TrackManifest>;
     /// The body and the URL it came from after redirects, which relative playlist entries resolve against.
     fn get(&self, url: &Url, cancel: &AtomicBool) -> CoreResult<(Vec<u8>, Url)>;
 }
@@ -101,8 +118,8 @@ pub trait Upstream: Send + Sync {
 struct Tidal(reqwest::blocking::Client);
 
 impl Upstream for Tidal {
-    fn manifest(&self, track: &TrackId, quality: TrackQuality) -> CoreResult<TrackManifest> {
-        crate::service::get_track_manifest_hls(track.as_str(), quality)
+    fn manifest(&self, track: &TrackId, request: StreamRequest) -> CoreResult<TrackManifest> {
+        crate::service::get_track_manifest_hls(track.as_str(), request)
     }
 
     fn get(&self, url: &Url, cancel: &AtomicBool) -> CoreResult<(Vec<u8>, Url)> {
@@ -135,6 +152,9 @@ struct Entry {
     /// Names the files. Each fill takes a new one, so it never writes over a copy that is still playing.
     file: u64,
     requested: TrackQuality,
+    /// The fill asked for Dolby Atmos; whether it came is in `formats`.
+    #[serde(default)]
+    atmos: bool,
     quality: TrackQuality,
     formats: Vec<String>,
     track_norm: Option<Normalization>,
@@ -143,6 +163,12 @@ struct Entry {
     last_used: u64,
     #[serde(with = "base64_bytes")]
     label: Vec<u8>,
+}
+
+impl Entry {
+    fn serves(&self, wanted: StreamRequest) -> bool {
+        serves_request(StreamRequest { quality: self.requested, atmos: self.atmos }, self.quality, openapi::is_atmos(&self.formats), wanted)
+    }
 }
 
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -188,7 +214,7 @@ fn evictions<'a>(entries: &[(&'a str, u64, u64)], limit: u64, protect: &[&str]) 
 pub struct Job<'a> {
     store: &'a Store,
     id: TrackId,
-    quality: TrackQuality,
+    request: StreamRequest,
     label: Vec<u8>,
     step: Step,
 }
@@ -204,7 +230,7 @@ impl Job<'_> {
         let store = self.store;
         let stem = stem(self.id.as_str(), fill.file);
         let part = store.dir.join(format!("{stem}.part"));
-        let result = store.download(&self.id, self.quality, std::mem::take(&mut self.label), &fill, &part);
+        let result = store.download(&self.id, self.request, std::mem::take(&mut self.label), &fill, &part);
         let _ = fs::remove_file(&part);
         if result.is_err() {
             // No entry names a failed fill's files.
@@ -238,7 +264,7 @@ enum Step {
 #[derive(Debug, Default)]
 struct Fill {
     file: u64,
-    requested: TrackQuality,
+    requested: StreamRequest,
     cancel: AtomicBool,
     /// The fill for a higher tier that superseded this one; its copy serves this one's requests too.
     next: OnceLock<Arc<Fill>>,
@@ -402,8 +428,8 @@ impl Store {
     }
 
     /// The entry of `id` that serves `wanted`. One whose files are missing or truncated is dropped.
-    fn hit(&self, st: &mut State, id: &str, wanted: TrackQuality) -> Option<Cached> {
-        let e = st.index.entries.get(id).filter(|e| serves(e.requested, e.quality, wanted))?;
+    fn hit(&self, st: &mut State, id: &str, wanted: StreamRequest) -> Option<Cached> {
+        let e = st.index.entries.get(id).filter(|e| e.serves(wanted))?;
         let c = self.cached(id, e);
         if intact(&c) {
             return Some(c);
@@ -418,13 +444,13 @@ impl Store {
 
     /// Whether the index holds a copy of `track_id` that serves `wanted`. Read-only: no use is counted and the
     /// files are not checked, so it is cheap enough to poll.
-    pub fn has(&self, track_id: &str, wanted: TrackQuality) -> bool {
-        self.lock().index.entries.get(track_id).is_some_and(|e| serves(e.requested, e.quality, wanted))
+    pub fn has(&self, track_id: &str, wanted: StreamRequest) -> bool {
+        self.lock().index.entries.get(track_id).is_some_and(|e| e.serves(wanted))
     }
 
     /// The cached copy of `track_id` that serves `wanted`, if its files are intact. Counts as a use, and keeps the
     /// copy's files on disk while it plays.
-    pub fn lookup(&self, track_id: &str, wanted: TrackQuality) -> Option<Cached> {
+    pub fn lookup(&self, track_id: &str, wanted: StreamRequest) -> Option<Cached> {
         let mut st = self.lock();
         st.recent.retain(|r| r != track_id);
         st.recent.push_front(track_id.to_owned());
@@ -453,41 +479,44 @@ impl Store {
         c
     }
 
-    /// Downloads `track_id` at `quality` unless a cached copy already serves it. Blocking. A second call for a track
+    /// Downloads `track_id` for `request` unless a cached copy already serves it. Blocking. A second call for a track
     /// that is being filled waits for that fill instead of downloading it again.
-    pub fn fill(&self, track_id: &str, quality: TrackQuality, label: Vec<u8>) -> CoreResult<Cached> {
-        self.begin(track_id, quality, label)?.finish()
+    pub fn fill(&self, track_id: &str, request: StreamRequest, label: Vec<u8>) -> CoreResult<Cached> {
+        self.begin(track_id, request, label)?.finish()
     }
 
     /// The non-blocking start of [`Store::fill`]: from its return, a cancel of `track_id` stops this fill.
-    pub fn begin(&self, track_id: &str, quality: TrackQuality, label: Vec<u8>) -> CoreResult<Job<'_>> {
+    pub fn begin(&self, track_id: &str, request: StreamRequest, label: Vec<u8>) -> CoreResult<Job<'_>> {
         let id = TrackId::parse(track_id)?;
         let mut st = self.lock();
         if st.limit == 0 {
             return Err(CoreError::Cancelled("audio cache is off".into()));
         }
         let entries = st.index.entries.len();
-        let hit = self.hit(&mut st, id.as_str(), quality);
+        let hit = self.hit(&mut st, id.as_str(), request);
         if st.index.entries.len() != entries {
             self.save(&st);
         }
         let step = if let Some(c) = hit {
             Step::Hit(c)
         // A cancelled fill may take a while to notice; a new request starts its own instead of failing with it.
-        } else if let Some(running) = st.fills.get(id.as_str()).filter(|f| !f.cancel.load(Ordering::Relaxed) && rank(f.requested) >= rank(quality)) {
+        } else if let Some(running) = st.fills.get(id.as_str()).filter(|f| !f.cancel.load(Ordering::Relaxed) && covers(f.requested, request)) {
             Step::Join(Arc::clone(running))
         } else {
-            // A fill for a lower tier gives way: its copy would not serve this request.
+            // A running fill gives way: its copy would not serve this request. Its waiters get this fill's copy only
+            // when that serves them, so a switch to or from Atmos cancels them instead.
             st.index.clock += 1;
-            let fill = Arc::new(Fill { file: st.index.clock, requested: quality, ..Fill::default() });
-            if let Some(lower) = st.fills.get(id.as_str()).filter(|f| !f.cancel.load(Ordering::Relaxed)) {
-                let _ = lower.next.set(Arc::clone(&fill));
-                lower.cancel.store(true, Ordering::Relaxed);
+            let fill = Arc::new(Fill { file: st.index.clock, requested: request, ..Fill::default() });
+            if let Some(running) = st.fills.get(id.as_str()).filter(|f| !f.cancel.load(Ordering::Relaxed)) {
+                if covers(request, running.requested) {
+                    let _ = running.next.set(Arc::clone(&fill));
+                }
+                running.cancel.store(true, Ordering::Relaxed);
             }
             st.fills.insert(id.0.clone(), Arc::clone(&fill));
             Step::Own(fill)
         };
-        Ok(Job { store: self, id, quality, label, step })
+        Ok(Job { store: self, id, request, label, step })
     }
 
     /// `c`, unless a purge or removal dropped it since it was found.
@@ -677,12 +706,12 @@ impl Store {
         })
     }
 
-    fn download(&self, id: &TrackId, quality: TrackQuality, label: Vec<u8>, fill: &Fill, part: &Path) -> CoreResult<Cached> {
+    fn download(&self, id: &TrackId, request: StreamRequest, label: Vec<u8>, fill: &Fill, part: &Path) -> CoreResult<Cached> {
         let cancel = &fill.cancel;
         if cancel.load(Ordering::Relaxed) {
             return Err(cancelled());
         }
-        let manifest = self.upstream.manifest(id, quality)?;
+        let manifest = self.upstream.manifest(id, request)?;
         if cancel.load(Ordering::Relaxed) {
             return Err(cancelled());
         }
@@ -727,7 +756,8 @@ impl Store {
         st.index.clock += 1;
         let entry = Entry {
             file: fill.file,
-            requested: quality,
+            requested: request.quality,
+            atmos: request.atmos,
             quality: manifest.quality,
             formats: manifest.formats,
             track_norm: manifest.track_normalization,
@@ -889,12 +919,12 @@ pub fn install(dir: PathBuf, limit: u64) -> CoreResult<()> {
     Ok(())
 }
 
-pub fn lookup(track_id: &str, wanted: TrackQuality) -> Option<Cached> {
+pub fn lookup(track_id: &str, wanted: StreamRequest) -> Option<Cached> {
     STORE.get()?.lookup(track_id, wanted)
 }
 
 /// See [`Store::has`]; `false` while the cache is not open.
-pub fn has(track_id: &str, wanted: TrackQuality) -> bool {
+pub fn has(track_id: &str, wanted: StreamRequest) -> bool {
     STORE.get().is_some_and(|s| s.has(track_id, wanted))
 }
 
@@ -902,12 +932,12 @@ fn store() -> CoreResult<&'static Store> {
     STORE.get().ok_or_else(|| CoreError::Other("the audio cache is not open".into()))
 }
 
-pub fn fill(track_id: &str, quality: TrackQuality, label: Vec<u8>) -> CoreResult<Cached> {
-    store()?.fill(track_id, quality, label)
+pub fn fill(track_id: &str, request: StreamRequest, label: Vec<u8>) -> CoreResult<Cached> {
+    store()?.fill(track_id, request, label)
 }
 
-pub fn begin(track_id: &str, quality: TrackQuality, label: Vec<u8>) -> CoreResult<Job<'static>> {
-    store()?.begin(track_id, quality, label)
+pub fn begin(track_id: &str, request: StreamRequest, label: Vec<u8>) -> CoreResult<Job<'static>> {
+    store()?.begin(track_id, request, label)
 }
 
 pub fn cancel(track_id: &str) {

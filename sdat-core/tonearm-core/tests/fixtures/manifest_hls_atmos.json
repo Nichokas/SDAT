@@ -1,0 +1,1 @@
+{"data":{"id":"77646168","type":"trackManifests","attributes":{"trackPresentation":"FULL","previewReason":null,"uri":"https://sp-ad-cf.audio.tidal.com/mediatracks/fixture/EAC3_JOC/master.m3u8?token=fixture","hash":"fixturehash","formats":["EAC3_JOC"],"albumAudioNormalizationData":{"replayGain":-9.12,"peakAmplitude":0.988525}}},"links":{"self":"/trackManifests/77646168"}}

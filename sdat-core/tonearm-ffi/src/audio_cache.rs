@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use tonearm_core::audio_cache;
 
 use crate::playback::gain;
-use crate::{FfiError, Gain, Quality, Track, run};
+use crate::{FfiError, Gain, Quality, StreamRequest, Track, run};
 
 /// A cached track. Play `playlist_path` (byte-range HLS) with `ExoPlayer`, `mp4_path` with `AVPlayer`.
 #[derive(Debug, Clone, uniffi::Record)]
@@ -11,8 +11,9 @@ pub struct CachedTrack {
     pub track: Track,
     pub mp4_path: String,
     pub playlist_path: String,
-    /// Tier TIDAL delivered.
+    /// Tier TIDAL delivered; `Aac` for a Dolby Atmos mix.
     pub quality: Quality,
+    /// `HEAACV1`, `AACLC`, `FLAC`, `FLAC_HIRES`, or `EAC3_JOC` alone for a Dolby Atmos mix.
     pub formats: Vec<String>,
     pub track_gain: Option<Gain>,
     pub album_gain: Option<Gain>,
@@ -58,32 +59,38 @@ pub fn audio_cache_limit_default() -> u64 {
     audio_cache::LIMIT_DEFAULT
 }
 
-/// The cached copy of a track at `quality` or better, without the network.
+/// The cached copy of a track that serves `request`, without the network.
+///
+/// That is its Dolby Atmos mix for an Atmos request, else a stereo copy at `request.quality` or better. A stereo copy
+/// cached without asking for Atmos misses an Atmos request, since the track may have a mix.
 ///
 /// Call it for what plays now and what plays next: the files of the last two tracks looked up stay on disk.
 #[uniffi::export]
-pub fn audio_cache_lookup(track_id: String, quality: Quality) -> Option<CachedTrack> {
-    audio_cache::lookup(&track_id, quality.into()).and_then(cached_track)
+pub fn audio_cache_lookup(track_id: String, request: StreamRequest) -> Option<CachedTrack> {
+    audio_cache::lookup(&track_id, request.into()).and_then(cached_track)
 }
 
-/// Whether the cache holds a copy of a track at `quality` or better. Read-only and cheap (no disk access, does
-/// not count as a use), so it can be polled; `audio_cache_lookup` before playing it.
+/// Whether the cache holds a copy of a track that serves `request`, as `audio_cache_lookup` decides.
+///
+/// Read-only and cheap (no disk access, does not count as a use), so it can be polled; `audio_cache_lookup` before
+/// playing it.
 #[uniffi::export]
-pub fn audio_cache_has(track_id: String, quality: Quality) -> bool {
-    audio_cache::has(&track_id, quality.into())
+pub fn audio_cache_has(track_id: String, request: StreamRequest) -> bool {
+    audio_cache::has(&track_id, request.into())
 }
 
-/// Downloads `track` into the cache unless a copy at `quality` or better is there.
+/// Downloads `track` into the cache for `request` unless a copy that serves it is there. The track keeps one copy,
+/// so a fill for or without Atmos replaces the other.
 ///
 /// A fill of a track that is already being filled waits for that one. Fails with `Cancelled` after
 /// `audio_cache_cancel` or `audio_cache_purge`, and while the cache is off. A cancel reaches every fill from the
 /// moment this call starts.
 #[uniffi::export]
-pub async fn audio_cache_fill(track: Track, quality: Quality) -> Result<CachedTrack, FfiError> {
+pub async fn audio_cache_fill(track: Track, request: StreamRequest) -> Result<CachedTrack, FfiError> {
     let id = track.id.clone();
     let label = serde_json::to_vec(&Track { playlist_item_id: None, ..track }).map_err(|e| FfiError::Decode { detail: e.to_string() })?;
     // Registered before the first await, so a cancel never misses a fill that has not started downloading.
-    let job = audio_cache::begin(&id, quality.into(), label)?;
+    let job = audio_cache::begin(&id, request.into(), label)?;
     let c = run(move || job.finish()).await?;
     cached_track(c).ok_or_else(|| FfiError::Decode { detail: "cached track label".into() })
 }

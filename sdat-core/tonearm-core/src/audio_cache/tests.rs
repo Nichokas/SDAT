@@ -30,6 +30,8 @@ struct Fake {
     released: Condvar,
     /// Requests for the second fragment that fail before one succeeds.
     flaky: AtomicUsize,
+    /// Tracks with a Dolby Atmos mix.
+    mixes: &'static [&'static str],
 }
 
 impl Fake {
@@ -54,8 +56,18 @@ fn segment(id: &str, q: &str, i: usize) -> Vec<u8> {
 struct Shared(Arc<Fake>);
 
 impl Upstream for Shared {
-    fn manifest(&self, track: &TrackId, quality: TrackQuality) -> CoreResult<TrackManifest> {
+    fn manifest(&self, track: &TrackId, request: StreamRequest) -> CoreResult<TrackManifest> {
         self.0.manifests.fetch_add(1, Ordering::SeqCst);
+        if request.atmos && self.0.mixes.contains(&track.as_str()) {
+            return Ok(TrackManifest {
+                url: format!("https://cdn.test/{}/ATMOS/master.m3u8", track.as_str()),
+                quality: TrackQuality::Lossy,
+                formats: vec!["EAC3_JOC".into()],
+                track_normalization: None,
+                album_normalization: Some(Normalization { peak: 0.8, gain: -5.0 }),
+            });
+        }
+        let quality = request.quality;
         Ok(TrackManifest {
             url: format!("https://cdn.test/{}/{}/master.m3u8", track.as_str(), quality.as_str()),
             quality: if quality == TrackQuality::HighResLossless { TrackQuality::Lossless } else { quality },
@@ -104,7 +116,7 @@ fn files(dir: &TempDir) -> Vec<String> {
     v
 }
 
-const Q: TrackQuality = TrackQuality::Lossless;
+const Q: StreamRequest = StreamRequest { quality: TrackQuality::Lossless, atmos: false };
 
 fn track_bytes() -> u64 {
     let init = "init:1:LOSSLESS".len();
@@ -162,7 +174,7 @@ fn a_second_fill_is_free_and_a_reopened_cache_plays_offline() {
     assert_eq!(offline.requests(), 0);
     assert_eq!(hit, first);
     assert_eq!(hit.label, b"label");
-    assert_eq!(hit.quality, Q);
+    assert_eq!(hit.quality, Q.quality);
     assert_eq!(hit.formats, ["FLAC"]);
     assert_eq!(hit.track_norm, Some(Normalization { peak: 0.9, gain: -3.0 }));
     assert_eq!(hit.bytes, track_bytes());
@@ -387,14 +399,14 @@ fn a_higher_tier_refills_and_replaces_the_copy() {
     let fake = Arc::new(Fake::default());
     let store = open(&dir, LIMIT_DEFAULT, &fake);
     store.fill("1", Q, Vec::new()).unwrap();
-    assert_eq!(store.lookup("1", TrackQuality::HighResLossless), None);
-    let low = store.lookup("1", TrackQuality::High).expect("a CD copy serves AAC");
+    assert_eq!(store.lookup("1", TrackQuality::HighResLossless.into()), None);
+    let low = store.lookup("1", TrackQuality::High.into()).expect("a CD copy serves AAC");
     let before = fake.requests();
-    let hi = store.fill("1", TrackQuality::HighResLossless, Vec::new()).unwrap();
+    let hi = store.fill("1", TrackQuality::HighResLossless.into(), Vec::new()).unwrap();
     assert!(fake.requests() > before);
     assert_eq!(store.usage().tracks, 1);
     assert_eq!(hi.quality, TrackQuality::Lossless, "delivered tier");
-    assert_eq!(store.lookup("1", TrackQuality::HighResLossless), Some(hi.clone()), "the requested tier decides");
+    assert_eq!(store.lookup("1", TrackQuality::HighResLossless.into()), Some(hi.clone()), "the requested tier decides");
     assert!(low.mp4.exists(), "the copy that was looked up may still be playing");
     drop(store);
     open(&dir, LIMIT_DEFAULT, &fake);
@@ -538,10 +550,10 @@ fn a_request_for_a_higher_tier_supersedes_a_lower_fill() {
     let dir = TempDir::new();
     let fake = Arc::new(Fake::default());
     let store = open(&dir, LIMIT_DEFAULT, &fake);
-    let low = store.begin("1", TrackQuality::High, Vec::new()).unwrap();
-    let joined = store.begin("1", TrackQuality::High, Vec::new()).unwrap();
-    let high = store.begin("1", TrackQuality::Lossless, Vec::new()).unwrap();
-    let lower = store.begin("1", TrackQuality::High, Vec::new()).unwrap();
+    let low = store.begin("1", TrackQuality::High.into(), Vec::new()).unwrap();
+    let joined = store.begin("1", TrackQuality::High.into(), Vec::new()).unwrap();
+    let high = store.begin("1", TrackQuality::Lossless.into(), Vec::new()).unwrap();
+    let lower = store.begin("1", TrackQuality::High.into(), Vec::new()).unwrap();
     assert_eq!(high.finish().unwrap().quality, TrackQuality::Lossless);
     for job in [low, joined, lower] {
         assert_eq!(job.finish().unwrap().quality, TrackQuality::Lossless, "the higher copy serves the lower requests");
@@ -569,10 +581,10 @@ fn parallel_segment_fill_runs_concurrently_and_preserves_order() {
         peak: AtomicUsize,
     }
     impl Upstream for ParallelUpstream {
-        fn manifest(&self, track: &TrackId, quality: TrackQuality) -> CoreResult<TrackManifest> {
+        fn manifest(&self, track: &TrackId, request: StreamRequest) -> CoreResult<TrackManifest> {
             Ok(TrackManifest {
                 url: format!("https://cdn.test/{}/media.m3u8", track.as_str()),
-                quality,
+                quality: request.quality,
                 formats: vec!["FLAC".into()],
                 track_normalization: None,
                 album_normalization: None,
@@ -600,8 +612,8 @@ fn parallel_segment_fill_runs_concurrently_and_preserves_order() {
     let up = Arc::new(ParallelUpstream { in_flight: AtomicUsize::new(0), peak: AtomicUsize::new(0) });
     struct Wrap(Arc<ParallelUpstream>);
     impl Upstream for Wrap {
-        fn manifest(&self, t: &TrackId, q: TrackQuality) -> CoreResult<TrackManifest> {
-            self.0.manifest(t, q)
+        fn manifest(&self, t: &TrackId, r: StreamRequest) -> CoreResult<TrackManifest> {
+            self.0.manifest(t, r)
         }
         fn get(&self, u: &Url, c: &AtomicBool) -> CoreResult<(Vec<u8>, Url)> {
             self.0.get(u, c)
@@ -647,10 +659,10 @@ fn abort_propagates_to_in_flight_sibling_reads() {
         aborted: AtomicBool,
     }
     impl Upstream for SlowSibling {
-        fn manifest(&self, track: &TrackId, quality: TrackQuality) -> CoreResult<TrackManifest> {
+        fn manifest(&self, track: &TrackId, request: StreamRequest) -> CoreResult<TrackManifest> {
             Ok(TrackManifest {
                 url: format!("https://cdn.test/{}/media.m3u8", track.as_str()),
-                quality,
+                quality: request.quality,
                 formats: vec!["FLAC".into()],
                 track_normalization: None,
                 album_normalization: None,
@@ -698,8 +710,8 @@ fn abort_propagates_to_in_flight_sibling_reads() {
     let up = Arc::new(SlowSibling { entered: (Mutex::new(false), Condvar::new()), aborted: AtomicBool::new(false) });
     struct Wrap(Arc<SlowSibling>);
     impl Upstream for Wrap {
-        fn manifest(&self, t: &TrackId, q: TrackQuality) -> CoreResult<TrackManifest> {
-            self.0.manifest(t, q)
+        fn manifest(&self, t: &TrackId, r: StreamRequest) -> CoreResult<TrackManifest> {
+            self.0.manifest(t, r)
         }
         fn get(&self, u: &Url, c: &AtomicBool) -> CoreResult<(Vec<u8>, Url)> {
             self.0.get(u, c)
@@ -721,9 +733,104 @@ fn has_reports_a_serving_copy_without_using_it() {
     assert!(!store.has("1", Q));
     store.fill("1", Q, Vec::new()).unwrap();
     assert!(store.has("1", Q));
-    assert!(store.has("1", TrackQuality::Lossy), "a better copy serves a lower tier");
-    assert!(!store.has("1", TrackQuality::HighResLossless));
+    assert!(store.has("1", TrackQuality::Lossy.into()), "a better copy serves a lower tier");
+    assert!(!store.has("1", TrackQuality::HighResLossless.into()));
     let index = fs::read(dir.0.join("index.json")).ok();
     store.has("1", Q);
     assert_eq!(fs::read(dir.0.join("index.json")).ok(), index, "polling writes nothing");
+}
+
+const ATMOS: StreamRequest = StreamRequest { quality: TrackQuality::Lossless, atmos: true };
+
+fn request(quality: TrackQuality, atmos: bool) -> StreamRequest {
+    StreamRequest { quality, atmos }
+}
+
+#[test]
+fn an_atmos_copy_plays_for_every_atmos_request_and_nothing_else() {
+    use TrackQuality::{High, HighResLossless as HiRes, Lossless, Lossy};
+    let dir = TempDir::new();
+    let fake = Arc::new(Fake { mixes: &["1"], ..Fake::default() });
+    let store = open(&dir, LIMIT_DEFAULT, &fake);
+    let mix = store.fill("1", request(High, true), Vec::new()).unwrap();
+    assert_eq!(mix.formats, ["EAC3_JOC"]);
+    let fetched = fake.requests();
+    for q in [Lossy, High, Lossless, HiRes] {
+        assert_eq!(store.lookup("1", request(q, true)), Some(mix.clone()), "TIDAL sends the mix whatever the tier");
+        assert!(store.has("1", request(q, true)));
+        assert_eq!(store.lookup("1", q.into()), None, "a stereo request never gets the mix");
+        assert!(!store.has("1", q.into()));
+    }
+    assert_eq!(store.fill("1", request(HiRes, true), Vec::new()).unwrap(), mix);
+    assert_eq!(fake.requests(), fetched);
+    let stereo = store.fill("1", Q, Vec::new()).unwrap();
+    assert_eq!(stereo.formats, ["FLAC"]);
+    assert!(fake.requests() > fetched);
+}
+
+#[test]
+fn a_stereo_copy_fetched_without_atmos_misses_an_atmos_request() {
+    let dir = TempDir::new();
+    let fake = Arc::new(Fake { mixes: &["1"], ..Fake::default() });
+    let store = open(&dir, LIMIT_DEFAULT, &fake);
+    store.fill("1", request(TrackQuality::HighResLossless, false), Vec::new()).unwrap();
+    assert_eq!(store.lookup("1", ATMOS), None, "the track may have a mix");
+    assert!(!store.has("1", request(TrackQuality::Lossy, true)));
+    let before = fake.requests();
+    let mix = store.fill("1", ATMOS, Vec::new()).unwrap();
+    assert!(fake.requests() > before);
+    assert_eq!(mix.formats, ["EAC3_JOC"]);
+    assert_eq!(store.usage().tracks, 1);
+    assert_eq!(store.lookup("1", Q), None, "the mix replaced the stereo copy");
+}
+
+#[test]
+fn a_track_without_a_mix_fetched_for_atmos_serves_stereo_too() {
+    let dir = TempDir::new();
+    let fake = Arc::new(Fake::default());
+    let store = open(&dir, LIMIT_DEFAULT, &fake);
+    let c = store.fill("2", ATMOS, Vec::new()).unwrap();
+    assert_eq!(c.formats, ["FLAC"]);
+    let fetched = fake.requests();
+    assert_eq!(store.lookup("2", ATMOS), Some(c.clone()));
+    assert_eq!(store.lookup("2", request(TrackQuality::High, true)), Some(c.clone()));
+    assert_eq!(store.lookup("2", Q), Some(c.clone()));
+    assert_eq!(store.lookup("2", request(TrackQuality::HighResLossless, true)), None, "the tier rule still holds");
+    assert_eq!(store.fill("2", Q, Vec::new()).unwrap(), c);
+    assert_eq!(fake.requests(), fetched);
+}
+
+#[test]
+fn an_index_from_before_atmos_still_plays_stereo_offline() {
+    let dir = TempDir::new();
+    let fake = Arc::new(Fake::default());
+    let store = open(&dir, LIMIT_DEFAULT, &fake);
+    let c = store.fill("1", Q, Vec::new()).unwrap();
+    drop(store);
+    let mut index: serde_json::Value = serde_json::from_slice(&fs::read(dir.0.join(INDEX)).unwrap()).unwrap();
+    for e in index["entries"].as_object_mut().unwrap().values_mut() {
+        e.as_object_mut().unwrap().remove("atmos").expect("this version writes it");
+    }
+    fs::write(dir.0.join(INDEX), serde_json::to_vec(&index).unwrap()).unwrap();
+
+    let offline = Arc::new(Fake::default());
+    let store = open(&dir, LIMIT_DEFAULT, &offline);
+    assert_eq!(store.lookup("1", Q), Some(c));
+    assert_eq!(store.lookup("1", ATMOS), None);
+    assert_eq!(offline.requests(), 0);
+}
+
+#[test]
+fn a_switch_to_atmos_cancels_the_stereo_fill_instead_of_handing_it_the_mix() {
+    let dir = TempDir::new();
+    let fake = Arc::new(Fake { mixes: &["1"], ..Fake::default() });
+    let store = open(&dir, LIMIT_DEFAULT, &fake);
+    let stereo = store.begin("1", Q, Vec::new()).unwrap();
+    let atmos = store.begin("1", ATMOS, Vec::new()).unwrap();
+    let joined = store.begin("1", request(TrackQuality::High, true), Vec::new()).unwrap();
+    let mix = atmos.finish().unwrap();
+    assert_eq!(mix.formats, ["EAC3_JOC"]);
+    assert_eq!(joined.finish().unwrap(), mix, "an Atmos request at a lower tier waits for the Atmos fill");
+    assert!(matches!(stereo.finish(), Err(CoreError::Cancelled(_))), "the mix does not serve a stereo request");
+    assert_eq!(fake.manifests.load(Ordering::SeqCst), 1, "the cancelled fill never started");
 }
