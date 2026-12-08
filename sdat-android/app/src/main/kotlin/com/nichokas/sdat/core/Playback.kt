@@ -59,7 +59,8 @@ import uniffi.tonearm_ffi.trackRadio
 @OptIn(UnstableApi::class)
 class Playback(context: Context, private val prefs: Preferences, secrets: Secrets) : TrackPlayer {
     private val scope = MainScope()
-    private val player = ExoPlayer.Builder(context)
+    private val bitPerfectOutput = BitPerfectOutput(context, prefs.bitPerfect)
+    private val player = ExoPlayer.Builder(context, BitPerfectRenderers(context, bitPerfectOutput))
         .setAudioAttributes(
             AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),
             true,
@@ -295,6 +296,7 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
     }
 
     init {
+        bitPerfectOutput.onDacArrived = ::reroute
         // The last track may have started offline: its radio is asked for once there is a network.
         scope.launch { snapshotFlow { Connectivity.online }.collect { if (it) autoplay.sync() } }
         player.addListener(object : Player.Listener {
@@ -525,6 +527,22 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
     }
 
     fun setVolumeNormalization(n: VolumeNormalization) = loudness.setMode(n)
+
+    val bitPerfect get() = bitPerfectOutput.state(prefs.bitPerfect)
+
+    /** Also changes [Preferences.streamRequest] when Dolby Atmos is on. */
+    fun setBitPerfect(on: Boolean) {
+        prefs.bitPerfect = on
+        bitPerfectOutput.setWanted(on)
+        loudness.normalize()
+        reroute()
+    }
+
+    /** Sets the loaded track up again, so its decoder and AudioTrack follow the bit-perfect output. */
+    private fun reroute() {
+        val t = track ?: return
+        if (player.currentMediaItem?.mediaId == t.id) restart(t, position)
+    }
 
     /** The track before or after the current one in the queue is from its album. */
     private fun inAlbum(): Boolean {
