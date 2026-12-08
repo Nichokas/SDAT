@@ -578,7 +578,8 @@ final class Player: LivePlaybackPort {
     /// system mixer does not resample it (a USB DAC follows; the built-in outputs keep their fixed rate). 0 hands
     /// the rate back to iOS; an unknown rate keeps the last one.
     private static func preferSampleRate(of s: Source) {
-        guard Preferences.shared.bitPerfect, s.stream.delivery.lossless else { return preferSampleRate(0) }
+        guard Preferences.shared.bitPerfect else { return }
+        guard s.stream.delivery.lossless else { return preferSampleRate(0) }
         if let rate = s.sampleRate { preferSampleRate(Double(rate)) }
     }
 
