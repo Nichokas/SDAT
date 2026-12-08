@@ -566,6 +566,7 @@ final class Player: LivePlaybackPort {
         Preferences.shared.bitPerfect = on
         normalize()
         if Preferences.shared.streamRequest != request { reloadQuality() }
+        guard on else { Self.preferSampleRate(0); return }
         guard let s = loaded else { return }
         Task {
             let rated = await Self.withSampleRate(s)
@@ -575,11 +576,15 @@ final class Player: LivePlaybackPort {
 
     /// iOS has no exclusive output. Bit-perfect asks it to run the output at the lossless stream's own rate, so the
     /// system mixer does not resample it (a USB DAC follows; the built-in outputs keep their fixed rate). 0 hands
-    /// the rate back to iOS.
+    /// the rate back to iOS; an unknown rate keeps the last one.
     private static func preferSampleRate(of s: Source) {
-        let rate = Preferences.shared.bitPerfect && s.stream.delivery.lossless ? s.sampleRate.map { Double($0) } : 0
+        guard Preferences.shared.bitPerfect, s.stream.delivery.lossless else { return preferSampleRate(0) }
+        if let rate = s.sampleRate { preferSampleRate(Double(rate)) }
+    }
+
+    private static func preferSampleRate(_ rate: Double) {
         let session = AVAudioSession.sharedInstance()
-        guard let rate, session.preferredSampleRate != rate else { return }
+        guard session.preferredSampleRate != rate else { return }
         do { try session.setPreferredSampleRate(rate) } catch { audioFailed("set sample rate \(rate)", error) }
     }
 
