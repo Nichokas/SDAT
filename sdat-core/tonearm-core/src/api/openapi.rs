@@ -773,6 +773,7 @@ pub const MANIFEST_FORMAT_HEAACV1: &str = "HEAACV1";
 pub const MANIFEST_FORMAT_AACLC: &str = "AACLC";
 pub const MANIFEST_FORMAT_FLAC: &str = "FLAC";
 pub const MANIFEST_FORMAT_FLAC_HIRES: &str = "FLAC_HIRES";
+pub const MANIFEST_FORMAT_EAC3_JOC: &str = "EAC3_JOC";
 
 // ---------- user collections ----------
 
@@ -795,14 +796,23 @@ pub fn quality_from_formats(formats: &[String]) -> crate::model::TrackQuality {
     }
 }
 
-pub fn manifest_formats_for_quality(q: crate::model::TrackQuality) -> Vec<&'static str> {
+/// Whether `formats` are a Dolby Atmos mix.
+pub fn is_atmos(formats: &[String]) -> bool {
+    formats.iter().any(|f| f == MANIFEST_FORMAT_EAC3_JOC)
+}
+
+pub fn manifest_formats(request: crate::model::StreamRequest) -> Vec<&'static str> {
     use crate::model::TrackQuality;
-    match q {
+    let mut formats = match request.quality {
         TrackQuality::HighResLossless => vec![MANIFEST_FORMAT_HEAACV1, MANIFEST_FORMAT_AACLC, MANIFEST_FORMAT_FLAC, MANIFEST_FORMAT_FLAC_HIRES],
         TrackQuality::Lossless => vec![MANIFEST_FORMAT_HEAACV1, MANIFEST_FORMAT_AACLC, MANIFEST_FORMAT_FLAC],
         TrackQuality::High => vec![MANIFEST_FORMAT_HEAACV1, MANIFEST_FORMAT_AACLC],
         TrackQuality::Lossy => vec![MANIFEST_FORMAT_HEAACV1],
+    };
+    if request.atmos {
+        formats.push(MANIFEST_FORMAT_EAC3_JOC);
     }
+    formats
 }
 pub const MANIFEST_TYPE_MPEG_DASH: &str = "MPEG_DASH";
 pub const MANIFEST_TYPE_HLS: &str = "HLS";

@@ -41,6 +41,20 @@ impl TrackQuality {
     }
 }
 
+/// What a stream fetch asks TIDAL for. With `atmos`, a track that has a Dolby Atmos mix comes as that mix whatever
+/// `quality` is; any other track comes as its best stereo tier up to `quality`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StreamRequest {
+    pub quality: TrackQuality,
+    pub atmos: bool,
+}
+
+impl From<TrackQuality> for StreamRequest {
+    fn from(quality: TrackQuality) -> Self {
+        Self { quality, atmos: false }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TrackFlag(pub u8);
 impl TrackFlag {
@@ -402,8 +416,15 @@ pub struct TrackManifest {
     pub quality: TrackQuality,
     /// Manifest URL: a DASH document or an HLS master playlist.
     pub url: String,
-    /// Formats TIDAL actually delivered (`HEAACV1`, `AACLC`, `FLAC`, `FLAC_HIRES`).
+    /// Formats TIDAL actually delivered (`HEAACV1`, `AACLC`, `FLAC`, `FLAC_HIRES`), or `EAC3_JOC` alone for a Dolby
+    /// Atmos mix.
     pub formats: Vec<String>,
+}
+
+impl TrackManifest {
+    pub fn atmos(&self) -> bool {
+        openapi::is_atmos(&self.formats)
+    }
 }
 
 /// Port of tidalapi.FormatDuration.

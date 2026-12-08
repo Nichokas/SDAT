@@ -47,14 +47,14 @@ final class Player: LivePlaybackPort {
     private(set) var duration: Double = 0
     private(set) var loaded: Source? {
         didSet {
-            if let q = loaded?.stream.actualQuality, q != shownQuality { shownQuality = q }
+            if let q = loaded?.stream.delivery, q != shownDelivery { shownDelivery = q }
         }
     }
     var origin: Origin { loaded?.origin ?? .network }
     /// Decided when the stream loads, not on later queue edits, so a track's level never jumps while it plays.
     @ObservationIgnored private var loadedInAlbum = false
-    /// Badge quality: keeps the previous value until the new stream's real quality is known.
-    private(set) var shownQuality: Quality?
+    /// Badge: keeps the previous value until the new stream's delivery is known.
+    private(set) var shownDelivery: Delivery?
     private(set) var sourceTitle: String?
     private(set) var shuffle = false
     var repeatMode: Repeat = .off
@@ -573,10 +573,18 @@ final class Player: LivePlaybackPort {
         return [i - 1, i + 1].contains { queue.indices.contains($0) && queue[$0].track.album?.id == album }
     }
 
-    /// A track not loaded yet (restored, or a failed start) fetches the new quality on its first play.
+    /// A track not loaded yet (restored, or a failed start) fetches the new request on its first play. A downloaded
+    /// track keeps playing; what was preloaded or filled for the old request is fetched again.
     func reloadQuality() {
-        guard let t = current, !needsStart, origin != .downloaded else { return }
-        start(t, resumeAt: liveEngine.loadResumeAt ?? position)
+        guard let t = current, !needsStart else { return }
+        // Replanning keeps a running guest fill whose track it still wants, whatever request that fill was made for.
+        cancelLiveFill()
+        if origin == .downloaded {
+            if preloaded?.source.origin != .downloaded { invalidatePreload() }
+            syncLiveCache()
+            return
+        }
+        restart(t, at: liveEngine.loadResumeAt ?? position, online: false)
     }
 
     // MARK: internals
@@ -921,7 +929,7 @@ final class Player: LivePlaybackPort {
 
     private static func local(_ id: String) -> Source? {
         if let s = Downloads.shared.localStream(id) { return Source(stream: s, origin: .downloaded) }
-        guard let c = audioCacheLookup(trackId: id, quality: Preferences.shared.streamingQuality) else { return nil }
+        guard let c = audioCacheLookup(trackId: id, request: Preferences.shared.streamRequest) else { return nil }
         let s = Stream(url: URL(fileURLWithPath: c.mp4Path).absoluteString, quality: c.quality, formats: c.formats,
                        trackGain: c.trackGain, albumGain: c.albumGain)
         return Source(stream: s, origin: .cached)
@@ -931,7 +939,7 @@ final class Player: LivePlaybackPort {
     /// lower variant and switches up while it plays, and a switch that changes the sample rate
     /// (Hi-Res next to 44.1 kHz) replays the track from 0.
     private static func online(_ id: String) async throws -> Source {
-        var s = try await SDAT.stream(trackId: id, quality: Preferences.shared.streamingQuality)
+        var s = try await SDAT.stream(trackId: id, request: Preferences.shared.streamRequest)
         if let u = await Downloads.bestVariantURL(of: s.url) { s.url = u.absoluteString }
         return Source(stream: s, origin: .network)
     }
@@ -949,7 +957,7 @@ final class Player: LivePlaybackPort {
         let started = starts
         // A lookup protects the files of the last two tracks looked up: the playing one first, as it may have been the
         // preload a moment ago, then the next.
-        _ = audioCacheLookup(trackId: cur.id, quality: Preferences.shared.streamingQuality)
+        _ = audioCacheLookup(trackId: cur.id, request: Preferences.shared.streamRequest)
         preloadTask = Task {
             if Self.caching, Self.local(next.id) == nil {
                 if duration - position > Self.fillDeadline { fill(next, preload: true) }
@@ -1035,7 +1043,7 @@ final class Player: LivePlaybackPort {
             let cached = Self.local(t.id) != nil
             // A lookup protects the files of the last two tracks looked up: the playing one stays among them.
             if let cur = current, cur.id != t.id {
-                _ = audioCacheLookup(trackId: cur.id, quality: Preferences.shared.streamingQuality)
+                _ = audioCacheLookup(trackId: cur.id, request: Preferences.shared.streamRequest)
             }
             if cached {
                 i += 1; failures = 0
@@ -1113,11 +1121,11 @@ final class Player: LivePlaybackPort {
         filling = t.id
         fillGen += 1
         let gen = fillGen
-        let quality = Preferences.shared.streamingQuality
+        let request = Preferences.shared.streamRequest
         Task {
             guard fillGen == gen else { return }
             do {
-                _ = try await audioCacheFill(track: t, quality: quality)
+                _ = try await audioCacheFill(track: t, request: request)
             } catch FfiError.Cancelled {
             } catch {
                 AudioCache.log.warning("failed to cache track \(t.id, privacy: .public): \(String(describing: error), privacy: .public)")

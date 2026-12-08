@@ -72,6 +72,8 @@ final class Preferences {
     var streamingQuality: Quality {
         didSet { d.set(streamingQuality.key, forKey: "streamingQuality") }
     }
+    var dolbyAtmos: Bool { didSet { d.set(dolbyAtmos, forKey: "dolbyAtmos") } }
+    var streamRequest: StreamRequest { StreamRequest(quality: streamingQuality, atmos: dolbyAtmos) }
     var downloadQuality: Quality {
         didSet { d.set(downloadQuality.key, forKey: "downloadQuality") }
     }
@@ -106,6 +108,7 @@ final class Preferences {
 
     private init() {
         streamingQuality = Quality(key: d.string(forKey: "streamingQuality") ?? "") ?? .hiFi
+        dolbyAtmos = d.bool(forKey: "dolbyAtmos")
         downloadQuality = Quality(key: d.string(forKey: "downloadQuality") ?? "") ?? .hiFi
         downloadOverCellular = d.bool(forKey: "downloadOverCellular")
         preloadNext = d.object(forKey: "preloadNext") as? Bool ?? true
@@ -122,6 +125,7 @@ final class Preferences {
 
     func reset() {
         streamingQuality = .hiFi
+        dolbyAtmos = false
         downloadQuality = .hiFi
         downloadOverCellular = false
         preloadNext = true
@@ -148,23 +152,35 @@ final class DefaultsAppConfig: AppConfig, @unchecked Sendable {
     }
 }
 
-extension Stream {
-    /// Quality actually delivered (the user's setting is a maximum).
-    var actualQuality: Quality {
-        if formats.contains("FLAC_HIRES") { return .hiFi }
-        if formats.contains("FLAC") { return .cd }
-        if formats.isEmpty { return quality }
-        return .aac
-    }
-}
+/// What a stream actually delivers (the user's quality setting is a maximum), read from its formats.
+enum Delivery: Equatable {
+    case atmos
+    case stereo(Quality)
 
-extension Quality {
+    /// `quality` stands in only when the formats are unknown (old downloads); for an Atmos mix it means nothing.
+    init(formats: [String], quality: Quality) {
+        self = if formats.contains("EAC3_JOC") { .atmos }
+            else if formats.contains("FLAC_HIRES") { .stereo(.hiFi) }
+            else if formats.contains("FLAC") { .stereo(.cd) }
+            else if formats.isEmpty { .stereo(quality) }
+            else { .stereo(.aac) }
+    }
+
     /// Readable badge text (TIDAL's delivered formats: CD is always 16/44.1, AAC high is 320 kbps).
     var badgeText: String {
         switch self {
-        case .hiFi: "Hi-Res Lossless"
-        case .cd: "CD Quality"
-        case .aac: "AAC"
+        case .atmos: "Dolby Atmos"
+        case .stereo(.hiFi): "Hi-Res Lossless"
+        case .stereo(.cd): "CD Quality"
+        case .stereo(.aac): "AAC"
         }
     }
+}
+
+extension Stream {
+    var delivery: Delivery { Delivery(formats: formats, quality: quality) }
+}
+
+extension CachedTrack {
+    var delivery: Delivery { Delivery(formats: formats, quality: quality) }
 }

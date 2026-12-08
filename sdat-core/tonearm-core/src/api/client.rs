@@ -942,7 +942,7 @@ pub fn track_manifest(id: &str, formats: &[&str]) -> Result<openapi::TrackManife
 }
 
 /// HLS manifest: `attributes.uri` is a master playlist with unencrypted fMP4
-/// segments, playable by `AVPlayer` for AAC, FLAC and `FLAC_HIRES`.
+/// segments, playable by `AVPlayer` for AAC, FLAC, `FLAC_HIRES` and Dolby Atmos (`EAC3_JOC`).
 pub fn track_manifest_hls(id: &str, formats: &[&str]) -> Result<openapi::TrackManifest> {
     get_openapi_json(&openapi(&format!("/v2/trackManifests/{id}")), &manifest_query(formats, openapi::MANIFEST_TYPE_HLS))
 }

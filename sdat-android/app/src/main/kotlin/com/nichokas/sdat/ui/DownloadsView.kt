@@ -52,6 +52,7 @@ import com.nichokas.sdat.core.Route
 import com.nichokas.sdat.core.artistLine
 import com.nichokas.sdat.core.badgeText
 import com.nichokas.sdat.core.displayTitle
+import com.nichokas.sdat.core.sound
 import com.nichokas.sdat.ui.kit.AlertButton
 import com.nichokas.sdat.ui.kit.AlertButtonLayout
 import com.nichokas.sdat.ui.kit.AlertButtonRole
@@ -231,7 +232,7 @@ fun DownloadsView() {
                         TrackRow(c.track, Modifier.weight(1f))
                         Column(Modifier.padding(start = 8.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(Fmt.cacheBytes(c.bytes.toLong()), style = SdatType.caption1.copy(fontFeatureSettings = "tnum"), color = secondary)
-                            Text(c.quality.badgeText, style = SdatType.caption2, fontWeight = FontWeight.SemiBold, color = secondary, maxLines = 1)
+                            Text(c.sound.badgeText, style = SdatType.caption2, fontWeight = FontWeight.SemiBold, color = secondary, maxLines = 1)
                         }
                     }
                 }

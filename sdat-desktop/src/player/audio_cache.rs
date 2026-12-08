@@ -78,7 +78,7 @@ fn fill_planned_tracks() -> ! {
                     if p.generation != generation {
                         break 'plan;
                     }
-                    audio_cache::begin(&id, quality, Vec::new())
+                    audio_cache::begin(&id, quality.into(), Vec::new())
                 };
                 match job.and_then(audio_cache::Job::finish) {
                     // A purge (Clear, sign-out) or a new plan also changes the generation, which ends this plan at its
@@ -112,7 +112,7 @@ fn fill_order(guest: bool, current: Option<String>, next: &[String]) -> Vec<Stri
 
 /// The cached copy of `track_id`, as a manifest playbin plays from disk. Blocking.
 pub fn manifest(track_id: &str, quality: TrackQuality) -> Option<TrackManifest> {
-    let c = audio_cache::lookup(track_id, quality)?;
+    let c = audio_cache::lookup(track_id, quality.into())?;
     match glib::filename_to_uri(&c.playlist, None) {
         Ok(url) => Some(TrackManifest {
             url: url.into(),

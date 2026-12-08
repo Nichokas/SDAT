@@ -12,8 +12,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.tonearm_ffi.CachedTrack
 import uniffi.tonearm_ffi.Quality
 import uniffi.tonearm_ffi.Stream
+import uniffi.tonearm_ffi.Track
 
 class PlaybackTest {
     @Test fun retriesAfterFailureBeforeAnythingElse() {
@@ -106,11 +108,18 @@ class PlaybackTest {
 
     @Test fun badgeShowsTheDeliveredQuality() {
         fun stream(asked: Quality, vararg formats: String) = Stream("u", asked, formats.toList(), null, null)
-        assertEquals(Quality.HI_FI, stream(Quality.CD, "FLAC", "FLAC_HIRES").actualQuality)
-        assertEquals(Quality.CD, stream(Quality.HI_FI, "FLAC").actualQuality)
-        assertEquals(Quality.AAC, stream(Quality.HI_FI, "AACLC").actualQuality)
-        assertEquals(Quality.CD, stream(Quality.CD).actualQuality)
-        assertEquals("Hi-Res Lossless", Quality.HI_FI.badgeText)
+        assertEquals("Hi-Res Lossless", stream(Quality.CD, "FLAC", "FLAC_HIRES").sound.badgeText)
+        assertEquals("CD Quality", stream(Quality.HI_FI, "FLAC").sound.badgeText)
+        assertEquals("AAC", stream(Quality.HI_FI, "AACLC").sound.badgeText)
+        assertEquals("CD Quality", stream(Quality.CD).sound.badgeText)
+        assertEquals("Dolby Atmos", stream(Quality.AAC, "EAC3_JOC").sound.badgeText)
+    }
+
+    @Test fun cachedCopyBadgesLikeItsStream() {
+        fun cached(quality: Quality, vararg formats: String) =
+            CachedTrack(Track("1", "Song", "", 180u, false, true, emptyList(), null), "m", "p", quality, formats.toList(), null, null, 0u)
+        assertEquals("Dolby Atmos", cached(Quality.AAC, "EAC3_JOC").sound.badgeText)
+        assertEquals("CD Quality", cached(Quality.CD, "FLAC").sound.badgeText)
     }
 
     @Test fun sessionCommandsStripUnguardedExoPlayerMutations() {

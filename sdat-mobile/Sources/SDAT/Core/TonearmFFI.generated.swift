@@ -6095,9 +6095,12 @@ public struct CachedTrack: Equatable, Hashable {
     public var mp4Path: String
     public var playlistPath: String
     /**
-     * Tier TIDAL delivered.
+     * Tier TIDAL delivered; `Aac` for a Dolby Atmos mix.
      */
     public var quality: Quality
+    /**
+     * `HEAACV1`, `AACLC`, `FLAC`, `FLAC_HIRES`, or `EAC3_JOC` alone for a Dolby Atmos mix.
+     */
     public var formats: [String]
     public var trackGain: Gain?
     public var albumGain: Gain?
@@ -6107,8 +6110,11 @@ public struct CachedTrack: Equatable, Hashable {
     // declare one manually.
     public init(track: Track, mp4Path: String, playlistPath: String, 
         /**
-         * Tier TIDAL delivered.
-         */quality: Quality, formats: [String], trackGain: Gain?, albumGain: Gain?, bytes: UInt64) {
+         * Tier TIDAL delivered; `Aac` for a Dolby Atmos mix.
+         */quality: Quality, 
+        /**
+         * `HEAACV1`, `AACLC`, `FLAC`, `FLAC_HIRES`, or `EAC3_JOC` alone for a Dolby Atmos mix.
+         */formats: [String], trackGain: Gain?, albumGain: Gain?, bytes: UInt64) {
         self.track = track
         self.mp4Path = mp4Path
         self.playlistPath = playlistPath
@@ -10131,11 +10137,11 @@ public func FfiConverterTypeStatsRange_lower(_ value: StatsRange) -> RustBuffer 
 public struct Stream: Equatable, Hashable {
     public var url: String
     /**
-     * Tier actually delivered (may be lower than requested).
+     * Tier actually delivered (may be lower than requested); `Aac` for a Dolby Atmos mix.
      */
     public var quality: Quality
     /**
-     * `HEAACV1`, `AACLC`, `FLAC`, `FLAC_HIRES`.
+     * `HEAACV1`, `AACLC`, `FLAC`, `FLAC_HIRES`, or `EAC3_JOC` alone for a Dolby Atmos mix.
      */
     public var formats: [String]
     public var trackGain: Gain?
@@ -10145,10 +10151,10 @@ public struct Stream: Equatable, Hashable {
     // declare one manually.
     public init(url: String, 
         /**
-         * Tier actually delivered (may be lower than requested).
+         * Tier actually delivered (may be lower than requested); `Aac` for a Dolby Atmos mix.
          */quality: Quality, 
         /**
-         * `HEAACV1`, `AACLC`, `FLAC`, `FLAC_HIRES`.
+         * `HEAACV1`, `AACLC`, `FLAC`, `FLAC_HIRES`, or `EAC3_JOC` alone for a Dolby Atmos mix.
          */formats: [String], trackGain: Gain?, albumGain: Gain?) {
         self.url = url
         self.quality = quality
@@ -10203,6 +10209,71 @@ public func FfiConverterTypeStream_lift(_ buf: RustBuffer) throws -> Stream {
 #endif
 public func FfiConverterTypeStream_lower(_ value: Stream) -> RustBuffer {
     return FfiConverterTypeStream.lower(value)
+}
+
+
+/**
+ * What a stream or cache fill asks for.
+ */
+public struct StreamRequest: Equatable, Hashable {
+    public var quality: Quality
+    /**
+     * A track with a Dolby Atmos mix comes as that mix (`EAC3_JOC`) whatever `quality` is; any other track comes
+     * at `quality` or below.
+     */
+    public var atmos: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(quality: Quality, 
+        /**
+         * A track with a Dolby Atmos mix comes as that mix (`EAC3_JOC`) whatever `quality` is; any other track comes
+         * at `quality` or below.
+         */atmos: Bool) {
+        self.quality = quality
+        self.atmos = atmos
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension StreamRequest: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStreamRequest: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StreamRequest {
+        return
+            try StreamRequest(
+                quality: FfiConverterTypeQuality.read(from: &buf), 
+                atmos: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: StreamRequest, into buf: inout [UInt8]) {
+        FfiConverterTypeQuality.write(value.quality, into: &buf)
+        FfiConverterBool.write(value.atmos, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStreamRequest_lift(_ buf: RustBuffer) throws -> StreamRequest {
+    return try FfiConverterTypeStreamRequest.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStreamRequest_lower(_ value: StreamRequest) -> RustBuffer {
+    return FfiConverterTypeStreamRequest.lower(value)
 }
 
 
@@ -14762,17 +14833,18 @@ public func audioCacheCancel(trackId: String)  {try! rustCall() {
 }
 }
 /**
- * Downloads `track` into the cache unless a copy at `quality` or better is there.
+ * Downloads `track` into the cache for `request` unless a copy that serves it is there. The track keeps one copy,
+ * so a fill for or without Atmos replaces the other.
  *
  * A fill of a track that is already being filled waits for that one. Fails with `Cancelled` after
  * `audio_cache_cancel` or `audio_cache_purge`, and while the cache is off. A cancel reaches every fill from the
  * moment this call starts.
  */
-public func audioCacheFill(track: Track, quality: Quality)async throws  -> CachedTrack  {
+public func audioCacheFill(track: Track, request: StreamRequest)async throws  -> CachedTrack  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_tonearm_ffi_fn_func_audio_cache_fill(FfiConverterTypeTrack_lower(track),FfiConverterTypeQuality_lower(quality)
+                uniffi_tonearm_ffi_fn_func_audio_cache_fill(FfiConverterTypeTrack_lower(track),FfiConverterTypeStreamRequest_lower(request)
                 )
             },
             pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
@@ -14783,15 +14855,17 @@ public func audioCacheFill(track: Track, quality: Quality)async throws  -> Cache
         )
 }
 /**
- * Whether the cache holds a copy of a track at `quality` or better. Read-only and cheap (no disk access, does
- * not count as a use), so it can be polled; `audio_cache_lookup` before playing it.
+ * Whether the cache holds a copy of a track that serves `request`, as `audio_cache_lookup` decides.
+ *
+ * Read-only and cheap (no disk access, does not count as a use), so it can be polled; `audio_cache_lookup` before
+ * playing it.
  */
-public func audioCacheHas(trackId: String, quality: Quality) -> Bool  {
+public func audioCacheHas(trackId: String, request: StreamRequest) -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_tonearm_ffi_fn_func_audio_cache_has(
         FfiConverterString.lower(trackId),
-        FfiConverterTypeQuality_lower(quality),uniffiCallStatus
+        FfiConverterTypeStreamRequest_lower(request),uniffiCallStatus
     )
 })
 }
@@ -14813,16 +14887,19 @@ public func audioCacheLimitPresets() -> [UInt64]  {
 })
 }
 /**
- * The cached copy of a track at `quality` or better, without the network.
+ * The cached copy of a track that serves `request`, without the network.
+ *
+ * That is its Dolby Atmos mix for an Atmos request, else a stereo copy at `request.quality` or better. A stereo copy
+ * cached without asking for Atmos misses an Atmos request, since the track may have a mix.
  *
  * Call it for what plays now and what plays next: the files of the last two tracks looked up stay on disk.
  */
-public func audioCacheLookup(trackId: String, quality: Quality) -> CachedTrack?  {
+public func audioCacheLookup(trackId: String, request: StreamRequest) -> CachedTrack?  {
     return try!  FfiConverterOptionTypeCachedTrack.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_tonearm_ffi_fn_func_audio_cache_lookup(
         FfiConverterString.lower(trackId),
-        FfiConverterTypeQuality_lower(quality),uniffiCallStatus
+        FfiConverterTypeStreamRequest_lower(request),uniffiCallStatus
     )
 })
 }
@@ -15714,13 +15791,13 @@ public func normalizedVolume(trackGain: Gain?, albumGain: Gain?, mode: VolumeNor
 })
 }
 /**
- * HLS stream of a track at `quality`. URLs expire: fetch right before playing.
+ * HLS stream of a track for `request`. URLs expire: fetch right before playing.
  */
-public func stream(trackId: String, quality: Quality)async throws  -> Stream  {
+public func stream(trackId: String, request: StreamRequest)async throws  -> Stream  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_tonearm_ffi_fn_func_stream(FfiConverterString.lower(trackId),FfiConverterTypeQuality_lower(quality)
+                uniffi_tonearm_ffi_fn_func_stream(FfiConverterString.lower(trackId),FfiConverterTypeStreamRequest_lower(request)
                 )
             },
             pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
@@ -16028,10 +16105,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_func_audio_cache_cancel() != 15826) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_func_audio_cache_fill() != 59007) {
+    if (uniffi_tonearm_ffi_checksum_func_audio_cache_fill() != 49910) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_func_audio_cache_has() != 40076) {
+    if (uniffi_tonearm_ffi_checksum_func_audio_cache_has() != 32006) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_audio_cache_limit_default() != 16931) {
@@ -16040,7 +16117,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_func_audio_cache_limit_presets() != 9010) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_func_audio_cache_lookup() != 39229) {
+    if (uniffi_tonearm_ffi_checksum_func_audio_cache_lookup() != 7752) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_audio_cache_open() != 57295) {
@@ -16256,7 +16333,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_func_normalized_volume() != 7035) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_func_stream() != 50785) {
+    if (uniffi_tonearm_ffi_checksum_func_stream() != 39654) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_track_radio() != 14560) {

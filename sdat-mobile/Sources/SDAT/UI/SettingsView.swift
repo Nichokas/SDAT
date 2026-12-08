@@ -29,6 +29,13 @@ struct SettingsView: View {
                     get: { prefs.streamingQuality },
                     set: { prefs.streamingQuality = $0; player.reloadQuality() }
                 ))
+                Toggle(isOn: Binding(
+                    get: { prefs.dolbyAtmos },
+                    set: { prefs.dolbyAtmos = $0; player.reloadQuality() }
+                )) {
+                    Text("Dolby Atmos")
+                    Text("Play the Atmos mix of tracks that have one.")
+                }
                 Toggle("Preload next tracks", isOn: $prefs.preloadNext)
                 Toggle("Autoplay similar music", isOn: $prefs.autoplay)
                 Picker("Normalize volume", selection: Binding(

@@ -13,7 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.tonearm_ffi.CacheUsage
 import uniffi.tonearm_ffi.CachedTrack
-import uniffi.tonearm_ffi.Quality
+import uniffi.tonearm_ffi.StreamRequest
 import uniffi.tonearm_ffi.Track
 import uniffi.tonearm_ffi.audioCacheCancel
 import uniffi.tonearm_ffi.audioCacheFill
@@ -64,12 +64,12 @@ object AudioCache {
 
     fun cancel(id: String) = audioCacheCancel(id)
 
-    /** The copy of [id] at [quality] or better. */
-    suspend fun lookup(id: String, quality: Quality): CachedTrack? = withContext(io) { audioCacheLookup(id, quality) }
+    /** The copy of [id] that serves [request]. */
+    suspend fun lookup(id: String, request: StreamRequest): CachedTrack? = withContext(io) { audioCacheLookup(id, request) }
 
-    /** Downloads [t] unless a copy at [quality] or better is there; a fill of a track already filling joins it. */
-    suspend fun fill(t: Track, quality: Quality): CachedTrack = try {
-        audioCacheFill(t, quality)
+    /** Downloads [t] unless a copy that serves [request] is there; a fill of a track already filling joins it. */
+    suspend fun fill(t: Track, request: StreamRequest): CachedTrack = try {
+        audioCacheFill(t, request)
     } finally {
         // A fill cancelled here may still land in the core.
         refresh()

@@ -1,7 +1,7 @@
 //! HLS track manifests (the iOS `AVPlayer` path), decoded from fixtures.
 
 use tonearm_core::api::{client::manifest_query, openapi};
-use tonearm_core::model::{TrackQuality, manifest_from_openapi};
+use tonearm_core::model::{StreamRequest, TrackQuality, manifest_from_openapi};
 
 fn decode(name: &str) -> tonearm_core::model::TrackManifest {
     let path = format!("{}/tests/fixtures/manifest_hls_{name}.json", env!("CARGO_MANIFEST_DIR"));
@@ -12,7 +12,7 @@ fn decode(name: &str) -> tonearm_core::model::TrackManifest {
 
 #[test]
 fn hls_query_asks_for_an_hls_master_playlist() {
-    let f = openapi::manifest_formats_for_quality(TrackQuality::Lossless);
+    let f = openapi::manifest_formats(TrackQuality::Lossless.into());
     let q = manifest_query(&f, openapi::MANIFEST_TYPE_HLS);
     let get = |k: &str| q.iter().find(|(n, _)| *n == k).map(|(_, v)| v.as_str());
     assert_eq!(get("manifestType"), Some("HLS"));
@@ -24,10 +24,28 @@ fn hls_query_asks_for_an_hls_master_playlist() {
 
 #[test]
 fn each_tier_maps_to_its_formats() {
-    let f = |q| openapi::manifest_formats_for_quality(q).join(",");
+    let f = |q: TrackQuality| openapi::manifest_formats(q.into()).join(",");
     assert_eq!(f(TrackQuality::High), "HEAACV1,AACLC");
     assert_eq!(f(TrackQuality::Lossless), "HEAACV1,AACLC,FLAC");
     assert_eq!(f(TrackQuality::HighResLossless), "HEAACV1,AACLC,FLAC,FLAC_HIRES");
+}
+
+#[test]
+fn an_atmos_request_adds_eac3_joc_to_its_tier() {
+    let f = |quality| openapi::manifest_formats(StreamRequest { quality, atmos: true }).join(",");
+    assert_eq!(f(TrackQuality::High), "HEAACV1,AACLC,EAC3_JOC");
+    assert_eq!(f(TrackQuality::Lossless), "HEAACV1,AACLC,FLAC,EAC3_JOC");
+    assert_eq!(f(TrackQuality::HighResLossless), "HEAACV1,AACLC,FLAC,FLAC_HIRES,EAC3_JOC");
+}
+
+#[test]
+fn an_atmos_manifest_decodes_with_album_gain_only() {
+    let m = decode("atmos");
+    assert!(m.atmos());
+    assert_eq!(m.formats, ["EAC3_JOC"]);
+    assert!(m.track_normalization.is_none());
+    assert!(m.album_normalization.is_some());
+    assert!(!decode("hires").atmos());
 }
 
 #[test]
