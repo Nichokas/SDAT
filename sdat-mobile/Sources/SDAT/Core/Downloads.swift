@@ -445,6 +445,25 @@ final class Downloads {
         return bestVariant(text, base: base)?.url
     }
 
+    /// A stream's sample rate from its init segment: the start of a local file, else the EXT-X-MAP of its
+    /// media playlist (of the best variant for a master playlist). One quick try; nil when unknown.
+    static func sampleRate(of url: String) async -> Int? {
+        if let u = URL(string: url), u.isFileURL {
+            guard let h = try? FileHandle(forReadingFrom: u) else { return nil }
+            defer { try? h.close() }
+            return (try? h.read(upToCount: 64 << 10)).flatMap { audioSpec(init: $0).0 }
+        }
+        guard var (text, base) = await quickPlaylist(url) else { return nil }
+        if text.contains("#EXT-X-STREAM-INF") {
+            guard let v = bestVariant(text, base: base), let media = await quickPlaylist(v.url.absoluteString) else { return nil }
+            (text, base) = media
+        }
+        guard let map = try? parse(text, base: base).map,
+              let (d, r) = try? await URLSession.shared.data(for: URLRequest(url: map, timeoutInterval: 5)),
+              (r as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? false else { return nil }
+        return audioSpec(init: d).0
+    }
+
     private static func quickPlaylist(_ url: String) async -> (String, URL?)? {
         if url.hasPrefix("data:") { return try? await playlist(url, .shared) }
         guard let u = URL(string: url), !u.isFileURL,

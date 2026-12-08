@@ -13,7 +13,12 @@ final class Player: LivePlaybackPort {
 
     enum Repeat { case off, all, one }
     enum Origin { case network, cached, downloaded }
-    struct Source { var stream: Stream; var origin: Origin }
+    struct Source {
+        var stream: Stream
+        var origin: Origin
+        /// Hz, read only for a lossless stream while bit-perfect is on.
+        var sampleRate: Int? = nil
+    }
 
     private struct QueueEntry: Equatable {
         let id = UUID()
@@ -48,6 +53,8 @@ final class Player: LivePlaybackPort {
     private(set) var loaded: Source? {
         didSet {
             if let q = loaded?.stream.delivery, q != shownDelivery { shownDelivery = q }
+            // Between tracks the rate stays: clearing it would switch the output twice.
+            if let loaded { Self.preferSampleRate(of: loaded) }
         }
     }
     var origin: Origin { loaded?.origin ?? .network }
@@ -553,6 +560,36 @@ final class Player: LivePlaybackPort {
         normalize()
     }
 
+    /// A track that changes stream with it (an Atmos mix) restarts and reads its rate as it loads; any other reads it here.
+    func setBitPerfect(_ on: Bool) {
+        let request = Preferences.shared.streamRequest
+        Preferences.shared.bitPerfect = on
+        normalize()
+        if Preferences.shared.streamRequest != request { reloadQuality() }
+        guard let s = loaded else { return }
+        Task {
+            let rated = await Self.withSampleRate(s)
+            if loaded?.stream.url == s.stream.url { loaded = rated }
+        }
+    }
+
+    /// iOS has no exclusive output. Bit-perfect asks it to run the output at the lossless stream's own rate, so the
+    /// system mixer does not resample it (a USB DAC follows; the built-in outputs keep their fixed rate). 0 hands
+    /// the rate back to iOS.
+    private static func preferSampleRate(of s: Source) {
+        let rate = Preferences.shared.bitPerfect && s.stream.delivery.lossless ? s.sampleRate.map { Double($0) } : 0
+        let session = AVAudioSession.sharedInstance()
+        guard let rate, session.preferredSampleRate != rate else { return }
+        do { try session.setPreferredSampleRate(rate) } catch { audioFailed("set sample rate \(rate)", error) }
+    }
+
+    private static func withSampleRate(_ s: Source) async -> Source {
+        guard Preferences.shared.bitPerfect, s.sampleRate == nil, s.stream.delivery.lossless else { return s }
+        var s = s
+        s.sampleRate = await Downloads.sampleRate(of: s.stream.url)
+        return s
+    }
+
     /// Call after every write of `loaded`, with `queue`, `index` and `current` already set.
     private func applyLoudness() {
         loadedInAlbum = inAlbum
@@ -563,7 +600,7 @@ final class Player: LivePlaybackPort {
     private func normalize() {
         avPlayer.volume = loaded.map {
             Float(normalizedVolume(trackGain: $0.stream.trackGain, albumGain: $0.stream.albumGain,
-                                   mode: Preferences.shared.volumeNormalization, inAlbum: loadedInAlbum))
+                                   mode: Preferences.shared.normalization, inAlbum: loadedInAlbum))
         } ?? 1
     }
 
@@ -923,7 +960,7 @@ final class Player: LivePlaybackPort {
     }
 
     private static func source(_ id: String) async throws -> Source {
-        if let s = local(id) { return s }
+        if let s = local(id) { return await withSampleRate(s) }
         return try await online(id)
     }
 
@@ -941,7 +978,7 @@ final class Player: LivePlaybackPort {
     private static func online(_ id: String) async throws -> Source {
         var s = try await SDAT.stream(trackId: id, request: Preferences.shared.streamRequest)
         if let u = await Downloads.bestVariantURL(of: s.url) { s.url = u.absoluteString }
-        return Source(stream: s, origin: .network)
+        return await withSampleRate(Source(stream: s, origin: .network))
     }
 
     /// Prepares the next track's AVPlayerItem behind the current one (gapless-ish start).

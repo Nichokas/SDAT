@@ -73,7 +73,7 @@ final class Preferences {
         didSet { d.set(streamingQuality.key, forKey: "streamingQuality") }
     }
     var dolbyAtmos: Bool { didSet { d.set(dolbyAtmos, forKey: "dolbyAtmos") } }
-    var streamRequest: StreamRequest { StreamRequest(quality: streamingQuality, atmos: dolbyAtmos) }
+    var streamRequest: StreamRequest { StreamRequest(quality: streamingQuality, atmos: dolbyAtmos && !bitPerfect) }
     var downloadQuality: Quality {
         didSet { d.set(downloadQuality.key, forKey: "downloadQuality") }
     }
@@ -83,6 +83,10 @@ final class Preferences {
     var volumeNormalization: VolumeNormalization {
         didSet { d.set(volumeNormalization.key, forKey: "volumeNormalization") }
     }
+    /// Unity gain and no Atmos mix, with the output at each lossless track's own sample rate.
+    /// It overrides `volumeNormalization` and `dolbyAtmos` without changing them.
+    var bitPerfect: Bool { didSet { d.set(bitPerfect, forKey: "bitPerfect") } }
+    var normalization: VolumeNormalization { bitPerfect ? .off : volumeNormalization }
     /// Bytes the audio cache may use; 0 turns it off.
     var audioCacheLimit: UInt64 {
         didSet {
@@ -114,6 +118,7 @@ final class Preferences {
         preloadNext = d.object(forKey: "preloadNext") as? Bool ?? true
         autoplay = d.object(forKey: "autoplay") as? Bool ?? true
         volumeNormalization = VolumeNormalization(key: d.string(forKey: "volumeNormalization") ?? "") ?? .auto
+        bitPerfect = d.bool(forKey: "bitPerfect")
         audioCacheLimit = (d.object(forKey: "audioCacheLimit") as? NSNumber)?.uint64Value ?? audioCacheLimitDefault()
         trackSort = TrackOrder(key: d.string(forKey: "trackSort"))
         albumSort = AlbumOrder(key: d.string(forKey: "albumSort"))
@@ -131,6 +136,7 @@ final class Preferences {
         preloadNext = true
         autoplay = true
         volumeNormalization = .auto
+        bitPerfect = false
         audioCacheLimit = audioCacheLimitDefault()
         trackSort = nil
         albumSort = nil
@@ -165,6 +171,8 @@ enum Delivery: Equatable {
             else if formats.isEmpty { .stereo(quality) }
             else { .stereo(.aac) }
     }
+
+    var lossless: Bool { self == .stereo(.hiFi) || self == .stereo(.cd) }
 
     /// Readable badge text (TIDAL's delivered formats: CD is always 16/44.1, AAC high is 320 kbps).
     var badgeText: String {
