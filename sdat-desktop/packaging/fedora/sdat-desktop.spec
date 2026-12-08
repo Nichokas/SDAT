@@ -49,6 +49,8 @@ Requires:       gstreamer1-plugins-good%{?_isa}
 Requires:       gstreamer1-plugins-bad-free%{?_isa}
 Requires:       glib-networking%{?_isa}
 Recommends:     (gnome-keyring or kwallet or keepassxc)
+# pipewiresink, for bit-perfect playback; without it that setting falls back to the default output
+Recommends:     pipewire-gstreamer%{?_isa}
 Suggests:       gstreamer1-libav
 
 Conflicts:      tonearm

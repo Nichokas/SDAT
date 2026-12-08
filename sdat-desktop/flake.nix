@@ -82,6 +82,9 @@
             gtk4
             libadwaita
             libsecret
+          ]
+          ++ pkgs.lib.optionals pkgs.stdenv.isLinux [
+            pipewire # pipewiresink, for bit-perfect playback
           ];
           doCheck = false;
           nativeBuildInputs = with pkgs; [
