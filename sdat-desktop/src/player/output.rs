@@ -70,7 +70,7 @@ fn pipewire_sink() -> Option<gst::Element> {
         .field("channelmix.lock-volumes", true)
         .build();
     let sink = gst::ElementFactory::make("pipewiresink").property("stream-properties", props).build().ok()?;
-    // Otherwise it resamples to follow the pipeline clock.
+    // Older versions resample by default to follow the pipeline clock.
     if sink.has_property("slave-method") {
         sink.set_property_from_str("slave-method", "none");
     }

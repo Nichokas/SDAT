@@ -436,7 +436,9 @@ fn on_bit_perfect_changed() {
     output::select(settings::bit_perfect());
     let Some(p) = playbin() else { return };
     p.element.set_property("volume", output::volume());
-    if torn_down(p.element.current_state()) {
+    // Not while a start is taking the pipeline up: its sink comes at the next teardown.
+    let (_, current, pending) = p.element.state(gst::ClockTime::ZERO);
+    if torn_down(current) && pending == gst::State::VoidPending {
         output::apply(&p.element);
     } else if output::pending(&p.element) {
         with(|p| p.machine.reload(None));
