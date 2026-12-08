@@ -97,7 +97,7 @@ fn decode(path: &std::path::Path) -> Received {
 /// Plays the files gaplessly through playbin3, set up by [`apply`] as the player does with bit-perfect playback on
 /// or off, and with an appsink as the device. Returns what reached it and whether the format guard fired.
 fn play(paths: &[&std::path::Path], bit_perfect: bool) -> (Received, bool) {
-    let uris: Vec<String> = paths.iter().map(|p| glib::filename_to_uri(p, None).unwrap().to_string()).collect();
+    let mut uris = paths.iter().map(|p| glib::filename_to_uri(p, None).unwrap().to_string()).collect::<Vec<_>>().into_iter();
     let playbin = gst::ElementFactory::make("playbin3").build().unwrap();
     let (sink, received) = appsink();
     guard_stream_format(&sink);
@@ -106,8 +106,8 @@ fn play(paths: &[&std::path::Path], bit_perfect: bool) -> (Received, bool) {
     assert!(!pending(&playbin));
     playbin.set_property("audio-filter", super::super::replaygain::passthrough().unwrap());
     playbin.set_property("volume", volume_for(bit_perfect, 0.99));
-    playbin.set_property("uri", &uris[0]);
-    let next = Mutex::new(uris[1..].to_vec().into_iter());
+    playbin.set_property("uri", uris.next().unwrap());
+    let next = Mutex::new(uris);
     playbin.connect("about-to-finish", false, move |args| {
         if let Some(uri) = next.lock().unwrap().next() {
             args[0].get::<gst::Element>().unwrap().set_property("uri", uri);

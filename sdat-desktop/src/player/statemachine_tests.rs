@@ -1090,3 +1090,46 @@ fn a_retry_whose_cached_copy_failed_retries_once_more() {
     })
     .unwrap();
 }
+
+/// An output change reaches a paused track at once: the pipeline is torn down now and the track reloads from the
+/// asked position on resume.
+#[test]
+fn reload_while_paused_tears_down_and_resumes_from_the_position() {
+    let ctx = glib::MainContext::new();
+    ctx.with_thread_default(|| {
+        let pb = Rc::new(Testbin { state: Cell::new(Some(gst::State::Paused)), position: Cell::new(secs(42)), ..Default::default() });
+        let m = test_machine(&pb);
+        m.state.set(State::Paused);
+        m.reload(Some(Duration::ZERO));
+        while ctx.iteration(false) {}
+        assert_eq!(m.state.get(), State::Paused);
+        assert_eq!(pb.state.get(), Some(gst::State::Ready));
+        assert_eq!(m.target(&Trigger::Resume), Some(State::PlayingRetrying));
+        assert_eq!(m.retry_position.get(), Some(Duration::ZERO));
+    })
+    .unwrap();
+}
+
+/// Without a track loaded, or with a start or stop queued that tears the pipeline down anyway, there is nothing to
+/// reload.
+#[test]
+fn reload_without_a_loaded_track_does_nothing() {
+    let ctx = glib::MainContext::new();
+    ctx.with_thread_default(|| {
+        for state in [State::Stopped, State::Preparing, State::PlayingRetrying] {
+            let pb = Rc::new(Testbin { state: Cell::new(Some(gst::State::Playing)), ..Default::default() });
+            let m = test_machine(&pb);
+            m.state.set(state);
+            m.reload(Some(Duration::ZERO));
+            assert!(m.queue.borrow().is_empty(), "{state:?}");
+            assert_eq!(m.retry_position.get(), None);
+        }
+        let pb = Rc::new(Testbin::default());
+        let m = test_machine(&pb);
+        m.state.set(State::Playing);
+        m.queue.borrow_mut().push_back(Trigger::Stop);
+        m.reload(None);
+        assert_eq!(m.queue.borrow().len(), 1);
+    })
+    .unwrap();
+}

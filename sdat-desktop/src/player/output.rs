@@ -37,7 +37,7 @@ thread_local! {
     static ROUTE: RefCell<Route> = const { RefCell::new(Route { sink: None, soft_volume: true }) };
 }
 
-/// Element message posted when a stream's sample format differs from the one the PipeWire stream connected with.
+/// Element message posted when a stream's sample format differs from the one `pipewiresink` connected with.
 const FORMAT_CHANGED: &str = "sdat-output-format-changed";
 
 /// Picks the sink for the `bit-perfect` setting; [`apply`] hands it to playbin.
