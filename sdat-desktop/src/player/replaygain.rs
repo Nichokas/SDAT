@@ -149,7 +149,8 @@ fn build_filter_bin() -> Result<gst::Bin> {
     Ok(bin)
 }
 
-fn build_empty_bin() -> Result<gst::Bin> {
+/// The filter while normalization is off: it hands every sample on unchanged.
+pub(super) fn passthrough() -> Result<gst::Bin> {
     let bin = gst::Bin::with_name("emptybin");
     let identity = gst::ElementFactory::make("identity").build()?;
     bin.add(&identity)?;
@@ -161,14 +162,19 @@ fn build_empty_bin() -> Result<gst::Bin> {
 pub fn init(playbin: &gst::Element) -> Result<()> {
     update_album_mode();
     let filter = build_filter_bin()?;
-    let empty = build_empty_bin()?;
+    let empty = passthrough()?;
     let pb = playbin.clone();
-    settings::connect_changed(&settings::playback(), "normalize-volume", move |s| {
-        let on = s.boolean("normalize-volume");
+    let apply = std::rc::Rc::new(move || {
+        // Bit-perfect playback turns normalization off without changing the user's choice.
+        let on = settings::playback().boolean("normalize-volume") && !settings::bit_perfect();
         NORMALIZE.store(on, Ordering::Relaxed);
         let bin = if on { &filter } else { &empty };
         pb.set_property("audio-filter", bin.upcast_ref::<gst::Element>());
     });
+    for key in ["normalize-volume", settings::BIT_PERFECT] {
+        let apply = std::rc::Rc::clone(&apply);
+        settings::connect_changed(&settings::playback(), key, move |_| apply());
+    }
     settings::connect_changed(&settings::playback(), "replay-gain-mode", |_| update_album_mode());
     Ok(())
 }

@@ -9,6 +9,7 @@ pub mod mpris;
 pub mod smtc;
 pub mod play_next;
 pub use tonearm_core::playqueue;
+pub mod output;
 pub mod quality;
 pub mod replaygain;
 mod gapless_gate;
@@ -177,10 +178,20 @@ struct GuardedPlaybin {
     gate: Arc<GaplessGate>,
 }
 
+fn torn_down(state: gst::State) -> bool {
+    matches!(state, gst::State::Null | gst::State::Ready)
+}
+
 impl statemachine::Playbin for GuardedPlaybin {
     fn set_state(&self, state: gst::State) -> Result<()> {
-        let _guard = matches!(state, gst::State::Ready | gst::State::Null).then(|| self.gate.enter_blocking_op());
-        statemachine::Playbin::set_state(&self.element, state)
+        let state = if state == gst::State::Ready && output::needs_null_between_streams(&self.element) { gst::State::Null } else { state };
+        let _guard = torn_down(state).then(|| self.gate.enter_blocking_op());
+        statemachine::Playbin::set_state(&self.element, state)?;
+        // A sink selected while the pipeline was running is taken now; playbin refuses it in PAUSED and PLAYING.
+        if torn_down(state) {
+            output::apply(&self.element);
+        }
+        Ok(())
     }
 
     fn query_duration(&self) -> Option<Duration> {
@@ -324,11 +335,11 @@ pub fn init() -> Result<()> {
     }
 
     replaygain::init(&playbin)?;
-    playbin.set_property("volume", settings::volume());
 
     PLAYER.with(|p| {
         let _ = p.set(Player { playbin: guarded, machine, _bus_watch: bus_watch });
     });
+    settings::connect_changed(&settings::playback(), settings::BIT_PERFECT, |_| on_bit_perfect_changed());
 
     track_changed().on(|ev| {
         if let Some(ev) = ev
@@ -370,6 +381,10 @@ fn on_bus_message(msg: &gst::Message) {
         MessageView::Buffering(b) => fire(Trigger::Buffering(b.percent() < 100)),
         MessageView::Tag(t) => quality::on_tags_received(&t.tags()),
         MessageView::StreamStart(_) => fire(Trigger::StreamStart),
+        // Posted after this stream's StreamStart, so the restart plays the new track.
+        MessageView::Element(e) if output::is_format_change(e) => {
+            with(|p| p.machine.reload(Some(Duration::ZERO)));
+        }
         MessageView::Eos(_) => fire(Trigger::Eos),
         _ => {}
     }
@@ -416,7 +431,23 @@ fn cached_copy_failed() -> Option<String> {
     audio_cache::drop_failed_copy(&uri)
 }
 
+/// Applies the `bit-perfect` setting: filter and volume at once, the sink by reloading the track if it plays.
+fn on_bit_perfect_changed() {
+    output::select(settings::bit_perfect());
+    let Some(p) = playbin() else { return };
+    p.element.set_property("volume", output::volume());
+    if torn_down(p.element.current_state()) {
+        output::apply(&p.element);
+    } else if output::pending(&p.element) {
+        with(|p| p.machine.reload(None));
+    }
+}
+
 fn on_volume_change(v: f64) {
+    // Unity gain while bit-perfect is not the user's volume.
+    if settings::bit_perfect() {
+        return;
+    }
     #[expect(clippy::float_cmp, reason = "exact echo of a value we published ourselves")]
     let unchanged = v == volume_changed().get();
     if unchanged {
@@ -783,6 +814,9 @@ fn seek_on(playbin: &dyn statemachine::Playbin, position: Duration, precise: boo
 }
 
 pub fn set_volume(volume: f64) {
+    if settings::bit_perfect() {
+        return;
+    }
     let volume = if volume < 0.0 { 0.0 } else { volume };
     if volume > 1.0 {
         log::warn!("Volume is higher than 1. This will cause overdrive to the speakers.");

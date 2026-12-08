@@ -288,7 +288,7 @@ fn enqueue_playbin(playbin: &dyn Playbin, manifest: &TrackManifest, volume: f64)
 
 async fn fetch_and_enqueue_track(playbin: &dyn Playbin, track_id: &str) -> Result<TrackManifest> {
     let manifest = fetch_track_manifest(track_id).await?;
-    enqueue_playbin(playbin, &manifest, settings::volume())?;
+    enqueue_playbin(playbin, &manifest, super::output::volume())?;
     super::replaygain::set_current(Some(&manifest));
     Ok(manifest)
 }
@@ -579,6 +579,18 @@ impl Machine {
     /// The next `TokenExpired` of this retry reloads it once more instead of stopping.
     pub fn retry_once_more(&self) {
         self.retry_streamed.set(true);
+    }
+
+    /// Plays the current track again from `position` (where it is if `None`) through a torn-down pipeline, the only
+    /// way an output change reaches it. A queued start or stop tears it down anyway.
+    pub fn reload(self: &Rc<Self>, position: Option<Duration>) {
+        if self.has_queued_stop_or_start() || !matches!(self.state.get(), State::Playing | State::PlayingGapless | State::Paused) {
+            return;
+        }
+        if position.is_some() {
+            self.retry_position.set(position);
+        }
+        self.fire(Trigger::TokenExpired);
     }
 
     /// Whether the machine is stopped and nothing is about to start playback.
@@ -874,7 +886,7 @@ impl Machine {
                     if cancelled(&done) {
                         return Ok(false);
                     }
-                    self.arm_gapless(manifest, settings::volume())
+                    self.arm_gapless(manifest, super::output::volume())
                 }
                 .await;
                 if let Err(e) = &r {

@@ -244,6 +244,15 @@ pub fn replay_gain_mode() -> ReplayGainMode {
 pub fn set_replay_gain_mode(m: ReplayGainMode) {
     warn_on_err("replay-gain-mode", playback().set_int("replay-gain-mode", m as i32));
 }
+pub const BIT_PERFECT: &str = "bit-perfect";
+
+/// An older installed schema has no such key, and reading a missing key aborts the process.
+pub fn bit_perfect_supported() -> bool {
+    playback().settings_schema().is_some_and(|s| s.has_key(BIT_PERFECT))
+}
+pub fn bit_perfect() -> bool {
+    bit_perfect_supported() && playback().boolean(BIT_PERFECT)
+}
 
 // ---- player ----
 pub fn audio_quality() -> TrackQuality {
