@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
@@ -71,6 +72,7 @@ struct DiagnosticsView: View {
             LabeledContent("App version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev")
             LabeledContent("iOS", value: UIDevice.current.systemVersion)
             LabeledContent("Device", value: Self.deviceModel)
+            LabeledContent("Audio output", value: Self.audioOutput)
             if let s = stats {
                 LabeledContent("Uptime", value: Self.duration(ms: s.uptimeMs))
                 LabeledContent("CPU time, user", value: Self.seconds(ms: s.cpuUserMs))
@@ -78,6 +80,14 @@ struct DiagnosticsView: View {
                 LabeledContent("Peak memory", value: Fmt.bytes(Int64(clamping: s.maxRssKb) * 1024))
             }
         }
+    }
+
+    /// The route and the rate iOS runs it at, next to the rate bit-perfect asked for.
+    private static var audioOutput: String {
+        let s = AVAudioSession.sharedInstance()
+        let port = s.currentRoute.outputs.first?.portName ?? "None"
+        let asked = s.preferredSampleRate > 0 ? ", asked \(Int(s.preferredSampleRate)) Hz" : ""
+        return "\(port), \(Int(s.sampleRate)) Hz\(asked)"
     }
 
     private var network: some View {
