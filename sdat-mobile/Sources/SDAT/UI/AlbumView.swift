@@ -1,5 +1,4 @@
 import SwiftUI
-import CoreImage
 import UIKit
 
 struct AlbumView: View {
@@ -402,14 +401,15 @@ struct DetailPage: View {
     }
 }
 
-/// The cover itself, zoomed in and blurred into colour fields that turn and breathe with the
-/// track's tempo while `animated` (still under Reduce Motion). `light` washes it lighter instead of darker.
+/// A halo of the cover's two main colours over the plain page ground, brightest behind the
+/// artwork and gone by the track list. It breathes and drifts with the track's tempo while
+/// `animated` (still under Reduce Motion).
 struct CoverBackdrop: View {
     let url: String?
     var animated = false
     var bpm: Double?
     @Environment(\.colorScheme) private var colorScheme
-    @State private var art: UIImage?
+    @State private var glow: CoverGlow?
     // Phase is counted in beats and only advances while moving, so pausing or a new tempo
     // changes the speed instead of making the backdrop jump.
     @State private var beats: Double = 0
@@ -421,49 +421,45 @@ struct CoverBackdrop: View {
         let light = colorScheme == .light
         ZStack {
             Color(.systemBackground)
-            if let art {
+            if let glow {
                 GeometryReader { g in
-                    // Well past the screen diagonal: only the cover's centre shows, never a corner.
-                    let side = hypot(g.size.width, g.size.height) * 2.2
-                    // The art is blurred once in `BackdropArt`, so a frame is only transforms and
-                    // can run at the display's rate.
+                    let w = g.size.width
                     TimelineView(.animation(paused: !moving)) { ctx in
                         let b = beats + (run.map { max(0, ctx.date.timeIntervalSince($0.start)) * $0.beatsPerSecond } ?? 0)
                         // One slow breath per 4-beat bar: TIDAL gives the tempo but not where the beats fall.
                         let breath = 0.5 - 0.5 * cos(b * .pi / 2)
                         ZStack {
-                            Image(uiImage: art).resizable().scaledToFill().frame(width: side, height: side)
-                                .rotationEffect(.degrees(b * 4.5))
-                            Image(uiImage: art).resizable().scaledToFill().frame(width: side * 0.9, height: side * 0.9)
-                                .rotationEffect(.degrees(180 - b * 7))
-                                .offset(x: sin(b * 0.18) * 40, y: cos(b * 0.15) * 60)
-                                .opacity(0.6)
+                            halo(glow.primary, opacity: (light ? 0.42 : 0.6) + 0.06 * breath,
+                                 at: UnitPoint(x: 0.2 + 0.08 * sin(b * 0.11), y: 0),
+                                 radius: max(w * 0.86, g.size.height * 0.35) * (1 + 0.06 * breath))
+                            halo(glow.secondary, opacity: (light ? 0.45 : 0.5) + 0.06 * breath,
+                                 at: UnitPoint(x: 1 - 0.08 * sin(b * 0.09), y: 0.18 + 0.03 * cos(b * 0.13)),
+                                 radius: w * 0.65 * (1 + 0.06 * breath))
                         }
-                        .scaleEffect(1 + 0.06 * breath)
-                        .frame(width: g.size.width, height: g.size.height)
-                        .clipped()
-                        .overlay(light ? Color.white.opacity(0.62 + 0.05 * breath) : Color.black.opacity(0.32 - 0.07 * breath))
                     }
                 }
                 // A new identity per cover, so a cover change crossfades instead of swapping in place.
-                .id(art)
+                .id(glow)
                 .transition(.opacity)
             }
-            LinearGradient(colors: [.clear, Color(.systemBackground).opacity(0.55)], startPoint: .center, endPoint: .bottom)
         }
         .ignoresSafeArea()
-        .animation(.easeInOut(duration: 0.8), value: art)
+        .animation(.easeInOut(duration: 0.8), value: glow)
         .onChange(of: moving, initial: true) { fold() }
         .onChange(of: bpm) { fold() }
         .task(id: url) {
-            // The old art stays up while the new one loads, so covers crossfade instead of flashing black.
-            var next: UIImage?
+            // The old glow stays up while the new cover loads, so covers crossfade instead of flashing.
+            var next: CoverGlow?
             if let url, let img = await ImageStore.shared.image(url) {
-                next = await Task.detached { BackdropArt.render(img) }.value
+                next = await Task.detached { CoverGlow(img) }.value
             }
             // A load for the previous cover can finish after this task was replaced.
-            if !Task.isCancelled { art = next }
+            if !Task.isCancelled { glow = next }
         }
+    }
+
+    private func halo(_ color: Color, opacity: Double, at center: UnitPoint, radius: CGFloat) -> some View {
+        RadialGradient(colors: [color.opacity(opacity), color.opacity(0)], center: center, startRadius: 0, endRadius: radius)
     }
 
     /// Clamped so very fast or very slow tracks still move calmly; unknown tempo moves like 100 BPM.
@@ -476,25 +472,53 @@ struct CoverBackdrop: View {
     }
 }
 
-enum BackdropArt {
-    // Reused across renders; CIContext is thread-safe and expensive to construct per cover.
-    private static let context = CIContext()
+/// The cover's two strongest hues. Pixels are averaged only within a 30° hue band: averaging
+/// the whole cover turns opposite colours (teal and coral) into mud.
+struct CoverGlow: Hashable, Sendable {
+    let primary: Color
+    let secondary: Color
 
-    /// A 64 px copy blurred until no detail is left: the screen stretches it into smooth colour
-    /// fields with plain linear filtering, with no blur left to run per frame.
-    static func render(_ image: UIImage) -> UIImage? {
+    /// Nil for a cover without colour (black and white), which leaves the plain ground.
+    init?(_ image: UIImage) {
         guard let cg = image.cgImage else { return nil }
-        let ci = CIImage(cgImage: cg)
-        let small = ci.applyingFilter("CILanczosScaleTransform", parameters: [
-            kCIInputScaleKey: 64 / max(ci.extent.width, ci.extent.height),
-            kCIInputAspectRatioKey: 1,
-        ])
-        let out = small.clampedToExtent()
-            .applyingGaussianBlur(sigma: 5)
-            .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.8])
-            .cropped(to: small.extent)
-        guard let res = context.createCGImage(out, from: out.extent) else { return nil }
-        return UIImage(cgImage: res)
+        let side = 32
+        var px = [UInt8](repeating: 0, count: side * side * 4)
+        let drawn = px.withUnsafeMutableBytes { buf -> Bool in
+            guard let ctx = CGContext(data: buf.baseAddress, width: side, height: side, bitsPerComponent: 8,
+                                      bytesPerRow: side * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.interpolationQuality = .medium
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        guard drawn else { return nil }
+
+        var bands = [(weight: Double, r: Double, g: Double, b: Double)](repeating: (0, 0, 0, 0), count: 12)
+        for i in stride(from: 0, to: px.count, by: 4) {
+            let r = Double(px[i]) / 255, g = Double(px[i + 1]) / 255, b = Double(px[i + 2]) / 255
+            let hi = max(r, g, b), chroma = hi - min(r, g, b)
+            // Greys, whites and blacks carry no hue to glow with.
+            guard chroma > 0.15 else { continue }
+            var hue = hi == r ? (g - b) / chroma : hi == g ? (b - r) / chroma + 2 : (r - g) / chroma + 4
+            if hue < 0 { hue += 6 }
+            let band = Int(hue * 2) % 12
+            // Weighted by chroma, so vivid areas outrank washed-out ones of the same size.
+            bands[band].weight += chroma
+            bands[band].r += r * chroma
+            bands[band].g += g * chroma
+            bands[band].b += b * chroma
+        }
+
+        let ranked = bands.indices.filter { bands[$0].weight > 0 }.sorted { bands[$0].weight > bands[$1].weight }
+        guard let first = ranked.first else { return nil }
+        let apart = { (a: Int) in min(abs(a - first), 12 - abs(a - first)) >= 2 }
+        let second = ranked.first(where: apart) ?? ranked.dropFirst().first ?? first
+        func color(_ i: Int) -> Color {
+            let x = bands[i]
+            return Color(red: x.r / x.weight, green: x.g / x.weight, blue: x.b / x.weight)
+        }
+        primary = color(first)
+        secondary = color(second)
     }
 }
 
