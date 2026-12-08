@@ -8,7 +8,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.FlacStreamMetadata
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.math.rint
+import kotlin.math.round
 
 /** The integer samples a USB DAC's bit-perfect mixer takes. [encoding] is both Media3's and AudioFormat's constant. */
 enum class PcmContainer(val bits: Int, val bytes: Int, val encoding: Int) {
@@ -64,7 +64,7 @@ fun floatToPcm(src: ByteBuffer, dst: ByteBuffer, container: PcmContainer) {
     val min = -(1L shl (container.bits - 1))
     val max = (1L shl (container.bits - 1)) - 1
     while (samples.remaining() >= Float.SIZE_BYTES) {
-        val v = rint(samples.getFloat() * full).toLong().coerceIn(min, max)
+        val v = round(samples.getFloat() * full).toLong().coerceIn(min, max)
         when (container) {
             PcmContainer.Int16 -> dst.putShort(v.toInt().toShort())
             PcmContainer.Packed24 -> {
