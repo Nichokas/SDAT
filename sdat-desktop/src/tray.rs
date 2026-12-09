@@ -1,8 +1,10 @@
 use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
+use std::time::Duration;
 
 use adw::prelude::*;
+use gtk::gio;
 use ksni::{MenuItem, OfflineReason, Status, TrayMethods, menu::StandardItem};
 
 use crate::{i18n::tr, settings::APP_ID};
@@ -20,9 +22,15 @@ struct Tray {
 
 impl Tray {
     fn open(&self) {
-        let _ = self
-            .commands
-            .try_send(Command::Open(ksni::current_xdg_activation_token()));
+        let token = ksni::current_xdg_activation_token().or_else(|| {
+            // The tray host can deliver the token after the click. Keep the event
+            // active while another worker handles the incoming D-Bus message.
+            tokio::task::block_in_place(|| {
+                std::thread::sleep(Duration::from_millis(5));
+                ksni::current_xdg_activation_token()
+            })
+        });
+        let _ = self.commands.try_send(Command::Open(token));
     }
 }
 
@@ -90,15 +98,22 @@ pub fn install(window: &adw::ApplicationWindow) -> Rc<Cell<bool>> {
             commands,
             active: false,
         };
-        let handle = match tray
-            .disable_dbus_name(Path::new("/.flatpak-info").exists())
-            .assume_sni_available(true)
-            .spawn()
-            .await
+        let handle = match gio::spawn_blocking(move || {
+            zbus::block_on(
+                tray.disable_dbus_name(Path::new("/.flatpak-info").exists())
+                    .assume_sni_available(true)
+                    .spawn(),
+            )
+        })
+        .await
         {
-            Ok(handle) => handle,
-            Err(e) => {
+            Ok(Ok(handle)) => handle,
+            Ok(Err(e)) => {
                 log::debug!("system tray is unavailable: {e}");
+                return;
+            }
+            Err(_) => {
+                log::error!("system tray worker panicked");
                 return;
             }
         };
