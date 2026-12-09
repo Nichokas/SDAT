@@ -104,18 +104,19 @@ fn decode(path: &std::path::Path) -> Received {
     std::mem::take(&mut *received.lock().unwrap())
 }
 
-/// playbin3 set up by [`apply`] as the player does with bit-perfect playback on or off, with an appsink as the
+/// playbin3 set up by [`AppliedRoute::apply`] as the player does with bit-perfect playback on or off, with an appsink as the
 /// device, and what reaches it.
-fn player(bit_perfect: bool) -> (gst::Element, Arc<Mutex<Received>>) {
+fn player(bit_perfect: bool) -> (gst::Element, Arc<Mutex<Received>>, AppliedRoute) {
     let playbin = gst::ElementFactory::make("playbin3").build().unwrap();
     let (sink, received) = appsink();
     guard_stream_format(&sink);
     ROUTE.with(|r| *r.borrow_mut() = Route { sink: Some(sink), soft_volume: !bit_perfect, native_audio: false });
-    apply(&playbin);
-    assert!(!pending(&playbin));
+    let applied = AppliedRoute::default();
+    applied.apply(&playbin);
+    assert!(!applied.pending());
     playbin.set_property("audio-filter", super::super::replaygain::passthrough().unwrap());
     playbin.set_property("volume", volume_for(bit_perfect, 0.99));
-    (playbin, received)
+    (playbin, received, applied)
 }
 
 fn uri(path: &std::path::Path) -> String {
@@ -124,7 +125,7 @@ fn uri(path: &std::path::Path) -> String {
 
 /// Plays the files gaplessly through [`player`]. Returns what reached the sink and whether the format guard fired.
 fn play(paths: &[&std::path::Path], bit_perfect: bool) -> (Received, bool) {
-    let (playbin, received) = player(bit_perfect);
+    let (playbin, received, _) = player(bit_perfect);
     playbin.set_property("uri", uri(paths[0]));
     let next = Mutex::new(paths[1..].iter().map(|p| uri(p)).collect::<Vec<_>>().into_iter());
     playbin.connect("about-to-finish", false, move |args| {
@@ -194,7 +195,7 @@ fn restart_through_null_takes_the_new_format() {
         return;
     }
     let (a, b) = (flac("restart-a", 44_100), flac("restart-b", 96_000));
-    let (playbin, received) = player(true);
+    let (playbin, received, _) = player(true);
     playbin.set_property("uri", uri(&a));
     assert!(!run(&playbin));
     received.lock().unwrap().bytes.clear();
@@ -213,11 +214,11 @@ fn exclusive_output_rejects_an_unsupported_sample_rate() {
         return;
     }
     let path = flac("exclusive-rate", 96_000);
-    let (playbin, received) = player(true);
+    let (playbin, received, applied) = player(true);
     let sink: gst::Element = playbin.property("audio-sink");
     sink.set_property("caps", raw("S24_32LE", 44_100));
     ROUTE.with(|r| r.borrow_mut().native_audio = true);
-    apply(&playbin);
+    applied.apply(&playbin);
     playbin.set_property("uri", glib::filename_to_uri(&path, None).unwrap());
     playbin.set_state(gst::State::Playing).unwrap();
 
@@ -226,23 +227,33 @@ fn exclusive_output_rejects_an_unsupported_sample_rate() {
         &[gst::MessageType::Error, gst::MessageType::Eos],
     );
     playbin.set_state(gst::State::Null).unwrap();
-    std::fs::remove_file(path).unwrap();
-
     let message = message.expect("the pipeline should reject an unsupported rate");
     let gst::MessageView::Error(error) = message.view() else { panic!("the pipeline resampled to 44.1 kHz") };
     assert!(received.lock().unwrap().bytes.is_empty());
-    assert!(exclusive_failed(&playbin, error));
-    assert!(fallback(&playbin));
-    apply(&playbin);
-    assert!(!fallback(&playbin));
-    restore_failed_fallback(&playbin);
-    apply(&playbin);
-    assert!(exclusive_failed(&playbin, error));
+    assert!(applied.exclusive_failed(error));
+    assert!(applied.fallback());
+    applied.apply(&playbin);
+    assert!(!applied.fallback());
+    applied.restore_failed_fallback();
+    applied.apply(&playbin);
+    assert!(applied.exclusive_failed(error));
 
-    assert!(fallback(&playbin));
-    apply(&playbin);
-    fallback_prerolled(&playbin);
-    restore_failed_fallback(&playbin);
-    apply(&playbin);
-    assert!(!exclusive_failed(&playbin, error), "a later error must keep the working default output");
+    assert!(applied.fallback());
+    applied.apply(&playbin);
+    playbin.set_state(gst::State::Paused).unwrap();
+    let preroll = playbin.bus().unwrap().timed_pop_filtered(
+        gst::ClockTime::from_seconds(10),
+        &[gst::MessageType::AsyncDone, gst::MessageType::Error],
+    );
+    let preroll = preroll.expect("the default output should preroll");
+    assert_eq!(preroll.type_(), gst::MessageType::AsyncDone);
+    assert!(playbin.property::<Option<gst::Element>>("audio-sink").is_some());
+    assert!(!applied.pending());
+
+    applied.fallback_prerolled();
+    playbin.set_state(gst::State::Null).unwrap();
+    std::fs::remove_file(path).unwrap();
+    applied.restore_failed_fallback();
+    applied.apply(&playbin);
+    assert!(!applied.exclusive_failed(error), "a later error must keep the working default output");
 }

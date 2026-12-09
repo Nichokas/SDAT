@@ -175,6 +175,7 @@ pub fn remove_from_user_queue(index: usize) -> tonearm_core::error::CoreResult<(
 
 struct GuardedPlaybin {
     element: gst::Element,
+    route: output::AppliedRoute,
     gate: Arc<GaplessGate>,
 }
 
@@ -185,7 +186,7 @@ fn torn_down(state: gst::State) -> bool {
 impl statemachine::Playbin for GuardedPlaybin {
     fn set_state(&self, state: gst::State) -> Result<()> {
         let state = if state == gst::State::Ready
-            && (output::needs_null_between_streams(&self.element) || output::pending(&self.element))
+            && (self.route.needs_null_between_streams() || self.route.pending())
         {
             gst::State::Null
         } else {
@@ -193,23 +194,23 @@ impl statemachine::Playbin for GuardedPlaybin {
         };
         let _guard = torn_down(state).then(|| self.gate.enter_blocking_op());
         if let Err(err) = statemachine::Playbin::set_state(&self.element, state) {
-            if torn_down(state) || !output::fallback(&self.element) {
+            if torn_down(state) || !self.route.fallback() {
                 return Err(err);
             }
             let _fallback_guard = self.gate.enter_blocking_op();
             let uri = self.element.property::<Option<String>>("uri");
             statemachine::Playbin::set_state(&self.element, gst::State::Null)?;
             statemachine::Playbin::flush_bus(&self.element);
-            output::apply(&self.element);
+            self.route.apply(&self.element);
             self.element.set_property("uri", &uri);
             if let Err(err) = statemachine::Playbin::set_state(&self.element, state) {
-                output::restore_failed_fallback(&self.element);
+                self.route.restore_failed_fallback();
                 return Err(err);
             }
         }
         // A sink selected while the pipeline was running is taken now; playbin refuses it in PAUSED and PLAYING.
         if torn_down(state) {
-            output::apply(&self.element);
+            self.route.apply(&self.element);
         }
         Ok(())
     }
@@ -287,7 +288,7 @@ pub fn init() -> Result<()> {
     gst::init()?;
     let playbin = gst::ElementFactory::make("playbin3").build().map_err(|e| anyhow!("playbin3 unavailable: {e}"))?;
     let gate = Arc::new(GaplessGate::new());
-    let guarded = Rc::new(GuardedPlaybin { element: playbin.clone(), gate: Arc::clone(&gate) });
+    let guarded = Rc::new(GuardedPlaybin { element: playbin.clone(), route: output::AppliedRoute::default(), gate: Arc::clone(&gate) });
 
     let pb: Rc<dyn statemachine::Playbin> = Rc::clone(&guarded) as Rc<dyn statemachine::Playbin>;
     let machine = Machine::with_gate(
@@ -385,10 +386,10 @@ fn on_bus_message(msg: &gst::Message) {
     use gst::MessageView;
     match msg.view() {
         MessageView::Error(err) => {
-            if playbin().is_some_and(|p| output::exclusive_failed(&p.element, err)) {
+            if playbin().is_some_and(|p| p.route.exclusive_failed(err)) {
                 fire_uncounted(Trigger::RecoverOutput(Box::new(|| {
                     if let Some(id) = current_track_id()
-                        && with(|p| !p.machine.has_queued_stop_or_start() && output::fallback(&p.playbin.element)).unwrap_or(false)
+                        && with(|p| !p.machine.has_queued_stop_or_start() && p.playbin.route.fallback()).unwrap_or(false)
                     {
                         restart_failed_stream(&id);
                     }
@@ -407,7 +408,7 @@ fn on_bus_message(msg: &gst::Message) {
             }
             log::error!("playback failed: {} (debug: {:?})", e, err.debug());
             if let Some(p) = playbin() {
-                output::restore_failed_fallback(&p.element);
+                p.route.restore_failed_fallback();
             }
             fire(Trigger::Error(e.to_string()));
         }
@@ -415,7 +416,7 @@ fn on_bus_message(msg: &gst::Message) {
             if let Some(p) = playbin()
                 && msg.src().is_some_and(|src| src == p.element.upcast_ref::<gst::Object>())
             {
-                output::fallback_prerolled(&p.element);
+                p.route.fallback_prerolled();
             }
         }
         MessageView::Buffering(b) => fire(Trigger::Buffering(b.percent() < 100)),
@@ -423,7 +424,7 @@ fn on_bus_message(msg: &gst::Message) {
         MessageView::StreamStart(_) => {
             fire(Trigger::StreamStart);
             // A toggle during preparation cannot tear down the pipeline until this stream starts.
-            if playbin().is_some_and(|p| output::pending(&p.element)) {
+            if playbin().is_some_and(|p| p.route.pending()) {
                 with(|p| p.machine.reload(None));
             }
         }
@@ -487,8 +488,8 @@ fn on_bit_perfect_changed() {
     // Not while a start is taking the pipeline up: its sink comes at the next teardown.
     let (_, current, pending) = p.element.state(gst::ClockTime::ZERO);
     if torn_down(current) && pending == gst::State::VoidPending {
-        output::apply(&p.element);
-    } else if output::pending(&p.element) {
+        p.route.apply(&p.element);
+    } else if p.route.pending() {
         with(|p| p.machine.reload(None));
     }
 }
