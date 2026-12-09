@@ -110,7 +110,7 @@ fn player(bit_perfect: bool) -> (gst::Element, Arc<Mutex<Received>>) {
     let playbin = gst::ElementFactory::make("playbin3").build().unwrap();
     let (sink, received) = appsink();
     guard_stream_format(&sink);
-    ROUTE.with(|r| *r.borrow_mut() = Route { sink: Some(sink), soft_volume: !bit_perfect });
+    ROUTE.with(|r| *r.borrow_mut() = Route { sink: Some(sink), soft_volume: !bit_perfect, native_audio: false });
     apply(&playbin);
     assert!(!pending(&playbin));
     playbin.set_property("audio-filter", super::super::replaygain::passthrough().unwrap());
@@ -205,4 +205,32 @@ fn restart_through_null_takes_the_new_format() {
     assert!(same_format(played.caps.last().unwrap(), &second.caps[0]));
     assert!(played.bytes == second.bytes);
     let _ = (std::fs::remove_file(a), std::fs::remove_file(b));
+}
+
+#[test]
+fn exclusive_output_rejects_an_unsupported_sample_rate() {
+    if !flac_plugins() {
+        return;
+    }
+    let path = flac("exclusive-rate", 96_000);
+    let (playbin, received) = player(true);
+    let sink: gst::Element = playbin.property("audio-sink");
+    sink.set_property("caps", raw("S24_32LE", 44_100));
+    ROUTE.with(|r| r.borrow_mut().native_audio = true);
+    apply(&playbin);
+    playbin.set_property("uri", glib::filename_to_uri(&path, None).unwrap());
+    playbin.set_state(gst::State::Playing).unwrap();
+
+    let message = playbin.bus().unwrap().timed_pop_filtered(
+        gst::ClockTime::from_seconds(10),
+        &[gst::MessageType::Error, gst::MessageType::Eos],
+    );
+    playbin.set_state(gst::State::Null).unwrap();
+    std::fs::remove_file(path).unwrap();
+
+    let message = message.expect("the pipeline should reject an unsupported rate");
+    let gst::MessageView::Error(error) = message.view() else { panic!("the pipeline resampled to 44.1 kHz") };
+    assert!(received.lock().unwrap().bytes.is_empty());
+    assert!(fallback(&playbin, Some(error)));
+    assert!(!fallback(&playbin, Some(error)));
 }

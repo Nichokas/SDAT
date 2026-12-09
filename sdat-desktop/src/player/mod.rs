@@ -184,9 +184,26 @@ fn torn_down(state: gst::State) -> bool {
 
 impl statemachine::Playbin for GuardedPlaybin {
     fn set_state(&self, state: gst::State) -> Result<()> {
-        let state = if state == gst::State::Ready && output::needs_null_between_streams(&self.element) { gst::State::Null } else { state };
+        let state = if state == gst::State::Ready
+            && (output::needs_null_between_streams(&self.element) || output::pending(&self.element))
+        {
+            gst::State::Null
+        } else {
+            state
+        };
         let _guard = torn_down(state).then(|| self.gate.enter_blocking_op());
-        statemachine::Playbin::set_state(&self.element, state)?;
+        if let Err(err) = statemachine::Playbin::set_state(&self.element, state) {
+            if torn_down(state) || !output::fallback(&self.element, None) {
+                return Err(err);
+            }
+            let _fallback_guard = self.gate.enter_blocking_op();
+            let uri = self.element.property::<Option<String>>("uri");
+            statemachine::Playbin::set_state(&self.element, gst::State::Null)?;
+            statemachine::Playbin::flush_bus(&self.element);
+            output::apply(&self.element);
+            self.element.set_property("uri", &uri);
+            statemachine::Playbin::set_state(&self.element, state)?;
+        }
         // A sink selected while the pipeline was running is taken now; playbin refuses it in PAUSED and PLAYING.
         if torn_down(state) {
             output::apply(&self.element);
@@ -365,11 +382,19 @@ fn on_bus_message(msg: &gst::Message) {
     use gst::MessageView;
     match msg.view() {
         MessageView::Error(err) => {
-            let e = err.error();
-            if let Some(id) = cached_copy_failed() {
-                fire_uncounted(Trigger::Deferred(Box::new(move || stream_after_cached_copy_failed(&id))));
+            if playbin().is_some_and(|p| output::fallback(&p.element, Some(err))) {
+                fire_uncounted(Trigger::Deferred(Box::new(|| {
+                    if let Some(id) = current_track_id() {
+                        restart_failed_stream(&id);
+                    }
+                })));
                 return;
             }
+            if let Some(id) = cached_copy_failed() {
+                fire_uncounted(Trigger::Deferred(Box::new(move || restart_failed_stream(&id))));
+                return;
+            }
+            let e = err.error();
             if e.matches(gst::ResourceError::NotAuthorized) || e.matches(gst::ResourceError::NotFound) {
                 log::warn!("playback token expired, restarting playback session");
                 fire(Trigger::TokenExpired);
@@ -391,7 +416,7 @@ fn on_bus_message(msg: &gst::Message) {
 }
 
 // A track that has not started yet goes to Stopped on TokenExpired, so it is started again instead.
-fn stream_after_cached_copy_failed(id: &str) {
+fn restart_failed_stream(id: &str) {
     // A start asked for after the error replaces the failed track; recovering it first would reload the old one. A
     // queued Next or Previous may find no track, so it does not count.
     if with(|p| p.machine.has_queued_stop_or_start()).unwrap_or(false) {
@@ -412,7 +437,7 @@ fn stream_after_cached_copy_failed(id: &str) {
             }
         }
         Some(t) if t.id() == id => {
-            // A retry that failed again would stop, but this one streams now.
+            // The retry can run again with the replacement source or output.
             if with(|p| p.machine.retrying()).unwrap_or(false) {
                 with(|p| p.machine.retry_once_more());
             }

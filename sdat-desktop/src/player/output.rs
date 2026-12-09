@@ -31,10 +31,11 @@ struct Route {
     /// playbin's volume element, for sinks without a volume of their own. Even at unity gain it is not neutral: it
     /// takes no 24-bit samples in 32-bit words, so a 24-bit FLAC stream gets repacked on its way through.
     soft_volume: bool,
+    native_audio: bool,
 }
 
 thread_local! {
-    static ROUTE: RefCell<Route> = const { RefCell::new(Route { sink: None, soft_volume: true }) };
+    static ROUTE: RefCell<Route> = const { RefCell::new(Route { sink: None, soft_volume: true, native_audio: false }) };
 }
 
 /// Element message posted when a stream's sample format differs from the one `pipewiresink` connected with.
@@ -46,7 +47,11 @@ pub fn select(on: bool) {
     if state == BitPerfect::Unavailable {
         log::warn!("bit-perfect playback has no sink on this system; playing through the default output");
     }
-    ROUTE.with(|r| *r.borrow_mut() = Route { sink, soft_volume: !on });
+    #[cfg(windows)]
+    let native_audio = state == BitPerfect::WasapiExclusive;
+    #[cfg(not(windows))]
+    let native_audio = false;
+    ROUTE.with(|r| *r.borrow_mut() = Route { sink, soft_volume: !on, native_audio });
     bit_perfect_changed().set(state);
 }
 
@@ -86,8 +91,7 @@ fn pipewire_sink() -> Option<gst::Element> {
 
 #[cfg(windows)]
 fn wasapi_exclusive_sink() -> Option<gst::Element> {
-    // wasapi2sink offers every format the device takes in exclusive mode (GStreamer 1.28 and later), so the
-    // track's own format passes through; wasapisink offers only the device's default format and resamples to it.
+    // wasapi2sink offers the device's native formats in exclusive mode since GStreamer 1.28.
     let sink = gst::ElementFactory::make("wasapi2sink").build().ok()?;
     if !sink.has_property("exclusive") {
         return None;
@@ -97,7 +101,11 @@ fn wasapi_exclusive_sink() -> Option<gst::Element> {
 }
 
 fn route_of(playbin: &gst::Element) -> Route {
-    Route { sink: playbin.property("audio-sink"), soft_volume: soft_volume(playbin) }
+    Route {
+        sink: playbin.property("audio-sink"),
+        soft_volume: has_flag(playbin, "soft-volume"),
+        native_audio: has_flag(playbin, "native-audio"),
+    }
 }
 
 /// Sets playbin up for the selected output. Playbin only takes a new sink while it is in NULL or READY.
@@ -105,7 +113,9 @@ pub fn apply(playbin: &gst::Element) {
     let want = ROUTE.with(|r| r.borrow().clone());
     if route_of(playbin) != want {
         playbin.set_property("audio-sink", &want.sink);
-        set_soft_volume(playbin, want.soft_volume);
+        set_flag(playbin, "soft-volume", want.soft_volume);
+        // Exclusive mode bypasses the Windows mixer; native-audio bypasses playbin's converters.
+        set_flag(playbin, "native-audio", want.native_audio);
     }
 }
 
@@ -114,19 +124,39 @@ pub fn pending(playbin: &gst::Element) -> bool {
     ROUTE.with(|r| *r.borrow() != route_of(playbin))
 }
 
-fn soft_volume(playbin: &gst::Element) -> bool {
+fn has_flag(playbin: &gst::Element, nick: &str) -> bool {
     let flags = playbin.property_value("flags");
-    glib::FlagsClass::with_type(flags.type_()).is_some_and(|c| c.is_set_by_nick(&flags, "soft-volume"))
+    glib::FlagsClass::with_type(flags.type_()).is_some_and(|c| c.is_set_by_nick(&flags, nick))
 }
 
-fn set_soft_volume(playbin: &gst::Element, on: bool) {
+fn set_flag(playbin: &gst::Element, nick: &str, on: bool) {
     let flags = playbin.property_value("flags");
     let Some(class) = glib::FlagsClass::with_type(flags.type_()) else { return };
     let Some(builder) = class.builder_with_value(flags) else { return };
-    let builder = if on { builder.set_by_nick("soft-volume") } else { builder.unset_by_nick("soft-volume") };
+    let builder = if on { builder.set_by_nick(nick) } else { builder.unset_by_nick(nick) };
     if let Some(flags) = builder.build() {
         playbin.set_property_from_value("flags", &flags);
     }
+}
+
+/// Retries on the default output once when an exclusive sink fails to open or negotiate native audio.
+pub fn fallback(playbin: &gst::Element, error: Option<&gst::message::Error>) -> bool {
+    let route = route_of(playbin);
+    let Some(sink) = route.sink.as_ref() else { return false };
+    if !route.native_audio || pending(playbin) {
+        return false;
+    }
+    if let Some(error) = error {
+        let from_sink = error.src().is_some_and(|src| src == sink.upcast_ref::<gst::Object>() || src.has_as_ancestor(sink));
+        let negotiation = error.debug().is_some_and(|debug| debug.contains("reason not-negotiated"));
+        if !from_sink && !negotiation {
+            return false;
+        }
+    }
+    ROUTE.with(|r| *r.borrow_mut() = Route { sink: None, soft_volume: false, native_audio: false });
+    bit_perfect_changed().set(BitPerfect::Unavailable);
+    log::warn!("exclusive audio is unavailable; playing through the default output");
+    true
 }
 
 /// pipewiresink keeps its stream, and the format and rate it connected with, until it goes to NULL; READY is not
