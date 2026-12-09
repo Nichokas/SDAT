@@ -21,6 +21,8 @@ mod secrets;
 mod service;
 mod migrate;
 mod settings;
+#[cfg(unix)]
+mod tray;
 mod ui;
 
 use tonearm_core::{country, i18n, model, signals, state};
@@ -54,6 +56,10 @@ pub(crate) fn ensure_schema() {
     }
 }
 
+fn should_background_on_close(allowed: bool, playback: player::PlaybackState) -> bool {
+    allowed && (playback.loading || playback.status == player::PlaybackStatus::Playing)
+}
+
 fn on_activate(app: &adw::Application) {
     if let Some(window) = ui::window::window() {
         window.set_visible(true);
@@ -62,13 +68,19 @@ fn on_activate(app: &adw::Application) {
     }
     let window = ui::window::new_window(app);
     window.present();
-    window.connect_close_request(|w| {
-        // Only run in background if a track is loaded, so MPRIS can bring it back.
-        if settings::should_run_in_background() && player::track_changed().get().is_some() {
+    #[cfg(unix)]
+    let tray_available = tray::install(&window);
+    window.connect_close_request(move |w| {
+        if !should_background_on_close(settings::should_run_in_background(), player::playback_state_changed().get()) {
+            return glib::Propagation::Proceed;
+        }
+        #[cfg(unix)]
+        if tray_available.get() {
             w.set_visible(false);
             return glib::Propagation::Stop;
         }
-        glib::Propagation::Proceed
+        w.minimize();
+        glib::Propagation::Stop
     });
     if let Some(err) = secrets::healthcheck() {
         log::error!("Secret service health check failed title={} fatal={}", err.title, err.fatal);
@@ -163,4 +175,24 @@ fn main() -> glib::ExitCode {
         glib::ExitCode::SUCCESS
     });
     app.run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::player::{PlaybackState, PlaybackStatus};
+    use super::should_background_on_close;
+
+    #[test]
+    fn closing_keeps_only_active_playback_in_the_background() {
+        let stopped = PlaybackState::default();
+        let paused = PlaybackState { status: PlaybackStatus::Paused, ..stopped };
+        let playing = PlaybackState { status: PlaybackStatus::Playing, ..stopped };
+
+        assert!(!should_background_on_close(true, stopped));
+        assert!(!should_background_on_close(true, paused));
+        assert!(should_background_on_close(true, playing));
+        assert!(should_background_on_close(true, PlaybackState { loading: true, ..stopped }));
+        assert!(should_background_on_close(true, PlaybackState { buffering: true, ..playing }));
+        assert!(!should_background_on_close(false, playing));
+    }
 }
