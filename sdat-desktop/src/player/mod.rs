@@ -405,7 +405,13 @@ fn on_bus_message(msg: &gst::Message) {
         }
         MessageView::Buffering(b) => fire(Trigger::Buffering(b.percent() < 100)),
         MessageView::Tag(t) => quality::on_tags_received(&t.tags()),
-        MessageView::StreamStart(_) => fire(Trigger::StreamStart),
+        MessageView::StreamStart(_) => {
+            fire(Trigger::StreamStart);
+            // A toggle during preparation cannot tear down the pipeline until this stream starts.
+            if playbin().is_some_and(|p| output::pending(&p.element)) {
+                with(|p| p.machine.reload(None));
+            }
+        }
         // Posted after this stream's StreamStart, so the restart plays the new track.
         MessageView::Element(e) if output::is_format_change(e) => {
             with(|p| p.machine.reload(Some(Duration::ZERO)));
