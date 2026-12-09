@@ -105,7 +105,8 @@ for e in "${checked_elements[@]}"; do
   timeout 120 "${clean[@]}" "$dist/bin/gst-inspect-1.0.exe" --exists "$e" || { echo "GStreamer element not found in the bundle: $e" >&2; exit 1; }
 done
 # Exclusive mode came to wasapi2sink in GStreamer 1.28; without it bit-perfect playback falls back to shared output.
-timeout 120 "${clean[@]}" "$dist/bin/gst-inspect-1.0.exe" wasapi2sink | grep -q '^ *exclusive ' \
+wasapi=$(timeout 120 "${clean[@]}" "$dist/bin/gst-inspect-1.0.exe" wasapi2sink)
+grep -q '^ *exclusive ' <<<"$wasapi" \
   || { echo "wasapi2sink in the bundle has no exclusive mode" >&2; exit 1; }
 # TLS through glib-networking's gio module, the one thing a plain element check cannot show.
 # Three tries, so a network blip on the runner does not fail the build.

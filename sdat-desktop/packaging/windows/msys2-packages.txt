@@ -4,6 +4,7 @@ mingw-w64-ucrt-x86_64-lld
 mingw-w64-ucrt-x86_64-pkgconf
 mingw-w64-ucrt-x86_64-gtk4
 mingw-w64-ucrt-x86_64-libadwaita
+# The portable bundle needs GStreamer 1.28 or newer for WASAPI exclusive output.
 mingw-w64-ucrt-x86_64-gstreamer
 mingw-w64-ucrt-x86_64-gst-plugins-base
 mingw-w64-ucrt-x86_64-gst-plugins-good
