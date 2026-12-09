@@ -997,30 +997,33 @@ thread_local! {
     static GAPLESS_EVENTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
+fn gapless_hooks() -> Hooks {
+    Hooks {
+        on_gapless_arm: |m| GAPLESS_EVENTS.with(|e| e.borrow_mut().push(format!("arm:{}", m.url))),
+        on_gapless_promote: |entry| {
+            GAPLESS_EVENTS.with(|e| e.borrow_mut().push(format!("promote:{}", entry.track.id())));
+        },
+        on_gapless_cancel: || GAPLESS_EVENTS.with(|e| e.borrow_mut().push("cancel".into())),
+        ..Hooks::default()
+    }
+}
+
+fn gapless_entry(id: &str) -> GaplessEntry {
+    let mut track = Track::default();
+    track.info.id = id.into();
+    GaplessEntry { track, did_repeat: false, source: GaplessSource::BaseQueue { rewound: false } }
+}
+
 #[test]
 fn gapless_lifecycle_hooks_coordinate_arm_promote_and_cancel() {
     let ctx = glib::MainContext::new();
     ctx.with_thread_default(|| {
-        let hooks = || Hooks {
-            on_gapless_arm: |m| GAPLESS_EVENTS.with(|e| e.borrow_mut().push(format!("arm:{}", m.url))),
-            on_gapless_promote: |entry| {
-                GAPLESS_EVENTS.with(|e| e.borrow_mut().push(format!("promote:{}", entry.track.id())));
-            },
-            on_gapless_cancel: || GAPLESS_EVENTS.with(|e| e.borrow_mut().push("cancel".into())),
-            ..Hooks::default()
-        };
-        let entry = |id: &str| {
-            let mut track = Track::default();
-            track.info.id = id.into();
-            GaplessEntry { track, did_repeat: false, source: GaplessSource::BaseQueue { rewound: false } }
-        };
-
         // Play Next moving the armed track to the user queue repoints the entry, before and after arming.
-        let m = Machine::new(Rc::new(Testbin::default()) as Rc<dyn Playbin>, hooks());
-        m.begin_gapless(entry("a"));
+        let m = Machine::new(Rc::new(Testbin::default()) as Rc<dyn Playbin>, gapless_hooks());
+        m.begin_gapless(gapless_entry("a"));
         m.move_gapless_to_user_queue();
         assert_eq!(m.gapless_entry().map(|e| e.source), Some(GaplessSource::UserQueue));
-        m.begin_gapless(entry("a"));
+        m.begin_gapless(gapless_entry("a"));
         assert!(m.arm_gapless(TrackManifest::default(), 1.0).unwrap());
         m.move_gapless_to_user_queue();
         assert_eq!(m.gapless_entry().map(|e| e.source), Some(GaplessSource::UserQueue));
@@ -1029,14 +1032,14 @@ fn gapless_lifecycle_hooks_coordinate_arm_promote_and_cancel() {
         // Canceling when idle is a no-op.
         GAPLESS_EVENTS.with(|e| e.borrow_mut().clear());
         let pb = Rc::new(Testbin::default());
-        let m = Machine::new(Rc::clone(&pb) as Rc<dyn Playbin>, hooks());
+        let m = Machine::new(Rc::clone(&pb) as Rc<dyn Playbin>, gapless_hooks());
         m.cancel_gapless();
         assert!(GAPLESS_EVENTS.with(|e| e.borrow().is_empty()));
 
         // Failed arm rolls back the slot and notifies cancel once.
         let failing_pb = Rc::new(Testbin { volume_should_error: true, ..Default::default() });
-        let m = Machine::new(Rc::clone(&failing_pb) as Rc<dyn Playbin>, hooks());
-        m.begin_gapless(entry("b"));
+        let m = Machine::new(Rc::clone(&failing_pb) as Rc<dyn Playbin>, gapless_hooks());
+        m.begin_gapless(gapless_entry("b"));
         let manifest = TrackManifest { url: "https://example.invalid/b".into(), ..Default::default() };
         assert_eq!(m.arm_gapless(manifest, 1.0).unwrap_err().to_string(), "set volume failed");
         assert!(m.gapless_entry().is_none());
@@ -1048,9 +1051,9 @@ fn gapless_lifecycle_hooks_coordinate_arm_promote_and_cancel() {
         // Stop cancels an armed gapless handoff once.
         GAPLESS_EVENTS.with(|e| e.borrow_mut().clear());
         let pb = Rc::new(Testbin { state: Cell::new(Some(gst::State::Playing)), ..Default::default() });
-        let m = Machine::new(Rc::clone(&pb) as Rc<dyn Playbin>, hooks());
+        let m = Machine::new(Rc::clone(&pb) as Rc<dyn Playbin>, gapless_hooks());
         m.state.set(State::PlayingGapless);
-        m.begin_gapless(entry("c"));
+        m.begin_gapless(gapless_entry("c"));
         assert!(m.arm_gapless(TrackManifest { url: "https://example.invalid/c".into(), ..Default::default() }, 0.75).unwrap());
         assert!(m.has_armed_gapless());
         assert_eq!(*pb.uri.borrow(), "https://example.invalid/c");
@@ -1063,9 +1066,9 @@ fn gapless_lifecycle_hooks_coordinate_arm_promote_and_cancel() {
         // StreamStart promotes an armed gapless handoff without firing cancel.
         GAPLESS_EVENTS.with(|e| e.borrow_mut().clear());
         let pb = Rc::new(Testbin { state: Cell::new(Some(gst::State::Playing)), ..Default::default() });
-        let m = Machine::new(Rc::clone(&pb) as Rc<dyn Playbin>, hooks());
+        let m = Machine::new(Rc::clone(&pb) as Rc<dyn Playbin>, gapless_hooks());
         m.state.set(State::PlayingGapless);
-        m.begin_gapless(entry("d"));
+        m.begin_gapless(gapless_entry("d"));
         assert!(m.arm_gapless(TrackManifest { url: "https://example.invalid/d".into(), ..Default::default() }, 1.0).unwrap());
         m.fire(Trigger::StreamStart);
         while ctx.iteration(false) {}
@@ -1121,15 +1124,41 @@ fn reload_without_a_loaded_track_does_nothing() {
             let m = test_machine(&pb);
             m.state.set(state);
             m.reload(Some(Duration::ZERO));
-            assert!(m.queue.borrow().is_empty(), "{state:?}");
+            while ctx.iteration(false) {}
+            assert_eq!(m.state.get(), state);
+            assert_eq!(pb.state.get(), Some(gst::State::Playing), "{state:?}");
             assert_eq!(m.retry_position.get(), None);
         }
-        let pb = Rc::new(Testbin::default());
+        let pb = Rc::new(Testbin { state: Cell::new(Some(gst::State::Playing)), ..Default::default() });
         let m = test_machine(&pb);
         m.state.set(State::Playing);
         m.queue.borrow_mut().push_back(Trigger::Stop);
         m.reload(None);
-        assert_eq!(m.queue.borrow().len(), 1);
+        while ctx.iteration(false) {}
+        assert_eq!(m.state.get(), State::Stopped);
+        assert_eq!(m.retry_position.get(), None);
+    })
+    .unwrap();
+}
+
+/// A format change reloads after the gapless `StreamStart` queued before it, so the new track is committed first.
+#[test]
+fn reload_after_a_paused_gapless_stream_start_keeps_the_promotion() {
+    let ctx = glib::MainContext::new();
+    ctx.with_thread_default(|| {
+        GAPLESS_EVENTS.with(|e| e.borrow_mut().clear());
+        let pb = Rc::new(Testbin { state: Cell::new(Some(gst::State::Paused)), ..Default::default() });
+        let m = Machine::new(Rc::clone(&pb) as Rc<dyn Playbin>, gapless_hooks());
+        m.state.set(State::PlayingGapless);
+        m.begin_gapless(gapless_entry("e"));
+        assert!(m.arm_gapless(TrackManifest { url: "https://example.invalid/e".into(), ..Default::default() }, 1.0).unwrap());
+        m.state.set(State::Paused);
+        m.fire(Trigger::StreamStart);
+        m.reload(Some(Duration::ZERO));
+        while ctx.iteration(false) {}
+        assert_eq!(GAPLESS_EVENTS.with(|e| e.borrow().clone()), ["arm:https://example.invalid/e", "promote:e"]);
+        assert_eq!(m.retry_position.get(), Some(Duration::ZERO));
+        on_playing_exit();
     })
     .unwrap();
 }

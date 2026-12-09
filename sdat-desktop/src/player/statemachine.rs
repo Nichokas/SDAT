@@ -275,7 +275,7 @@ async fn fetch_track_manifest(track_id: &str) -> Result<TrackManifest> {
 fn cancels_gapless(t: &Trigger) -> bool {
     matches!(
         t,
-        Trigger::Stop | Trigger::PlayTrack(..) | Trigger::PlayTrackId(..) | Trigger::Error(_) | Trigger::TokenExpired
+        Trigger::Stop | Trigger::PlayTrack(..) | Trigger::PlayTrackId(..) | Trigger::Error(_) | Trigger::TokenExpired | Trigger::Reload(_)
     )
 }
 
@@ -369,6 +369,7 @@ pub enum Trigger {
     /// next URI has been enqueued (or enqueuing failed or was canceled).
     GaplessHint(Option<GaplessToken>),
     TokenExpired,
+    Reload(Option<Duration>),
     /// A playback error other than an expired token, with its message.
     Error(String),
     /// The stream started (`true`) or finished (`false`) buffering.
@@ -390,6 +391,7 @@ impl std::fmt::Debug for Trigger {
             Trigger::Stop => "TRIGGER_STOP",
             Trigger::GaplessHint(_) => "TRIGGER_GAPLESS_HINT",
             Trigger::TokenExpired => "TRIGGER_TOKEN_EXPIRED",
+            Trigger::Reload(_) => "reload",
             Trigger::Error(_) => "error",
             Trigger::Buffering(_) => "buffering",
             Trigger::StreamStart => "stream-start",
@@ -581,16 +583,9 @@ impl Machine {
         self.retry_streamed.set(true);
     }
 
-    /// Plays the current track again from `position` (where it is if `None`) through a torn-down pipeline, the only
-    /// way an output change reaches it. A queued start or stop tears it down anyway.
+    /// Reloads the current track through a torn-down pipeline so an output change takes effect.
     pub fn reload(self: &Rc<Self>, position: Option<Duration>) {
-        if self.has_queued_stop_or_start() || !matches!(self.state.get(), State::Playing | State::PlayingGapless | State::Paused) {
-            return;
-        }
-        if position.is_some() {
-            self.retry_position.set(position);
-        }
-        self.fire(Trigger::TokenExpired);
+        self.fire(Trigger::Reload(position));
     }
 
     /// Whether the machine is stopped and nothing is about to start playback.
@@ -651,6 +646,15 @@ impl Machine {
 
     async fn handle(self: &Rc<Self>, t: Trigger) {
         let t = match t {
+            Trigger::Reload(position) => {
+                if self.has_queued_stop_or_start() || !matches!(self.state.get(), State::Playing | State::PlayingGapless | State::Paused) {
+                    return;
+                }
+                if position.is_some() {
+                    self.retry_position.set(position);
+                }
+                Trigger::TokenExpired
+            }
             Trigger::Resume if self.state.get() == State::Stopped => {
                 if !self.stopped_after_failed_start.get() || self.has_queued_stop_or_start() {
                     return;
