@@ -7,6 +7,8 @@ import android.media.AudioManager
 import android.media.AudioMixerAttributes
 import android.media.AudioRouting
 import android.media.AudioTrack
+import android.media.MediaCrypto
+import android.media.MediaFormat
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -16,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -23,7 +26,6 @@ import androidx.media3.exoplayer.FormatHolder
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.audio.AudioOutput
 import androidx.media3.exoplayer.audio.AudioOutputProvider.FormatConfig
-import androidx.media3.exoplayer.audio.AudioOutputProvider.FormatSupport
 import androidx.media3.exoplayer.audio.AudioOutputProvider.InitializationException
 import androidx.media3.exoplayer.audio.AudioOutputProvider.OutputConfig
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
@@ -34,6 +36,8 @@ import androidx.media3.exoplayer.audio.ForwardingAudioOutput
 import androidx.media3.exoplayer.audio.ForwardingAudioOutputProvider
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
+import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import java.nio.ByteBuffer
 
@@ -111,10 +115,6 @@ internal class BitPerfectOutput(
             publishActive(null)
         }
     }
-
-    // Without bit-perfect, decoders keep handing over 16-bit samples, as they did before this output existed.
-    override fun getFormatSupport(formatConfig: FormatConfig): FormatSupport =
-        if (!wanted && formatConfig.format.pcmEncoding == C.ENCODING_PCM_FLOAT) FormatSupport.UNSUPPORTED else super.getFormatSupport(formatConfig)
 
     override fun getOutputConfig(formatConfig: FormatConfig): OutputConfig =
         super.getOutputConfig(formatConfig).also { planned = planFor(formatConfig, it.channelMask) }
@@ -332,6 +332,20 @@ internal class BitPerfectRenderers(context: Context, private val output: BitPerf
     ) {
         val adapters = codecAdapterFactory
         out += object : MediaCodecAudioRenderer(context, adapters, mediaCodecSelector, enableDecoderFallback, eventHandler, eventListener, audioSink) {
+            override fun getMediaCodecConfiguration(
+                codecInfo: MediaCodecInfo,
+                format: Format,
+                crypto: MediaCrypto?,
+                codecOperatingRate: Float,
+            ): MediaCodecAdapter.Configuration {
+                val config = super.getMediaCodecConfiguration(codecInfo, format, crypto, codecOperatingRate)
+                // Media3 probes float support for both decoders and raw high-resolution PCM.
+                if (!output.wanted || format.customData !is LosslessBits) {
+                    config.mediaFormat.removeKey(MediaFormat.KEY_PCM_ENCODING)
+                }
+                return config
+            }
+
             override fun onInputFormatChanged(formatHolder: FormatHolder): DecoderReuseEvaluation? {
                 formatHolder.format = formatHolder.format?.let { f -> flacBits(f)?.let { f.buildUpon().setCustomData(LosslessBits(it)).build() } ?: f }
                 return super.onInputFormatChanged(formatHolder)
