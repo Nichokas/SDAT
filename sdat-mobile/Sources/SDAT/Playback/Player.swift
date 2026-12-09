@@ -1710,7 +1710,9 @@ final class Player: LivePlaybackPort {
                                               object: session, queue: .main) { [weak self] n in
             let raw = n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
             MainActor.assumeIsolated {
-                guard let raw, AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
+                guard let raw, let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
+                if reason == .newDeviceAvailable, let loaded = self?.loaded { Self.preferSampleRate(of: loaded) }
+                guard reason == .oldDeviceUnavailable else { return }
                 // A Listen Together hold must not start on the speaker once the guests are ready.
                 if Live.shared.endHoldPaused() { return }
                 guard let self, self.playbackRequested, self.isPlaying || self.loading else { return }
@@ -1885,6 +1887,7 @@ extension Player {
     func stopAndClear() {
         liveEngine.cancelLiveSeek()
         resetPlaybackState()
+        if Preferences.shared.bitPerfect { Self.preferSampleRate(0) }
         // With `current` nil any later persist() (tick, scene change) only clears again;
         // the store's serial queue keeps this delete after any save already queued.
         PlaybackStore.clear()
