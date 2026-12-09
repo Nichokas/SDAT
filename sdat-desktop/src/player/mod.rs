@@ -411,6 +411,13 @@ fn on_bus_message(msg: &gst::Message) {
             }
             fire(Trigger::Error(e.to_string()));
         }
+        MessageView::AsyncDone(_) => {
+            if let Some(p) = playbin()
+                && msg.src().is_some_and(|src| src == p.element.upcast_ref::<gst::Object>())
+            {
+                output::fallback_prerolled(&p.element);
+            }
+        }
         MessageView::Buffering(b) => fire(Trigger::Buffering(b.percent() < 100)),
         MessageView::Tag(t) => quality::on_tags_received(&t.tags()),
         MessageView::StreamStart(_) => {

@@ -238,4 +238,11 @@ fn exclusive_output_rejects_an_unsupported_sample_rate() {
     restore_failed_fallback(&playbin);
     apply(&playbin);
     assert!(exclusive_failed(&playbin, error));
+
+    assert!(fallback(&playbin));
+    apply(&playbin);
+    fallback_prerolled(&playbin);
+    restore_failed_fallback(&playbin);
+    apply(&playbin);
+    assert!(!exclusive_failed(&playbin, error), "a later error must keep the working default output");
 }

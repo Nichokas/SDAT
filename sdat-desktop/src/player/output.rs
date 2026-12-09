@@ -164,6 +164,12 @@ pub fn fallback(playbin: &gst::Element) -> bool {
     true
 }
 
+pub fn fallback_prerolled(playbin: &gst::Element) {
+    if !route_of(playbin).native_audio && !pending(playbin) {
+        FALLBACK_TRIAL.with(|t| t.borrow_mut().take());
+    }
+}
+
 /// A failure that reproduces on the default output is not evidence against the exclusive sink.
 pub fn restore_failed_fallback(playbin: &gst::Element) {
     if route_of(playbin).native_audio || pending(playbin) {
