@@ -56,10 +56,6 @@ pub(crate) fn ensure_schema() {
     }
 }
 
-fn should_background_on_close(allowed: bool, playback: player::PlaybackState) -> bool {
-    allowed && (playback.loading || playback.status == player::PlaybackStatus::Playing)
-}
-
 fn on_activate(app: &adw::Application) {
     if let Some(window) = ui::window::window() {
         window.set_visible(true);
@@ -71,7 +67,7 @@ fn on_activate(app: &adw::Application) {
     #[cfg(unix)]
     let tray_available = tray::install(&window);
     window.connect_close_request(move |w| {
-        if !should_background_on_close(settings::should_run_in_background(), player::playback_state_changed().get()) {
+        if !settings::should_run_in_background() || !player::active_or_starting() {
             return glib::Propagation::Proceed;
         }
         #[cfg(unix)]
@@ -175,24 +171,4 @@ fn main() -> glib::ExitCode {
         glib::ExitCode::SUCCESS
     });
     app.run()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::player::{PlaybackState, PlaybackStatus};
-    use super::should_background_on_close;
-
-    #[test]
-    fn closing_keeps_only_active_playback_in_the_background() {
-        let stopped = PlaybackState::default();
-        let paused = PlaybackState { status: PlaybackStatus::Paused, ..stopped };
-        let playing = PlaybackState { status: PlaybackStatus::Playing, ..stopped };
-
-        assert!(!should_background_on_close(true, stopped));
-        assert!(!should_background_on_close(true, paused));
-        assert!(should_background_on_close(true, playing));
-        assert!(should_background_on_close(true, PlaybackState { loading: true, ..stopped }));
-        assert!(should_background_on_close(true, PlaybackState { buffering: true, ..playing }));
-        assert!(!should_background_on_close(false, playing));
-    }
 }

@@ -223,6 +223,10 @@ fn with<R>(f: impl FnOnce(&Player) -> R) -> Option<R> {
     PLAYER.with(|p| p.get().map(f))
 }
 
+pub fn active_or_starting() -> bool {
+    with(|p| p.machine.active_or_starting()).unwrap_or(false)
+}
+
 fn fire(t: Trigger) {
     if matches!(t, Trigger::PlayTrack(..) | Trigger::Deferred(_)) {
         PLAY_REQUESTS.with(|r| r.set(r.get() + 1));

@@ -576,6 +576,11 @@ impl Machine {
         self.state.get() == State::PlayingRetrying
     }
 
+    pub fn active_or_starting(&self) -> bool {
+        let state = self.state.get();
+        state.is_playing() || state == State::Preparing
+    }
+
     /// The next `TokenExpired` of this retry reloads it once more instead of stopping.
     pub fn retry_once_more(&self) {
         self.retry_streamed.set(true);

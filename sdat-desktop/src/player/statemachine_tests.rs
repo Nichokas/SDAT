@@ -645,6 +645,33 @@ fn token_expired_while_paused_reloads_on_resume() {
     .unwrap();
 }
 
+#[test]
+fn resume_counts_as_active_while_the_published_state_is_still_paused() {
+    let ctx = glib::MainContext::new();
+    ctx.with_thread_default(|| {
+        let pb = Rc::new(Testbin { state_error: Some("retry failed"), ..Default::default() });
+        let m = test_machine(&pb);
+        m.state.set(State::Paused);
+        m.reload_on_resume.set(true);
+        m.buffering.set(true);
+        playback_state_changed().set(PlaybackState { status: PlaybackStatus::Paused, buffering: true, ..Default::default() });
+        assert!(!m.active_or_starting());
+
+        let observed = Rc::new(Cell::new(None));
+        let listener_result = Rc::clone(&observed);
+        let machine = Rc::clone(&m);
+        playback_state_changed().on_lazy(move |state| {
+            listener_result.set(Some((state.status, machine.active_or_starting())));
+            UNSUBSCRIBE
+        });
+        ctx.block_on(m.handle(Trigger::Resume));
+
+        assert_eq!(observed.get(), Some((PlaybackStatus::Paused, true)));
+        assert!(!m.active_or_starting());
+    })
+    .unwrap();
+}
+
 /// An error with a next / previous queued behind it is reported only
 /// if that action starts no other track.
 #[test]
