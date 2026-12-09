@@ -79,3 +79,27 @@ fun floatToPcm(src: ByteBuffer, dst: ByteBuffer, container: PcmContainer) {
         }
     }
 }
+
+/** Media3 1.11.1's float PCM path passes the decoder buffer straight to the output, except for the startup ramp.
+ * The ramp consumes the input and writes a same-sized copy. Keep a view of the original while the sink handles it. */
+internal class UnrampedPcm {
+    private var input: ByteBuffer? = null
+    private var original: ByteBuffer? = null
+
+    fun <T> withInput(buffer: ByteBuffer, handle: () -> T): T {
+        input = buffer
+        original = buffer.duplicate()
+        try {
+            return handle()
+        } finally {
+            input = null
+            original = null
+        }
+    }
+
+    fun samples(buffer: ByteBuffer): ByteBuffer {
+        val source = input ?: return buffer
+        val view = original ?: return buffer
+        return if (source !== buffer && !source.hasRemaining() && view.remaining() == buffer.remaining()) view else buffer
+    }
+}

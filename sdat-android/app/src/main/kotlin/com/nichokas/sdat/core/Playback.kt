@@ -541,8 +541,11 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
     /** Sets the loaded or loading track up again, so its stream, decoder and AudioTrack follow the bit-perfect output.
      * A guest still aligning keeps its play intent, so the new start aligns again. */
     private fun reroute() {
+        if (pendingWait.active) return
         val t = track ?: return
-        if (busy || player.currentMediaItem?.mediaId == t.id) restart(t, position, play = player.playWhenReady || liveEngine.aligning)
+        if (fetching || player.currentMediaItem?.mediaId == t.id) {
+            restart(t, liveEngine.loadResumeAtMs?.div(1000.0) ?: position, play = player.playWhenReady || liveEngine.aligning)
+        }
     }
 
     /** The track before or after the current one in the queue is from its album. */

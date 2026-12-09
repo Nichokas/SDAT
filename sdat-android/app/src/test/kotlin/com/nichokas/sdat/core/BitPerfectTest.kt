@@ -1,7 +1,11 @@
 package com.nichokas.sdat.core
 
+import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.audio.PcmAudioUtil
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import org.junit.Assert.assertEquals
@@ -60,6 +64,22 @@ class BitPerfectTest {
         roundTrip(bits = 16, PcmContainer.Int16) { it }
         roundTrip(bits = 16, PcmContainer.Packed24) { it shl 8 }
         roundTrip(bits = 16, PcmContainer.Int32) { it shl 16 }
+    }
+
+    @OptIn(UnstableApi::class)
+    @Test fun startupRampDoesNotChangeTheSamplesSentToTheDac() {
+        val decoded = ByteBuffer.allocateDirect(2 * Float.SIZE_BYTES).order(ByteOrder.nativeOrder())
+        decoded.putFloat(0.5f).putFloat(-0.5f).flip()
+        val original = UnrampedPcm()
+
+        original.withInput(decoded) {
+            val ramped = PcmAudioUtil.rampUpVolume(decoded, C.ENCODING_PCM_FLOAT, Float.SIZE_BYTES, 0, 960)
+            val output = ByteBuffer.allocate(2 * Short.SIZE_BYTES)
+            floatToPcm(original.samples(ramped), output, PcmContainer.Int16)
+            output.flip()
+            assertEquals(16_384, output.getShort().toInt())
+            assertEquals(-16_384, output.getShort().toInt())
+        }
     }
 
     @Test fun fullScaleFloatClipsInsteadOfWrapping() {

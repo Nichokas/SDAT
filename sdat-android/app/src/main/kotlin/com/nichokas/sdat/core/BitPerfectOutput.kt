@@ -5,6 +5,8 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.AudioMixerAttributes
+import android.media.AudioRouting
+import android.media.AudioTrack
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -22,6 +24,7 @@ import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.audio.AudioOutput
 import androidx.media3.exoplayer.audio.AudioOutputProvider.FormatConfig
 import androidx.media3.exoplayer.audio.AudioOutputProvider.FormatSupport
+import androidx.media3.exoplayer.audio.AudioOutputProvider.InitializationException
 import androidx.media3.exoplayer.audio.AudioOutputProvider.OutputConfig
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
@@ -29,6 +32,7 @@ import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioOutput
 import androidx.media3.exoplayer.audio.ForwardingAudioOutputProvider
+import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import java.nio.ByteBuffer
@@ -50,8 +54,11 @@ sealed interface BitPerfectState {
  * and opens the AudioTrack in its integer format, turning the floats back into the decoded integers on write.
  */
 @OptIn(UnstableApi::class)
-internal class BitPerfectOutput(context: Context, wanted: Boolean) :
-    ForwardingAudioOutputProvider(AudioTrackAudioOutputProvider.Builder(context).build()) {
+internal class BitPerfectOutput(
+    context: Context,
+    wanted: Boolean,
+    private val tracks: AudioTrackAudioOutputProvider = AudioTrackAudioOutputProvider.Builder(context).build(),
+) : ForwardingAudioOutputProvider(tracks) {
     private val audio = context.getSystemService(AudioManager::class.java)
     private val main = Handler(Looper.getMainLooper())
 
@@ -59,6 +66,8 @@ internal class BitPerfectOutput(context: Context, wanted: Boolean) :
     @Volatile var wanted = wanted
         private set
     @Volatile private var dac: Dac? = null
+    @Volatile private var outputTrack: AudioTrack? = null
+    val pcm = UnrampedPcm()
     private var dacName by mutableStateOf<String?>(null)
     private var active by mutableStateOf<MixerFormat?>(null)
 
@@ -90,6 +99,7 @@ internal class BitPerfectOutput(context: Context, wanted: Boolean) :
     fun setWanted(on: Boolean) {
         wanted = on
         if (!on) {
+            outputTrack = null
             prefer(null)
             active = null
         }
@@ -103,10 +113,29 @@ internal class BitPerfectOutput(context: Context, wanted: Boolean) :
         super.getOutputConfig(formatConfig).also { planned = planFor(formatConfig) }
 
     override fun getAudioOutput(config: OutputConfig): AudioOutput {
-        val plan = planned?.takeIf { it.fits(config) && prefer(it) }
-        if (plan == null) prefer(null)
-        main.post { active = plan?.format }
-        return PlannedOutput(super.getAudioOutput(plan?.trackConfig(config) ?: config), plan)
+        outputTrack = null
+        main.post { active = null }
+        val plan = planned?.takeIf { wanted && it.device.id == dac?.device?.id && it.fits(config) && prefer(it) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && plan != null) {
+            val output = try {
+                tracks.getAudioOutput(plan.trackConfig(config))
+            } catch (_: InitializationException) {
+                null
+            }
+            if (output != null) {
+                val track = output.audioTrack
+                if (track.setPreferredDevice(plan.device)) {
+                    outputTrack = track
+                    return PlannedOutput(output, plan, track)
+                }
+                output.release()
+            }
+        }
+        prefer(null)
+        return object : ForwardingAudioOutput(tracks.getAudioOutput(config)) {
+            override fun canReuseAudioOutput(currentConfig: OutputConfig, newFormat: FormatConfig, newConfig: OutputConfig) =
+                super.canReuseAudioOutput(currentConfig, newFormat, newConfig) && planFor(newFormat) == null
+        }
     }
 
     private fun planFor(formatConfig: FormatConfig): Plan? {
@@ -187,19 +216,61 @@ internal class BitPerfectOutput(context: Context, wanted: Boolean) :
         }
     }
 
-    /** DefaultAudioSink writes float; with a [plan], the AudioTrack under this takes the mixer's integers. */
-    private inner class PlannedOutput(output: AudioOutput, private val plan: Plan?) : ForwardingAudioOutput(output) {
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private inner class PlannedOutput(output: AudioOutput, private val plan: Plan, private val track: AudioTrack) :
+        ForwardingAudioOutput(output) {
         private var scratch: ByteBuffer = ByteBuffer.allocateDirect(0)
+        private var converted: ByteBuffer? = null
+        private val routeChanged = AudioRouting.OnRoutingChangedListener { updateRoute() }
+
+        init {
+            track.addOnRoutingChangedListener(routeChanged, main)
+        }
+
+        override fun play() {
+            super.play()
+            main.post { updateRoute() }
+        }
+
+        private fun updateRoute() {
+            if (outputTrack !== track) return
+            active = plan.format.takeIf {
+                wanted && track.routedDevice?.id == plan.device.id &&
+                    audio.getPreferredMixerAttributes(plan.attributes, plan.device) == plan.mixer
+            }
+        }
+
+        override fun flush() {
+            converted = null
+            super.flush()
+        }
+
+        override fun release() {
+            track.removeOnRoutingChangedListener(routeChanged)
+            if (outputTrack === track) {
+                outputTrack = null
+                prefer(null)
+                main.post { if (outputTrack == null) active = null }
+            }
+            super.release()
+        }
 
         override fun write(buffer: ByteBuffer, encodedAccessUnitCount: Int, presentationTimeUs: Long): Boolean {
-            val container = plan?.format?.container ?: return super.write(buffer, encodedAccessUnitCount, presentationTimeUs)
-            val size = buffer.remaining() / Float.SIZE_BYTES * container.bytes
-            if (scratch.capacity() < size) scratch = ByteBuffer.allocateDirect(size)
-            scratch.clear()
-            floatToPcm(buffer, scratch, container)
-            scratch.flip()
+            val container = plan.format.container
+            if (converted !== buffer) {
+                val input = pcm.samples(buffer)
+                val size = input.remaining() / Float.SIZE_BYTES * container.bytes
+                if (scratch.capacity() < size) scratch = ByteBuffer.allocateDirect(size)
+                scratch.clear()
+                floatToPcm(input, scratch, container)
+                scratch.flip()
+                converted = buffer
+            }
+            val before = scratch.position() / container.bytes
             val handled = super.write(scratch, encodedAccessUnitCount, presentationTimeUs)
-            buffer.position(buffer.position() + scratch.position() / container.bytes * Float.SIZE_BYTES)
+            val samplesWritten = scratch.position() / container.bytes - before
+            buffer.position(buffer.position() + samplesWritten * Float.SIZE_BYTES)
+            if (handled) converted = null
             return handled
         }
 
@@ -212,12 +283,19 @@ internal class BitPerfectOutput(context: Context, wanted: Boolean) :
 /** ExoPlayer's renderers with [output] behind the audio sink, and each FLAC stream's depth passed on to it. */
 @OptIn(UnstableApi::class)
 internal class BitPerfectRenderers(context: Context, private val output: BitPerfectOutput) : DefaultRenderersFactory(context) {
-    override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean): AudioSink =
-        DefaultAudioSink.Builder(context)
+    override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean): AudioSink {
+        val sink = DefaultAudioSink.Builder(context)
             .setEnableFloatOutput(true)
             .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
             .setAudioOutputProvider(output)
             .build()
+        return object : ForwardingAudioSink(sink) {
+            override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
+                if (!output.wanted) return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
+                return output.pcm.withInput(buffer) { super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount) }
+            }
+        }
+    }
 
     override fun buildAudioRenderers(
         context: Context,
