@@ -99,13 +99,6 @@ msgid ""
 "performance and reduce network traffic (estimated 50 MiB limit)"
 msgstr ""
 
-msgid ""
-"Allow SDAT to run in the background by hiding the player window instead "
-"of quitting the application"
-msgstr ""
-"Nechte SDAT běžet na pozadí skrytím okna přehrávače místo ukončení "
-"aplikace"
-
 msgid "Allow SDAT to send scrobbling data to Last.fm"
 msgstr "Povolit SDAT odesílat data scrobbling do Last.fm"
 
@@ -316,6 +309,9 @@ msgstr "Obrázky"
 msgid "Internal Error"
 msgstr "Interní Chyba"
 
+msgid "Keep playing when the window is closed"
+msgstr "Pokračovat v přehrávání po zavření okna"
+
 msgid "Keyboard Shortcuts"
 msgstr "Klávesové Zkratky"
 
@@ -469,6 +465,9 @@ msgstr "Nezobrazeno"
 
 msgid "Older"
 msgstr "Starší"
+
+msgid "Open SDAT"
+msgstr "Otevřít SDAT"
 
 msgid "Open TIDAL Page"
 msgstr "Otevřít stránku TIDAL"
