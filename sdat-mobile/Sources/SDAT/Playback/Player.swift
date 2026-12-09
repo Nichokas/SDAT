@@ -87,6 +87,7 @@ final class Player: LivePlaybackPort {
     @ObservationIgnored lazy var liveEngine = LiveEngine(port: self)
     private var infinite: Shuffle?
     private var loadTask: Task<Void, Never>?
+    private var sampleRateTask: Task<Void, Never>?
     private var preloadTask: Task<Void, Never>?
     @ObservationIgnored private var advanceTask: Task<Void, Never>?
     private var preloaded: (trackId: String, item: AVPlayerItem, source: Source)?
@@ -562,6 +563,8 @@ final class Player: LivePlaybackPort {
 
     /// A track that changes stream with it (an Atmos mix) restarts and reads its rate as it loads; any other reads it here.
     func setBitPerfect(_ on: Bool) {
+        sampleRateTask?.cancel()
+        sampleRateTask = nil
         let request = Preferences.shared.streamRequest
         Preferences.shared.bitPerfect = on
         normalize()
@@ -574,11 +577,11 @@ final class Player: LivePlaybackPort {
         clearPreload()
         guard let s = loaded else { return }
         let started = starts
-        Task {
+        sampleRateTask = Task {
             let rated = await Self.withSampleRate(s)
-            guard Preferences.shared.bitPerfect, starts == started, loaded?.stream.url == s.stream.url else { return }
+            guard !Task.isCancelled, starts == started, loaded?.stream.url == s.stream.url else { return }
             loaded = rated
-            schedulePreload()
+            invalidatePreload()
         }
     }
 
@@ -796,6 +799,7 @@ final class Player: LivePlaybackPort {
         seekGeneration += 1
         seeking = false
         loadTask?.cancel(); loadTask = nil
+        sampleRateTask?.cancel(); sampleRateTask = nil
         advanceTask?.cancel(); advanceTask = nil
         liveEngine.cancelLiveSeek()
         liveEngine.clearTrackEnded()
