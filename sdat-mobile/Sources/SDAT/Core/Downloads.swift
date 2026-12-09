@@ -445,6 +445,69 @@ final class Downloads {
         return bestVariant(text, base: base)?.url
     }
 
+    /// The init segment of the URL AVPlayer will open. An adaptive master has no single sample rate.
+    static func sampleRate(of url: String) async -> Int? {
+        if let u = URL(string: url), u.isFileURL {
+            guard let h = try? FileHandle(forReadingFrom: u) else { return nil }
+            defer { try? h.close() }
+            return (try? h.read(upToCount: 64 << 10)).flatMap { audioSpec(init: $0).0 }
+        }
+        return await withTaskGroup(of: Int?.self) { group in
+            group.addTask { await streamSampleRate(url) }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(5))
+                return nil
+            }
+            let rate = await group.next() ?? nil
+            group.cancelAll()
+            return rate
+        }
+    }
+
+    private static func streamSampleRate(_ url: String) async -> Int? {
+        guard let (text, base) = await quickPlaylist(url), !text.contains("#EXT-X-STREAM-INF:"),
+              let request = initialMapRequest(text, base: base),
+              let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse else { return nil }
+        if let range = request.value(forHTTPHeaderField: "Range") {
+            let firstByte = range.dropFirst("bytes=".count).prefix(while: { $0 != "-" })
+            if http.statusCode == 206 {
+                guard http.value(forHTTPHeaderField: "Content-Range")?.hasPrefix("bytes \(firstByte)-") == true else { return nil }
+            } else {
+                guard http.statusCode == 200, firstByte == "0" else { return nil }
+            }
+        } else {
+            guard http.statusCode == 200 else { return nil }
+        }
+        return audioSpec(init: data.prefix(64 << 10)).0
+    }
+
+    private static func initialMapRequest(_ text: String, base: URL?) -> URLRequest? {
+        for raw in text.split(whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty { continue }
+            guard line.hasPrefix("#") else { return nil }
+            guard line.hasPrefix("#EXT-X-MAP:") else { continue }
+            guard let url = mapURL(line, base: base) else { return nil }
+            var request = URLRequest(url: url)
+            if let attribute = line.range(of: #"[:,]BYTERANGE="[^"]*""#, options: .regularExpression) {
+                let range = line[attribute].dropFirst(",BYTERANGE=\"".count).dropLast().split(separator: "@", omittingEmptySubsequences: false)
+                guard range.count == 2, let length = Int(range[0]), length > 0,
+                      let offset = Int(range[1]), offset >= 0 else { return nil }
+                let (last, overflow) = offset.addingReportingOverflow(min(length, 64 << 10) - 1)
+                guard !overflow else { return nil }
+                request.setValue("bytes=\(offset)-\(last)", forHTTPHeaderField: "Range")
+            }
+            return request
+        }
+        return nil
+    }
+
+    private static func mapURL(_ line: String, base: URL?) -> URL? {
+        guard let r = line.range(of: #"URI="([^"]+)""#, options: .regularExpression) else { return nil }
+        return URL(string: String(line[r].dropFirst(5).dropLast()), relativeTo: base)?.absoluteURL
+    }
+
     private static func quickPlaylist(_ url: String) async -> (String, URL?)? {
         if url.hasPrefix("data:") { return try? await playlist(url, .shared) }
         guard let u = URL(string: url), !u.isFileURL,
@@ -491,9 +554,8 @@ final class Downloads {
                 if !l.contains("METHOD=NONE") { throw Failure.encrypted }
             } else if l.hasPrefix("#EXT-X-BYTERANGE") || (l.hasPrefix("#EXT-X-MAP") && l.contains("BYTERANGE")) {
                 throw Failure.unsupported("byte ranges")
-            } else if l.hasPrefix("#EXT-X-MAP"), let r = l.range(of: #"URI="([^"]+)""#, options: .regularExpression) {
-                let uri = l[r].dropFirst(5).dropLast()
-                guard let nextMap = URL(string: String(uri), relativeTo: base)?.absoluteURL else { throw Failure.unsupported("initialization URL") }
+            } else if l.hasPrefix("#EXT-X-MAP") {
+                guard let nextMap = mapURL(l, base: base) else { throw Failure.unsupported("initialization URL") }
                 if let map, map != nextMap, !segs.isEmpty { throw Failure.unsupported("multiple initialization segments") }
                 map = nextMap
             } else if !l.isEmpty, !l.hasPrefix("#") {
