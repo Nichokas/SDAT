@@ -1,5 +1,6 @@
 package com.nichokas.sdat.core
 
+import android.media.AudioFormat
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -13,39 +14,49 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class BitPerfectTest {
+    private val stereo = AudioFormat.CHANNEL_OUT_STEREO
+    private val mono = AudioFormat.CHANNEL_OUT_MONO
     private val dac = listOf(
-        MixerFormat(PcmContainer.Int16, 44_100, 2),
-        MixerFormat(PcmContainer.Packed24, 44_100, 2),
-        MixerFormat(PcmContainer.Int32, 44_100, 2),
-        MixerFormat(PcmContainer.Int32, 96_000, 2),
+        MixerFormat(PcmContainer.Int16, 44_100, stereo),
+        MixerFormat(PcmContainer.Packed24, 44_100, stereo),
+        MixerFormat(PcmContainer.Int32, 44_100, stereo),
+        MixerFormat(PcmContainer.Int32, 96_000, stereo),
     )
 
     @Test fun aCdTrackGoesToTheDacsSixteenBitMixer() {
-        assertEquals(MixerFormat(PcmContainer.Int16, 44_100, 2), bitPerfectFormat(dac, bits = 16, sampleRate = 44_100, channels = 2))
+        assertEquals(MixerFormat(PcmContainer.Int16, 44_100, stereo), bitPerfectFormat(dac, bits = 16, sampleRate = 44_100, channelMask = stereo))
     }
 
     @Test fun aHiResTrackTakesTheNarrowestContainerThatHoldsIt() {
-        assertEquals(MixerFormat(PcmContainer.Packed24, 44_100, 2), bitPerfectFormat(dac, bits = 24, sampleRate = 44_100, channels = 2))
-        assertEquals(MixerFormat(PcmContainer.Int32, 96_000, 2), bitPerfectFormat(dac, bits = 24, sampleRate = 96_000, channels = 2))
+        assertEquals(MixerFormat(PcmContainer.Packed24, 44_100, stereo), bitPerfectFormat(dac, bits = 24, sampleRate = 44_100, channelMask = stereo))
+        assertEquals(MixerFormat(PcmContainer.Int32, 96_000, stereo), bitPerfectFormat(dac, bits = 24, sampleRate = 96_000, channelMask = stereo))
     }
 
     @Test fun aSixteenBitTrackFitsAWiderContainerWhenThatIsAllTheDacOffers() {
-        assertEquals(MixerFormat(PcmContainer.Int32, 96_000, 2), bitPerfectFormat(dac, bits = 16, sampleRate = 96_000, channels = 2))
+        assertEquals(MixerFormat(PcmContainer.Int32, 96_000, stereo), bitPerfectFormat(dac, bits = 16, sampleRate = 96_000, channelMask = stereo))
     }
 
     @Test fun noMixerTakesAnotherRateFewerBitsOrOtherChannels() {
-        assertNull(bitPerfectFormat(dac, bits = 16, sampleRate = 48_000, channels = 2))
-        assertNull(bitPerfectFormat(listOf(MixerFormat(PcmContainer.Int16, 96_000, 2)), bits = 24, sampleRate = 96_000, channels = 2))
-        assertNull(bitPerfectFormat(dac, bits = 16, sampleRate = 44_100, channels = 1))
+        assertNull(bitPerfectFormat(dac, bits = 16, sampleRate = 48_000, channelMask = stereo))
+        assertNull(bitPerfectFormat(listOf(MixerFormat(PcmContainer.Int16, 96_000, stereo)), bits = 24, sampleRate = 96_000, channelMask = stereo))
+        assertNull(bitPerfectFormat(dac, bits = 16, sampleRate = 44_100, channelMask = mono))
+    }
+
+    @Test fun matchesSpeakerPositionsBeforeContainerDepth() {
+        val rear = AudioFormat.CHANNEL_OUT_BACK_LEFT or AudioFormat.CHANNEL_OUT_BACK_RIGHT
+        val rearMixer = MixerFormat(PcmContainer.Int16, 44_100, rear)
+        val stereoMixer = MixerFormat(PcmContainer.Packed24, 44_100, stereo)
+        assertEquals(stereoMixer, bitPerfectFormat(listOf(rearMixer, stereoMixer), 16, 44_100, stereo))
+        assertNull(bitPerfectFormat(listOf(rearMixer), 16, 44_100, stereo))
     }
 
     @Test fun aThirtyTwoBitTrackIsNeverBitPerfectThroughFloat() {
-        assertNull(bitPerfectFormat(dac, bits = 32, sampleRate = 44_100, channels = 2))
+        assertNull(bitPerfectFormat(dac, bits = 32, sampleRate = 44_100, channelMask = stereo))
     }
 
     @Test fun labelsTheFormatTheDacReceives() {
-        assertEquals("16-bit · 44.1 kHz", MixerFormat(PcmContainer.Int16, 44_100, 2).label)
-        assertEquals("32-bit · 192 kHz", MixerFormat(PcmContainer.Int32, 192_000, 2).label)
+        assertEquals("16-bit · 44.1 kHz", MixerFormat(PcmContainer.Int16, 44_100, stereo).label)
+        assertEquals("32-bit · 192 kHz", MixerFormat(PcmContainer.Int32, 192_000, stereo).label)
     }
 
     @Test fun readsTheDepthOfAFlacStream() {

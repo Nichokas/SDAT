@@ -22,7 +22,9 @@ enum class PcmContainer(val bits: Int, val bytes: Int, val encoding: Int) {
 }
 
 /** A format a DAC's bit-perfect mixer offers. */
-data class MixerFormat(val container: PcmContainer, val sampleRate: Int, val channels: Int)
+data class MixerFormat(val container: PcmContainer, val sampleRate: Int, val channelMask: Int) {
+    val channels: Int get() = Integer.bitCount(channelMask)
+}
 
 val MixerFormat.label: String
     get() {
@@ -36,9 +38,9 @@ data class LosslessBits(val bits: Int)
 
 /** The offered format that takes [bits]-deep samples unchanged: the narrowest container that holds them, so a DAC
  * that offers 16-bit receives a CD track as 16-bit. None above 24 bits: the decoder's float keeps only 24. */
-fun bitPerfectFormat(offered: Collection<MixerFormat>, bits: Int, sampleRate: Int, channels: Int): MixerFormat? =
+fun bitPerfectFormat(offered: Collection<MixerFormat>, bits: Int, sampleRate: Int, channelMask: Int): MixerFormat? =
     if (bits > FLOAT_EXACT_BITS) null
-    else offered.filter { it.sampleRate == sampleRate && it.channels == channels && it.container.bits >= bits }.minByOrNull { it.container.bits }
+    else offered.filter { it.sampleRate == sampleRate && it.channelMask == channelMask && it.container.bits >= bits }.minByOrNull { it.container.bits }
 
 private const val FLOAT_EXACT_BITS = 24
 

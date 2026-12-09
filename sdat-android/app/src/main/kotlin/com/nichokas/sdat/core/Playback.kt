@@ -203,7 +203,9 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
             val t = track
             val commands = sessionCommands(state.availableCommands.toIntSet(), hasTrack = t != null, emptyTimeline = state.timeline.isEmpty)
                 .toPlayerCommands()
-            val builder = state.buildUpon().setAvailableCommands(commands).setVolume(loudness.controllerVolume).setUnmuteVolume(loudness.unmuteVolume)
+            val direct = bitPerfect is BitPerfectState.Active
+            val volume = if (direct && loudness.controllerVolume > 0f) 1f else loudness.controllerVolume
+            val builder = state.buildUpon().setAvailableCommands(commands).setVolume(volume).setUnmuteVolume(loudness.unmuteVolume)
             val holdingOldStream = state.playbackState == Player.STATE_IDLE && player.currentMediaItem?.mediaId != t?.id
             if (t != null && (state.timeline.isEmpty || fetching || holdingOldStream)) {
                 builder.showUnloadedTrack(t, position, this@Playback.duration)
@@ -297,6 +299,8 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
 
     init {
         bitPerfectOutput.onDacArrived = ::reroute
+        bitPerfectOutput.onRouteChanged = sessionPlayer::refresh
+        scope.launch { snapshotFlow { prefs.bitPerfect }.collect(::applyBitPerfect) }
         // The last track may have started offline: its radio is asked for once there is a network.
         scope.launch { snapshotFlow { Connectivity.online }.collect { if (it) autoplay.sync() } }
         player.addListener(object : Player.Listener {
@@ -533,6 +537,11 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
     /** Also changes [Preferences.streamRequest] when Dolby Atmos is on. */
     fun setBitPerfect(on: Boolean) {
         prefs.bitPerfect = on
+        applyBitPerfect(prefs.bitPerfect)
+    }
+
+    private fun applyBitPerfect(on: Boolean) {
+        if (bitPerfectOutput.wanted == on) return
         bitPerfectOutput.setWanted(on)
         loudness.normalize()
         reroute()

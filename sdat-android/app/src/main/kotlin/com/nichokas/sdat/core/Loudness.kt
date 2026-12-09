@@ -4,8 +4,7 @@ import androidx.media3.common.Player
 import uniffi.tonearm_ffi.VolumeNormalization
 import uniffi.tonearm_ffi.normalizedVolume
 
-/** [player]'s volume: what controllers set times the current stream's normalization, or full volume for bit-perfect
- * playback. */
+/** [player]'s volume: the controller volume and the current stream's normalization gain. */
 internal class Loudness(private val player: Player, private val prefs: Preferences) {
     private var source: Source? = null
     private var inAlbum = false
@@ -40,7 +39,7 @@ internal class Loudness(private val player: Player, private val prefs: Preferenc
     }
 
     fun normalize() {
-        player.volume = if (prefs.bitPerfect) 1f else controllerVolume * gain()
+        player.volume = controllerVolume * if (prefs.bitPerfect) 1f else gain()
     }
 
     private fun gain() = source?.let { normalizedVolume(it.trackGain, it.albumGain, prefs.volumeNormalization, inAlbum).toFloat() } ?: 1f

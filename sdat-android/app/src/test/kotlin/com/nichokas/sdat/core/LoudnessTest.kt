@@ -23,15 +23,14 @@ class LoudnessTest {
     } as Player
     private val loudness = Loudness(player, prefs)
 
-    @Test fun bitPerfectPlaysAtFullVolumeAndKeepsWhatControllersSet() {
+    @Test fun bitPerfectSkipsNormalizationButKeepsControllerVolumeForTheOutput() {
         prefs.bitPerfect = true
         loudness.load(Source("", Sound.Stereo(Quality.HI_FI), Origin.NETWORK, Gain(-6.0, 0.9), null), inAlbum = false)
         loudness.setControllerVolume(0.5f)
-        assertEquals(1f, volume)
-        assertEquals(0.5f, loudness.controllerVolume)
-
-        prefs.bitPerfect = false
-        loudness.clearSource()
         assertEquals(0.5f, volume)
+
+        loudness.setControllerVolume(0f)
+        assertEquals(0f, volume)
+        assertEquals(0.5f, loudness.unmuteVolume)
     }
 }

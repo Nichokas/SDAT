@@ -73,6 +73,7 @@ internal class BitPerfectOutput(
 
     /** On the main thread, when a DAC with a bit-perfect mixer is plugged in. */
     var onDacArrived: (() -> Unit)? = null
+    var onRouteChanged: (() -> Unit)? = null
 
     /** From the last [getOutputConfig]: DefaultAudioSink builds every AudioTrack from its newest configuration, as a
      * flush promotes the pending one. Playback thread only. */
@@ -95,13 +96,19 @@ internal class BitPerfectOutput(
         }
     }
 
+    private fun publishActive(format: MixerFormat?) {
+        if (active == format) return
+        active = format
+        onRouteChanged?.invoke()
+    }
+
     /** Main thread. The current track has to be set up again for decoders and the AudioTrack to follow. */
     fun setWanted(on: Boolean) {
         wanted = on
         if (!on) {
             outputTrack = null
             prefer(null)
-            active = null
+            publishActive(null)
         }
     }
 
@@ -110,12 +117,12 @@ internal class BitPerfectOutput(
         if (!wanted && formatConfig.format.pcmEncoding == C.ENCODING_PCM_FLOAT) FormatSupport.UNSUPPORTED else super.getFormatSupport(formatConfig)
 
     override fun getOutputConfig(formatConfig: FormatConfig): OutputConfig =
-        super.getOutputConfig(formatConfig).also { planned = planFor(formatConfig) }
+        super.getOutputConfig(formatConfig).also { planned = planFor(formatConfig, it.channelMask) }
 
     override fun getAudioOutput(config: OutputConfig): AudioOutput {
         outputTrack = null
-        main.post { active = null }
-        val plan = planned?.takeIf { wanted && it.device.id == dac?.device?.id && it.fits(config) && prefer(it) }
+        main.post { publishActive(null) }
+        val plan = planned?.takeIf { it.fits(config) && prefer(it) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && plan != null) {
             val output = try {
                 tracks.getAudioOutput(plan.trackConfig(config))
@@ -124,7 +131,7 @@ internal class BitPerfectOutput(
             }
             if (output != null) {
                 val track = output.audioTrack
-                if (track.setPreferredDevice(plan.device)) {
+                if (wanted && plan.device.id == dac?.device?.id && track.setPreferredDevice(plan.device)) {
                     outputTrack = track
                     return PlannedOutput(output, plan, track)
                 }
@@ -134,24 +141,25 @@ internal class BitPerfectOutput(
         prefer(null)
         return object : ForwardingAudioOutput(tracks.getAudioOutput(config)) {
             override fun canReuseAudioOutput(currentConfig: OutputConfig, newFormat: FormatConfig, newConfig: OutputConfig) =
-                super.canReuseAudioOutput(currentConfig, newFormat, newConfig) && planFor(newFormat) == null
+                super.canReuseAudioOutput(currentConfig, newFormat, newConfig) && planFor(newFormat, newConfig.channelMask) == null
         }
     }
 
-    private fun planFor(formatConfig: FormatConfig): Plan? {
+    private fun planFor(formatConfig: FormatConfig, channelMask: Int): Plan? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return null
         val format = formatConfig.format
         val dac = dac ?: return null
-        if (!wanted || format.pcmEncoding != C.ENCODING_PCM_FLOAT) return null
+        if (!wanted || format.pcmEncoding != C.ENCODING_PCM_FLOAT || Integer.bitCount(channelMask) != format.channelCount) return null
         val bits = (format.customData as? LosslessBits)?.bits ?: return null
-        val target = bitPerfectFormat(dac.mixers.keys, bits, format.sampleRate, format.channelCount) ?: return null
+        val target = bitPerfectFormat(dac.mixers.keys, bits, format.sampleRate, channelMask) ?: return null
         val mixer = dac.mixers.getValue(target)
-        return Plan(dac.device, mixer, target, mixer.format.channelMask, formatConfig.audioAttributes.platformAudioAttributes)
+        return Plan(dac.device, mixer, target, formatConfig.audioAttributes.platformAudioAttributes)
     }
 
     /** Makes [plan]'s mixer the preferred one, or none; false when the system refuses it. */
     @Synchronized
     private fun prefer(plan: Plan?): Boolean {
+        if (plan != null && (!wanted || plan.device.id != dac?.device?.id)) return false
         if (plan == preferred) return true
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return plan == null
         preferred?.let { old -> runCatching { audio.clearPreferredMixerAttributes(old.attributes, old.device) } }
@@ -177,7 +185,7 @@ internal class BitPerfectOutput(
         if (found?.device?.id == before?.device?.id) return
         dac = found
         dacName = found?.device?.productName?.toString()
-        active = null
+        publishActive(null)
         if (found != null && wanted) onDacArrived?.invoke()
     }
 
@@ -187,7 +195,7 @@ internal class BitPerfectOutput(
             for (m in audio.getSupportedMixerAttributes(device)) {
                 if (m.mixerBehavior != AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT) continue
                 val container = PcmContainer.of(m.format.encoding) ?: continue
-                putIfAbsent(MixerFormat(container, m.format.sampleRate, m.format.channelCount), m)
+                putIfAbsent(MixerFormat(container, m.format.sampleRate, m.format.channelMask), m)
             }
         }
         return if (mixers.isEmpty()) null else Dac(device, mixers)
@@ -199,18 +207,16 @@ internal class BitPerfectOutput(
         val device: AudioDeviceInfo,
         val mixer: AudioMixerAttributes,
         val format: MixerFormat,
-        val channelMask: Int,
         val attributes: android.media.AudioAttributes,
     ) {
         fun fits(config: OutputConfig) = config.encoding == C.ENCODING_PCM_FLOAT && !config.isOffload && !config.isTunneling &&
-            config.sampleRate == format.sampleRate && Integer.bitCount(config.channelMask) == format.channels
+            config.sampleRate == format.sampleRate && config.channelMask == format.channelMask
 
         /** The AudioTrack in the mixer's own format, buffering as long as the float one would. */
         fun trackConfig(config: OutputConfig): OutputConfig {
             val frames = config.bufferSize / (Float.SIZE_BYTES * format.channels)
             return config.buildUpon()
                 .setEncoding(format.container.encoding)
-                .setChannelMask(channelMask)
                 .setBufferSize(frames * format.container.bytes * format.channels)
                 .build()
         }
@@ -221,23 +227,33 @@ internal class BitPerfectOutput(
         ForwardingAudioOutput(output) {
         private var scratch: ByteBuffer = ByteBuffer.allocateDirect(0)
         private var converted: ByteBuffer? = null
+        private var silence: ByteBuffer = ByteBuffer.allocateDirect(0)
+        private var requestedVolume = 1f
+        private var direct = false
+        private val playback = Handler(requireNotNull(Looper.myLooper()))
         private val routeChanged = AudioRouting.OnRoutingChangedListener { updateRoute() }
 
         init {
-            track.addOnRoutingChangedListener(routeChanged, main)
+            track.addOnRoutingChangedListener(routeChanged, playback)
         }
 
         override fun play() {
             super.play()
-            main.post { updateRoute() }
+            updateRoute()
         }
 
         private fun updateRoute() {
             if (outputTrack !== track) return
-            active = plan.format.takeIf {
-                wanted && track.routedDevice?.id == plan.device.id &&
-                    audio.getPreferredMixerAttributes(plan.attributes, plan.device) == plan.mixer
-            }
+            direct = wanted && track.routedDevice?.id == plan.device.id &&
+                audio.getPreferredMixerAttributes(plan.attributes, plan.device) == plan.mixer
+            setVolume(requestedVolume)
+            val format = plan.format.takeIf { direct }
+            main.post { if (outputTrack === track) publishActive(format) }
+        }
+
+        override fun setVolume(volume: Float) {
+            requestedVolume = volume
+            super.setVolume(if (direct && volume > 0f) 1f else volume)
         }
 
         override fun flush() {
@@ -250,7 +266,7 @@ internal class BitPerfectOutput(
             if (outputTrack === track) {
                 outputTrack = null
                 prefer(null)
-                main.post { if (outputTrack == null) active = null }
+                main.post { if (outputTrack == null) publishActive(null) }
             }
             super.release()
         }
@@ -267,7 +283,17 @@ internal class BitPerfectOutput(
                 converted = buffer
             }
             val before = scratch.position() / container.bytes
-            val handled = super.write(scratch, encodedAccessUnitCount, presentationTimeUs)
+            val handled = if (requestedVolume == 0f) {
+                // The bit-perfect mixer ignores AudioTrack volume. Mute still advances playback.
+                val size = scratch.remaining()
+                if (silence.capacity() < size) silence = ByteBuffer.allocateDirect(size)
+                silence.clear().limit(size)
+                val done = super.write(silence, encodedAccessUnitCount, presentationTimeUs)
+                scratch.position(scratch.position() + silence.position())
+                done
+            } else {
+                super.write(scratch, encodedAccessUnitCount, presentationTimeUs)
+            }
             val samplesWritten = scratch.position() / container.bytes - before
             buffer.position(buffer.position() + samplesWritten * Float.SIZE_BYTES)
             if (handled) converted = null
@@ -276,7 +302,7 @@ internal class BitPerfectOutput(
 
         // A next track that needs another mixer, or none, gets an AudioTrack of its own.
         override fun canReuseAudioOutput(currentConfig: OutputConfig, newFormat: FormatConfig, newConfig: OutputConfig) =
-            super.canReuseAudioOutput(currentConfig, newFormat, newConfig) && planFor(newFormat) == plan
+            super.canReuseAudioOutput(currentConfig, newFormat, newConfig) && planFor(newFormat, newConfig.channelMask) == plan
     }
 }
 

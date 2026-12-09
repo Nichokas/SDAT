@@ -3,6 +3,7 @@ package com.nichokas.sdat.core
 import android.content.Context
 import android.media.MediaCodecList
 import android.media.MediaFormat
+import android.os.Build
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -110,7 +111,7 @@ class Preferences(
     /** Set through [Playback.setBitPerfect]. Keeps [dolbyAtmos] and [volumeNormalization] as chosen; playback leaves
      * both off while it is on. */
     var bitPerfect: Boolean
-        get() = bitPerfectOn.value
+        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && bitPerfectOn.value
         set(on) { bitPerfectOn.value = on; d.edit { putBoolean("bitPerfect", on) } }
     /** What every stream and cache lookup asks for; set through [Playback.setStreamingQuality], [Playback.setDolbyAtmos]
      * and [Playback.setBitPerfect]. */

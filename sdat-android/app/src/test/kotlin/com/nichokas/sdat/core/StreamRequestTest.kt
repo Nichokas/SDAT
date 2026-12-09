@@ -32,6 +32,14 @@ class StreamRequestTest {
         assertEquals(StreamRequest(Quality.HI_FI, atmos = false), prefs.streamRequest)
     }
 
+    @Config(sdk = [33])
+    @Test fun restoredBitPerfectDoesNotDisableAtmosOnAndroid13() {
+        preferences(atmosSupported = true).apply { dolbyAtmos = true; bitPerfect = true }
+        val restored = preferences(atmosSupported = true)
+        assertEquals(false, restored.bitPerfect)
+        assertEquals(StreamRequest(Quality.HI_FI, atmos = true), restored.streamRequest)
+    }
+
     @Test fun bitPerfectAsksForTheStereoMixAndKeepsTheAtmosChoice() {
         val prefs = preferences(atmosSupported = true).apply { dolbyAtmos = true; bitPerfect = true }
         assertEquals(StreamRequest(Quality.HI_FI, atmos = false), prefs.streamRequest)
