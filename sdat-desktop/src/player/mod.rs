@@ -17,8 +17,8 @@ pub mod statemachine;
 
 use anyhow::{anyhow, Result};
 use gst::prelude::*;
-use std::cell::{Cell, OnceCell};
-use std::rc::Rc;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -72,6 +72,42 @@ thread_local! {
     static AUTOPLAY_PENDING: Cell<bool> = const { Cell::new(false) };
     /// Invalidates an autoplay fetch even after a queued start or Stop has been handled.
     static PLAYBACK_REVISION: Cell<u64> = const { Cell::new(0) };
+    static PENDING_START: RefCell<Weak<PendingStart>> = const { RefCell::new(Weak::new()) };
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StartKind {
+    TrackLookup,
+    Handoff,
+}
+
+struct PendingStart {
+    kind: StartKind,
+    generation: u64,
+    revision: u64,
+    paused: u64,
+    requested: u64,
+}
+
+impl PendingStart {
+    fn register(kind: StartKind) -> Rc<Self> {
+        let start = Rc::new(Self {
+            kind,
+            generation: list_generation(),
+            revision: PLAYBACK_REVISION.with(Cell::get),
+            paused: pauses(),
+            requested: play_requests(),
+        });
+        PENDING_START.with(|pending| *pending.borrow_mut() = Rc::downgrade(&start));
+        start
+    }
+
+    fn still_applies(&self) -> bool {
+        self.generation == list_generation()
+            && self.revision == PLAYBACK_REVISION.with(Cell::get)
+            && self.paused == pauses()
+            && self.requested == play_requests()
+    }
 }
 
 /// Drops pending "play next" requests (e.g. when leaving a Listen Together
@@ -224,7 +260,16 @@ fn with<R>(f: impl FnOnce(&Player) -> R) -> Option<R> {
 }
 
 pub fn active_or_starting() -> bool {
-    with(|p| p.machine.active_or_starting()).unwrap_or(false)
+    with(|p| {
+        p.machine.active_or_starting()
+            || WAITING.with(Cell::get)
+            || AUTOPLAY_PENDING.with(Cell::get)
+            || PENDING_START.with(|pending| pending.borrow().upgrade()).is_some_and(|start| {
+                start.still_applies() && (start.kind == StartKind::TrackLookup || p.machine.paused_or_preparing())
+            })
+            || crate::live::guest_expects_playback()
+    })
+    .unwrap_or(false)
 }
 
 fn fire(t: Trigger) {
@@ -840,6 +885,7 @@ pub fn toggle_shuffle() {
 // ---------------------------------------------------------------- playback.go
 
 pub async fn play_track_id(track_id: &str) -> Result<()> {
+    let _pending = PendingStart::register(StartKind::TrackLookup);
     let id = track_id.to_string();
     let t = api::run(move || service::get_track(&id)).await?;
     play_track(t);
@@ -1241,12 +1287,10 @@ pub fn play_at(source: Option<PlaybackSource>, tracks: Vec<Track>, position: Dur
         drop_request();
         return Ok(());
     }
-    let generation = LIST_GENERATION.with(Cell::get);
-    let paused = PAUSES.with(Cell::get);
-    let requested = play_requests();
+    let pending = PendingStart::register(StartKind::Handoff);
     let gate = std::cell::RefCell::new(StartGate::default());
     playback_state_changed().on_lazy(move |ps| {
-        if LIST_GENERATION.with(Cell::get) != generation {
+        if list_generation() != pending.generation {
             drop_request();
             return crate::signals::UNSUBSCRIBE;
         }
@@ -1256,14 +1300,15 @@ pub fn play_at(source: Option<PlaybackSource>, tracks: Vec<Track>, position: Dur
                 // The pipeline may still be prerolling and refuse the seek.
                 let mut tries = 0;
                 let id = started.id().to_string();
+                let pending = Rc::clone(&pending);
                 glib::timeout_add_local(Duration::from_millis(100), move || {
                     tries += 1;
                     // Another list, track or start (a repeat-one restart too), or a pause
                     // (a send elsewhere, say) came since.
-                    if LIST_GENERATION.with(Cell::get) != generation
+                    if list_generation() != pending.generation
                         || current_track_id().as_deref() != Some(id.as_str())
-                        || PAUSES.with(Cell::get) != paused
-                        || play_requests() != requested
+                        || pauses() != pending.paused
+                        || play_requests() != pending.requested
                     {
                         return glib::ControlFlow::Break;
                     }
