@@ -231,6 +231,11 @@ fn exclusive_output_rejects_an_unsupported_sample_rate() {
     let message = message.expect("the pipeline should reject an unsupported rate");
     let gst::MessageView::Error(error) = message.view() else { panic!("the pipeline resampled to 44.1 kHz") };
     assert!(received.lock().unwrap().bytes.is_empty());
-    assert!(fallback(&playbin, Some(error)));
-    assert!(!fallback(&playbin, Some(error)));
+    assert!(exclusive_failed(&playbin, error));
+    assert!(fallback(&playbin));
+    apply(&playbin);
+    assert!(!fallback(&playbin));
+    restore_failed_fallback(&playbin);
+    apply(&playbin);
+    assert!(exclusive_failed(&playbin, error));
 }

@@ -36,6 +36,7 @@ struct Route {
 
 thread_local! {
     static ROUTE: RefCell<Route> = const { RefCell::new(Route { sink: None, soft_volume: true, native_audio: false }) };
+    static FALLBACK_TRIAL: RefCell<Option<(Route, BitPerfect)>> = const { RefCell::new(None) };
 }
 
 /// Element message posted when a stream's sample format differs from the one `pipewiresink` connected with.
@@ -43,6 +44,7 @@ const FORMAT_CHANGED: &str = "sdat-output-format-changed";
 
 /// Picks the sink for the `bit-perfect` setting; [`apply`] hands it to playbin.
 pub fn select(on: bool) {
+    FALLBACK_TRIAL.with(|t| t.borrow_mut().take());
     let (state, sink) = if on { bit_perfect_sink() } else { (BitPerfect::Off, None) };
     if state == BitPerfect::Unavailable {
         log::warn!("bit-perfect playback has no sink on this system; playing through the default output");
@@ -139,24 +141,38 @@ fn set_flag(playbin: &gst::Element, nick: &str, on: bool) {
     }
 }
 
-/// Retries on the default output once when an exclusive sink fails to open or negotiate native audio.
-pub fn fallback(playbin: &gst::Element, error: Option<&gst::message::Error>) -> bool {
+pub fn exclusive_failed(playbin: &gst::Element, error: &gst::message::Error) -> bool {
     let route = route_of(playbin);
     let Some(sink) = route.sink.as_ref() else { return false };
-    if !route.native_audio || pending(playbin) {
+    route.native_audio
+        && (error.src().is_some_and(|src| src == sink.upcast_ref::<gst::Object>() || src.has_as_ancestor(sink))
+            || error.debug().is_some_and(|debug| debug.contains("reason not-negotiated")))
+}
+
+/// Retries once on the selected replacement, or on the default output if exclusive is still selected.
+pub fn fallback(playbin: &gst::Element) -> bool {
+    let route = route_of(playbin);
+    if !route.native_audio {
         return false;
     }
-    if let Some(error) = error {
-        let from_sink = error.src().is_some_and(|src| src == sink.upcast_ref::<gst::Object>() || src.has_as_ancestor(sink));
-        let negotiation = error.debug().is_some_and(|debug| debug.contains("reason not-negotiated"));
-        if !from_sink && !negotiation {
-            return false;
-        }
+    if !pending(playbin) {
+        FALLBACK_TRIAL.with(|t| *t.borrow_mut() = Some((route, bit_perfect_changed().get())));
+        ROUTE.with(|r| *r.borrow_mut() = Route { sink: None, soft_volume: false, native_audio: false });
+        bit_perfect_changed().set(BitPerfect::Unavailable);
+        log::warn!("exclusive audio is unavailable; trying the default output");
     }
-    ROUTE.with(|r| *r.borrow_mut() = Route { sink: None, soft_volume: false, native_audio: false });
-    bit_perfect_changed().set(BitPerfect::Unavailable);
-    log::warn!("exclusive audio is unavailable; playing through the default output");
     true
+}
+
+/// A failure that reproduces on the default output is not evidence against the exclusive sink.
+pub fn restore_failed_fallback(playbin: &gst::Element) {
+    if route_of(playbin).native_audio || pending(playbin) {
+        return;
+    }
+    if let Some((route, state)) = FALLBACK_TRIAL.with(|t| t.borrow_mut().take()) {
+        ROUTE.with(|r| *r.borrow_mut() = route);
+        bit_perfect_changed().set(state);
+    }
 }
 
 /// pipewiresink keeps its stream, and the format and rate it connected with, until it goes to NULL; READY is not

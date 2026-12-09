@@ -1109,6 +1109,7 @@ fn reload_while_paused_tears_down_and_resumes_from_the_position() {
         assert_eq!(pb.state.get(), Some(gst::State::Ready));
         assert_eq!(m.target(&Trigger::Resume), Some(State::PlayingRetrying));
         assert_eq!(m.retry_position.get(), Some(Duration::ZERO));
+        assert!(m.paused_stream_needs_reload());
     })
     .unwrap();
 }
@@ -1159,6 +1160,26 @@ fn reload_after_a_paused_gapless_stream_start_keeps_the_promotion() {
         assert_eq!(GAPLESS_EVENTS.with(|e| e.borrow().clone()), ["arm:https://example.invalid/e", "promote:e"]);
         assert_eq!(m.retry_position.get(), Some(Duration::ZERO));
         on_playing_exit();
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_output_error_from_a_stopped_stream_cannot_restart_a_replacement() {
+    let ctx = glib::MainContext::new();
+    ctx.with_thread_default(|| {
+        let pb = Rc::new(Testbin::default());
+        let m = test_machine(&pb);
+        m.state.set(State::Playing);
+        let recovered = Rc::new(Cell::new(false));
+        let recovered_in_trigger = Rc::clone(&recovered);
+
+        m.fire(Trigger::Stop);
+        m.fire(Trigger::RecoverOutput(Box::new(move || recovered_in_trigger.set(true))));
+        while ctx.iteration(false) {}
+
+        assert!(!recovered.get());
+        assert_eq!(m.state.get(), State::Stopped);
     })
     .unwrap();
 }

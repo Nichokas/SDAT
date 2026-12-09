@@ -993,7 +993,9 @@ fn bit_perfect_row(pb: &gio::Settings) -> adw::SwitchRow {
 
 #[cfg(unix)]
 fn bit_perfect_subtitle(unavailable: bool) -> String {
-    if unavailable {
+    if unavailable && std::path::Path::new("/.flatpak-info").exists() {
+        tr("Native PipeWire output is unavailable in this Flatpak. Normalization and the volume slider are off, but the system may still resample")
+    } else if unavailable {
         tr("Install pipewire-gstreamer for untouched output. Until then normalization and the volume slider are off, but the system may still resample")
     } else {
         tr("Send tracks to your device untouched, at their own sample rate: turns off normalization and the volume slider. Set the system volume to 100% or use your DAC's volume")
