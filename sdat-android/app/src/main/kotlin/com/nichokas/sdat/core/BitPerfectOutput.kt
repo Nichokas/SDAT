@@ -229,31 +229,28 @@ internal class BitPerfectOutput(
         private var converted: ByteBuffer? = null
         private var silence: ByteBuffer = ByteBuffer.allocateDirect(0)
         private var requestedVolume = 1f
-        private var direct = false
-        private val playback = Handler(requireNotNull(Looper.myLooper()))
         private val routeChanged = AudioRouting.OnRoutingChangedListener { updateRoute() }
 
         init {
-            track.addOnRoutingChangedListener(routeChanged, playback)
+            track.addOnRoutingChangedListener(routeChanged, main)
         }
 
         override fun play() {
             super.play()
-            updateRoute()
+            main.post { updateRoute() }
         }
 
         private fun updateRoute() {
             if (outputTrack !== track) return
-            direct = wanted && track.routedDevice?.id == plan.device.id &&
+            val direct = wanted && track.routedDevice?.id == plan.device.id &&
                 audio.getPreferredMixerAttributes(plan.attributes, plan.device) == plan.mixer
-            setVolume(requestedVolume)
-            val format = plan.format.takeIf { direct }
-            main.post { if (outputTrack === track) publishActive(format) }
+            publishActive(plan.format.takeIf { direct })
         }
 
         override fun setVolume(volume: Float) {
             requestedVolume = volume
-            super.setVolume(if (direct && volume > 0f) 1f else volume)
+            // The USB mixer bypasses this gain, but Android can send the same track to the speaker.
+            super.setVolume(volume)
         }
 
         override fun flush() {
