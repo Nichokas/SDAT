@@ -11,7 +11,8 @@ depends=('dconf' 'glib-networking' 'glib2' 'glibc' 'graphene' 'gst-plugins-bad'
          'gstreamer' 'gtk4' 'hicolor-icon-theme' 'libadwaita' 'libgcc'
          'libsecret')
 optdepends=('gnome-keyring: Secret Service for storing TIDAL credentials'
-            'gst-libav: additional audio codecs')
+            'gst-libav: additional audio codecs'
+            'gst-plugin-pipewire: bit-perfect playback')
 provides=("sdat-desktop=$pkgver")
 conflicts=('sdat-desktop' 'tonearm')
 options=('!strip' '!debug')

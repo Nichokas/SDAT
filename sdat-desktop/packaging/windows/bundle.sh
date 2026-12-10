@@ -12,7 +12,8 @@ zip_file=dist/SDAT-windows-x86_64.zip
 # playbin3 -> playback; rgvolume, rglimiter -> replaygain (src/player/replaygain.rs);
 # DASH and HLS manifests -> adaptivedemux2 (dashdemux2, hlsdemux2; src/player/audio_cache.rs on_element_added);
 # https -> soup (souphttpsrc, which needs glib-networking); fMP4 -> isomp4; FLAC -> flac + audioparsers;
-# AAC -> audioparsers + faad; output -> autodetect + wasapi2 or directsound.
+# AAC -> audioparsers + faad; output -> autodetect + wasapi2 or directsound; bit-perfect -> wasapi2sink in exclusive
+# mode (src/player/output.rs).
 plugins=(
   coreelements typefindfunctions playback audioconvert audioresample volume
   audioparsers isomp4 flac replaygain soup autodetect directsound
@@ -20,7 +21,7 @@ plugins=(
 )
 checked_elements=(
   playbin3 decodebin3 filesrc souphttpsrc dashdemux2 hlsdemux2 qtdemux
-  flacparse flacdec aacparse faad rgvolume rglimiter audioconvert audioresample volume identity autoaudiosink
+  flacparse flacdec aacparse faad rgvolume rglimiter audioconvert audioresample volume identity autoaudiosink wasapi2sink
 )
 
 cargo build -p sdat-desktop --release --locked
@@ -103,6 +104,10 @@ rm dist/launch.log
 for e in "${checked_elements[@]}"; do
   timeout 120 "${clean[@]}" "$dist/bin/gst-inspect-1.0.exe" --exists "$e" || { echo "GStreamer element not found in the bundle: $e" >&2; exit 1; }
 done
+# Exclusive mode came to wasapi2sink in GStreamer 1.28; without it bit-perfect playback falls back to shared output.
+wasapi=$(timeout 120 "${clean[@]}" "$dist/bin/gst-inspect-1.0.exe" wasapi2sink)
+grep -q '^ *exclusive ' <<<"$wasapi" \
+  || { echo "wasapi2sink in the bundle has no exclusive mode" >&2; exit 1; }
 # TLS through glib-networking's gio module, the one thing a plain element check cannot show.
 # Three tries, so a network blip on the runner does not fail the build.
 for try in 1 2 3; do

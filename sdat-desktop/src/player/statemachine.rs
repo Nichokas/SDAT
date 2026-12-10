@@ -275,7 +275,7 @@ async fn fetch_track_manifest(track_id: &str) -> Result<TrackManifest> {
 fn cancels_gapless(t: &Trigger) -> bool {
     matches!(
         t,
-        Trigger::Stop | Trigger::PlayTrack(..) | Trigger::PlayTrackId(..) | Trigger::Error(_) | Trigger::TokenExpired
+        Trigger::Stop | Trigger::PlayTrack(..) | Trigger::PlayTrackId(..) | Trigger::Error(_) | Trigger::TokenExpired | Trigger::Reload(_) | Trigger::RecoverOutput(_)
     )
 }
 
@@ -288,7 +288,7 @@ fn enqueue_playbin(playbin: &dyn Playbin, manifest: &TrackManifest, volume: f64)
 
 async fn fetch_and_enqueue_track(playbin: &dyn Playbin, track_id: &str) -> Result<TrackManifest> {
     let manifest = fetch_track_manifest(track_id).await?;
-    enqueue_playbin(playbin, &manifest, settings::volume())?;
+    enqueue_playbin(playbin, &manifest, super::output::volume())?;
     super::replaygain::set_current(Some(&manifest));
     Ok(manifest)
 }
@@ -359,6 +359,8 @@ pub enum Trigger {
     Deferred(Box<dyn FnOnce()>),
     /// Runs once the triggers queued before it were handled, even when a Stop waits behind it: cleanup, not a start.
     AfterStop(Box<dyn FnOnce()>),
+    /// Like a deferred action, but tied to this stream and discarded when it is torn down.
+    RecoverOutput(Box<dyn FnOnce()>),
     /// Reports a playback error (track id, message) once the deferred
     /// next / previous queued before it turned out to start nothing.
     ReportError(Option<String>, String),
@@ -369,6 +371,7 @@ pub enum Trigger {
     /// next URI has been enqueued (or enqueuing failed or was canceled).
     GaplessHint(Option<GaplessToken>),
     TokenExpired,
+    Reload(Option<Duration>),
     /// A playback error other than an expired token, with its message.
     Error(String),
     /// The stream started (`true`) or finished (`false`) buffering.
@@ -384,12 +387,14 @@ impl std::fmt::Debug for Trigger {
             Trigger::PlayTrack(..) => "TRIGGER_PLAY_TRACK",
             Trigger::Deferred(_) => "deferred",
             Trigger::AfterStop(_) => "after-stop",
+            Trigger::RecoverOutput(_) => "recover-output",
             Trigger::ReportError(..) => "report-error",
             Trigger::Pause => "TRIGGER_PAUSE",
             Trigger::Resume => "TRIGGER_RESUME",
             Trigger::Stop => "TRIGGER_STOP",
             Trigger::GaplessHint(_) => "TRIGGER_GAPLESS_HINT",
             Trigger::TokenExpired => "TRIGGER_TOKEN_EXPIRED",
+            Trigger::Reload(_) => "reload",
             Trigger::Error(_) => "error",
             Trigger::Buffering(_) => "buffering",
             Trigger::StreamStart => "stream-start",
@@ -606,6 +611,15 @@ impl Machine {
         self.retry_streamed.set(true);
     }
 
+    /// Reloads the current track through a torn-down pipeline so an output change takes effect.
+    pub fn reload(self: &Rc<Self>, position: Option<Duration>) {
+        self.fire(Trigger::Reload(position));
+    }
+
+    pub fn paused_stream_needs_reload(&self) -> bool {
+        self.state.get() == State::Paused && self.reload_on_resume.get()
+    }
+
     /// Whether the machine is stopped and nothing is about to start playback.
     pub fn stopped_without_pending_start(&self) -> bool {
         self.state.get() == State::Stopped && !self.start_pending()
@@ -664,6 +678,15 @@ impl Machine {
 
     async fn handle(self: &Rc<Self>, t: Trigger) {
         let t = match t {
+            Trigger::Reload(position) => {
+                if self.has_queued_stop_or_start() || !matches!(self.state.get(), State::Playing | State::PlayingGapless | State::Paused) {
+                    return;
+                }
+                if position.is_some() {
+                    self.retry_position.set(position);
+                }
+                Trigger::TokenExpired
+            }
             Trigger::Resume if self.state.get() == State::Stopped => {
                 if !self.stopped_after_failed_start.get() || self.has_queued_stop_or_start() {
                     return;
@@ -679,7 +702,7 @@ impl Machine {
             action();
             return;
         }
-        if let Trigger::Deferred(action) = t {
+        if let Trigger::Deferred(action) | Trigger::RecoverOutput(action) = t {
             // A Stop pressed after it wins; don't take a track for nothing.
             if self.has_queued_stop() {
                 return;
@@ -899,7 +922,7 @@ impl Machine {
                     if cancelled(&done) {
                         return Ok(false);
                     }
-                    self.arm_gapless(manifest, settings::volume())
+                    self.arm_gapless(manifest, super::output::volume())
                 }
                 .await;
                 if let Err(e) = &r {
@@ -1032,6 +1055,7 @@ impl Machine {
                 Trigger::Error(_)
                     | Trigger::Buffering(_)
                     | Trigger::TokenExpired
+                    | Trigger::RecoverOutput(_)
                     | Trigger::StreamStart
                     | Trigger::Eos
                     | Trigger::GaplessHint(_)

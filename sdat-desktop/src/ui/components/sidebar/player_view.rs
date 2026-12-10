@@ -198,6 +198,11 @@ fn action_row() -> gtk::Box {
     let volume = gtk::MenuButton::new().tooltip(&tr("Volume")).class("flat");
     volume.set_popover(Some(&volume_popover()));
     volume.set_icon_name("speakers-symbolic");
+    on_state(player::output::bit_perfect_changed(), &volume, |v, s| {
+        let off = *s == player::output::BitPerfect::Off;
+        v.set_sensitive(off);
+        v.set_tooltip_text(Some(&if off { tr("Volume") } else { tr("Bit-perfect playback is on: use the system or DAC volume") }));
+    });
     let album = gtk::Button::from_icon_name("cd-symbolic").tooltip(&tr("Navigate to Album")).class("flat");
     sensitive_if_loaded(&album);
     album.connect_clicked(|_| {

@@ -82,6 +82,11 @@
             <summary>Replay Gain Mode</summary>
             <description>When to apply album or track replay gain</description>
         </key>
+        <key name="bit-perfect" type="b">
+            <default>false</default>
+            <summary>Bit-perfect playback</summary>
+            <description>Send the decoded samples to the device untouched: no normalization, unity volume, and an output that plays each track at its own sample rate where the system allows it</description>
+        </key>
      </schema>
 
 	<!-- Performance Settings -->

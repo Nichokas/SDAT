@@ -9,6 +9,7 @@ pub mod mpris;
 pub mod smtc;
 pub mod play_next;
 pub use tonearm_core::playqueue;
+pub mod output;
 pub mod quality;
 pub mod replaygain;
 mod gapless_gate;
@@ -218,13 +219,44 @@ pub fn remove_from_user_queue(index: usize) -> tonearm_core::error::CoreResult<(
 
 struct GuardedPlaybin {
     element: gst::Element,
+    route: output::AppliedRoute,
     gate: Arc<GaplessGate>,
+}
+
+fn torn_down(state: gst::State) -> bool {
+    matches!(state, gst::State::Null | gst::State::Ready)
 }
 
 impl statemachine::Playbin for GuardedPlaybin {
     fn set_state(&self, state: gst::State) -> Result<()> {
-        let _guard = matches!(state, gst::State::Ready | gst::State::Null).then(|| self.gate.enter_blocking_op());
-        statemachine::Playbin::set_state(&self.element, state)
+        let state = if state == gst::State::Ready
+            && (self.route.needs_null_between_streams() || self.route.pending())
+        {
+            gst::State::Null
+        } else {
+            state
+        };
+        let _guard = torn_down(state).then(|| self.gate.enter_blocking_op());
+        if let Err(err) = statemachine::Playbin::set_state(&self.element, state) {
+            if torn_down(state) || !self.route.fallback() {
+                return Err(err);
+            }
+            let _fallback_guard = self.gate.enter_blocking_op();
+            let uri = self.element.property::<Option<String>>("uri");
+            statemachine::Playbin::set_state(&self.element, gst::State::Null)?;
+            statemachine::Playbin::flush_bus(&self.element);
+            self.route.apply(&self.element);
+            self.element.set_property("uri", &uri);
+            if let Err(err) = statemachine::Playbin::set_state(&self.element, state) {
+                self.route.restore_failed_fallback();
+                return Err(err);
+            }
+        }
+        // A sink selected while the pipeline was running is taken now; playbin refuses it in PAUSED and PLAYING.
+        if torn_down(state) {
+            self.route.apply(&self.element);
+        }
+        Ok(())
     }
 
     fn query_duration(&self) -> Option<Duration> {
@@ -318,7 +350,7 @@ pub fn init() -> Result<()> {
     gst::init()?;
     let playbin = gst::ElementFactory::make("playbin3").build().map_err(|e| anyhow!("playbin3 unavailable: {e}"))?;
     let gate = Arc::new(GaplessGate::new());
-    let guarded = Rc::new(GuardedPlaybin { element: playbin.clone(), gate: Arc::clone(&gate) });
+    let guarded = Rc::new(GuardedPlaybin { element: playbin.clone(), route: output::AppliedRoute::default(), gate: Arc::clone(&gate) });
 
     let pb: Rc<dyn statemachine::Playbin> = Rc::clone(&guarded) as Rc<dyn statemachine::Playbin>;
     let machine = Machine::with_gate(
@@ -386,11 +418,11 @@ pub fn init() -> Result<()> {
     }
 
     replaygain::init(&playbin)?;
-    playbin.set_property("volume", settings::volume());
 
     PLAYER.with(|p| {
         let _ = p.set(Player { playbin: guarded, machine, _bus_watch: bus_watch });
     });
+    settings::connect_changed(&settings::playback(), settings::BIT_PERFECT, |_| on_bit_perfect_changed());
 
     track_changed().on(|ev| {
         if let Some(ev) = ev
@@ -416,29 +448,59 @@ fn on_bus_message(msg: &gst::Message) {
     use gst::MessageView;
     match msg.view() {
         MessageView::Error(err) => {
-            let e = err.error();
-            if let Some(id) = cached_copy_failed() {
-                fire_uncounted(Trigger::Deferred(Box::new(move || stream_after_cached_copy_failed(&id))));
+            if playbin().is_some_and(|p| p.route.exclusive_failed(err)) {
+                fire_uncounted(Trigger::RecoverOutput(Box::new(|| {
+                    if let Some(id) = current_track_id()
+                        && with(|p| !p.machine.has_queued_stop_or_start() && p.playbin.route.fallback()).unwrap_or(false)
+                    {
+                        restart_failed_stream(&id);
+                    }
+                })));
                 return;
             }
+            if let Some(id) = cached_copy_failed() {
+                fire_uncounted(Trigger::Deferred(Box::new(move || restart_failed_stream(&id))));
+                return;
+            }
+            let e = err.error();
             if e.matches(gst::ResourceError::NotAuthorized) || e.matches(gst::ResourceError::NotFound) {
                 log::warn!("playback token expired, restarting playback session");
                 fire(Trigger::TokenExpired);
                 return;
             }
             log::error!("playback failed: {} (debug: {:?})", e, err.debug());
+            if let Some(p) = playbin() {
+                p.route.restore_failed_fallback();
+            }
             fire(Trigger::Error(e.to_string()));
+        }
+        MessageView::AsyncDone(_) => {
+            if let Some(p) = playbin()
+                && msg.src().is_some_and(|src| src == p.element.upcast_ref::<gst::Object>())
+            {
+                p.route.fallback_prerolled();
+            }
         }
         MessageView::Buffering(b) => fire(Trigger::Buffering(b.percent() < 100)),
         MessageView::Tag(t) => quality::on_tags_received(&t.tags()),
-        MessageView::StreamStart(_) => fire(Trigger::StreamStart),
+        MessageView::StreamStart(_) => {
+            fire(Trigger::StreamStart);
+            // A toggle during preparation cannot tear down the pipeline until this stream starts.
+            if playbin().is_some_and(|p| p.route.pending()) {
+                with(|p| p.machine.reload(None));
+            }
+        }
+        // Posted after this stream's StreamStart, so the restart plays the new track.
+        MessageView::Element(e) if output::is_format_change(e) => {
+            with(|p| p.machine.reload(Some(Duration::ZERO)));
+        }
         MessageView::Eos(_) => fire(Trigger::Eos),
         _ => {}
     }
 }
 
 // A track that has not started yet goes to Stopped on TokenExpired, so it is started again instead.
-fn stream_after_cached_copy_failed(id: &str) {
+fn restart_failed_stream(id: &str) {
     // A start asked for after the error replaces the failed track; recovering it first would reload the old one. A
     // queued Next or Previous may find no track, so it does not count.
     if with(|p| p.machine.has_queued_stop_or_start()).unwrap_or(false) {
@@ -447,19 +509,11 @@ fn stream_after_cached_copy_failed(id: &str) {
     let current = track_changed().with(|t| t.as_ref().map(|e| e.track.clone()));
     match current {
         Some(t) if t.id() == id && with(|p| p.machine.preparing()).unwrap_or(false) => {
-            // The new start drops the pause, so it loads paused and takes the pause again, as `play_at` starts.
             let paused = with(|p| p.machine.preparing_paused()).unwrap_or(false);
-            if paused {
-                statemachine::start_paused(id);
-            }
-            // Its start already went into the history.
-            fire_uncounted(Trigger::PlayTrack(t, true));
-            if paused {
-                fire(Trigger::Pause);
-            }
+            restart_track(t, paused);
         }
         Some(t) if t.id() == id => {
-            // A retry that failed again would stop, but this one streams now.
+            // The retry can run again with the replacement source or output.
             if with(|p| p.machine.retrying()).unwrap_or(false) {
                 with(|p| p.machine.retry_once_more());
             }
@@ -473,12 +527,40 @@ fn stream_after_cached_copy_failed(id: &str) {
     }
 }
 
+fn restart_track(track: Track, paused: bool) {
+    if paused {
+        statemachine::start_paused(track.id());
+    }
+    fire_uncounted(Trigger::PlayTrack(track, true));
+    if paused {
+        fire(Trigger::Pause);
+    }
+}
+
 fn cached_copy_failed() -> Option<String> {
     let uri = playbin().and_then(|p| p.element.property::<Option<String>>("current-uri"))?;
     audio_cache::drop_failed_copy(&uri)
 }
 
+/// Applies the `bit-perfect` setting: filter and volume at once, the sink by reloading the track if it plays.
+fn on_bit_perfect_changed() {
+    output::select(settings::bit_perfect());
+    let Some(p) = playbin() else { return };
+    p.element.set_property("volume", output::volume());
+    // Not while a start is taking the pipeline up: its sink comes at the next teardown.
+    let (_, current, pending) = p.element.state(gst::ClockTime::ZERO);
+    if torn_down(current) && pending == gst::State::VoidPending {
+        p.route.apply(&p.element);
+    } else if p.route.pending() {
+        with(|p| p.machine.reload(None));
+    }
+}
+
 fn on_volume_change(v: f64) {
+    // Unity gain while bit-perfect is not the user's volume.
+    if settings::bit_perfect() {
+        return;
+    }
     #[expect(clippy::float_cmp, reason = "exact echo of a value we published ourselves")]
     let unchanged = v == volume_changed().get();
     if unchanged {
@@ -846,6 +928,9 @@ fn seek_on(playbin: &dyn statemachine::Playbin, position: Duration, precise: boo
 }
 
 pub fn set_volume(volume: f64) {
+    if settings::bit_perfect() {
+        return;
+    }
     let volume = if volume < 0.0 { 0.0 } else { volume };
     if volume > 1.0 {
         log::warn!("Volume is higher than 1. This will cause overdrive to the speakers.");
@@ -1316,7 +1401,6 @@ pub fn play_at(source: Option<PlaybackSource>, tracks: Vec<Track>, position: Dur
                 let id = started.id().to_string();
                 let pending = Rc::clone(&pending);
                 glib::timeout_add_local(Duration::from_millis(100), move || {
-                    tries += 1;
                     // Another list, track or start (a repeat-one restart too), or a pause
                     // (a send elsewhere, say) came since.
                     if list_generation() != pending.generation
@@ -1326,6 +1410,17 @@ pub fn play_at(source: Option<PlaybackSource>, tracks: Vec<Track>, position: Dur
                     {
                         return glib::ControlFlow::Break;
                     }
+                    if with(|p| p.machine.start_pending()).unwrap_or(false) || playback_state_changed().get().loading {
+                        return glib::ControlFlow::Continue;
+                    }
+                    if with(|p| p.machine.paused_stream_needs_reload()).unwrap_or(false)
+                        && let Some(track) = track_changed().with(|t| t.as_ref().map(|event| event.track.clone()))
+                    {
+                        // Preroll the replacement before seeking so the beginning is never heard.
+                        restart_track(track, true);
+                        return glib::ControlFlow::Continue;
+                    }
+                    tries += 1;
                     let seeked = try_seek(position, true);
                     if seeked || tries >= 20 {
                         // Unseekable: playing from the start beats not playing.
