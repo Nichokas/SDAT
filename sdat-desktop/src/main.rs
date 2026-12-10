@@ -21,6 +21,8 @@ mod secrets;
 mod service;
 mod migrate;
 mod settings;
+#[cfg(unix)]
+mod tray;
 mod ui;
 
 use tonearm_core::{country, i18n, model, signals, state};
@@ -62,13 +64,19 @@ fn on_activate(app: &adw::Application) {
     }
     let window = ui::window::new_window(app);
     window.present();
-    window.connect_close_request(|w| {
-        // Only run in background if a track is loaded, so MPRIS can bring it back.
-        if settings::should_run_in_background() && player::track_changed().get().is_some() {
+    #[cfg(unix)]
+    let tray_available = tray::install(&window);
+    window.connect_close_request(move |w| {
+        if !settings::should_run_in_background() || !player::active_or_starting() {
+            return glib::Propagation::Proceed;
+        }
+        #[cfg(unix)]
+        if tray_available.get() {
             w.set_visible(false);
             return glib::Propagation::Stop;
         }
-        glib::Propagation::Proceed
+        w.minimize();
+        glib::Propagation::Stop
     });
     if let Some(err) = secrets::healthcheck() {
         log::error!("Secret service health check failed title={} fatal={}", err.title, err.fatal);

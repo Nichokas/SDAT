@@ -510,16 +510,51 @@ fn paused_start_reports_buffering() {
         let pb = Rc::new(Testbin::default());
         let m = test_machine(&pb);
         m.state.set(State::Preparing);
+        assert!(m.active_or_starting());
         m.fire(Trigger::Pause);
+        assert!(!m.active_or_starting());
         m.fire(Trigger::Buffering(true));
+        while ctx.iteration(false) {}
+        assert_eq!(m.state.get(), State::Preparing);
+        assert!(!m.active_or_starting());
         m.fire(Trigger::StreamStart);
         while ctx.iteration(false) {}
         assert_eq!(m.state.get(), State::Paused);
+        assert!(!m.active_or_starting());
         assert!(playback_state_changed().get().buffering);
         m.fire(Trigger::Buffering(false));
         while ctx.iteration(false) {}
         assert!(!playback_state_changed().get().buffering);
         assert_eq!(pb.state.get(), Some(gst::State::Paused));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_queued_track_start_counts_until_cancelled() {
+    let ctx = glib::MainContext::new();
+    ctx.with_thread_default(|| {
+        let m = test_machine(&Rc::new(Testbin::default()));
+        assert!(!m.active_or_starting());
+        m.fire(Trigger::PlayTrack(Track::default(), false));
+        assert!(m.active_or_starting());
+        m.fire(Trigger::Stop);
+        assert!(!m.active_or_starting());
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_queued_resume_does_not_undo_a_stop() {
+    let ctx = glib::MainContext::new();
+    ctx.with_thread_default(|| {
+        let m = test_machine(&Rc::new(Testbin::default()));
+        m.state.set(State::Playing);
+        m.fire(Trigger::Stop);
+        m.fire(Trigger::Resume);
+        assert!(!m.active_or_starting());
+        while ctx.iteration(false) {}
+        assert_eq!(m.state.get(), State::Stopped);
     })
     .unwrap();
 }
@@ -641,6 +676,33 @@ fn token_expired_while_paused_reloads_on_resume() {
         assert_eq!(pb.state.get(), Some(gst::State::Ready));
         assert!(ERRORS.with(|v| v.borrow().is_empty()));
         assert_eq!(m.target(&Trigger::Resume), Some(State::PlayingRetrying));
+    })
+    .unwrap();
+}
+
+#[test]
+fn resume_counts_as_active_while_the_published_state_is_still_paused() {
+    let ctx = glib::MainContext::new();
+    ctx.with_thread_default(|| {
+        let pb = Rc::new(Testbin { state_error: Some("retry failed"), ..Default::default() });
+        let m = test_machine(&pb);
+        m.state.set(State::Paused);
+        m.reload_on_resume.set(true);
+        m.buffering.set(true);
+        playback_state_changed().set(PlaybackState { status: PlaybackStatus::Paused, buffering: true, ..Default::default() });
+        assert!(!m.active_or_starting());
+
+        let observed = Rc::new(Cell::new(None));
+        let listener_result = Rc::clone(&observed);
+        let machine = Rc::clone(&m);
+        playback_state_changed().on_lazy(move |state| {
+            listener_result.set(Some((state.status, machine.active_or_starting())));
+            UNSUBSCRIBE
+        });
+        ctx.block_on(m.handle(Trigger::Resume));
+
+        assert_eq!(observed.get(), Some((PlaybackStatus::Paused, true)));
+        assert!(!m.active_or_starting());
     })
     .unwrap();
 }

@@ -576,6 +576,31 @@ impl Machine {
         self.state.get() == State::PlayingRetrying
     }
 
+    pub fn active_or_starting(&self) -> bool {
+        let mut state = self.state.get();
+        if state == State::Preparing && self.pause_on_start.get() {
+            state = State::Paused;
+        }
+        let mut resume_failed_start = self.stopped_after_failed_start.get();
+        for trigger in self.queue.borrow().iter() {
+            match trigger {
+                Trigger::Stop => {
+                    state = State::Stopped;
+                    resume_failed_start = false;
+                }
+                Trigger::Pause if state != State::Stopped => state = State::Paused,
+                Trigger::PlayTrack(..) | Trigger::PlayTrackId(..) => state = State::Preparing,
+                Trigger::Resume if state != State::Stopped || resume_failed_start => state = State::Playing,
+                _ => {}
+            }
+        }
+        state.is_playing() || state == State::Preparing
+    }
+
+    pub fn paused_or_preparing(&self) -> bool {
+        matches!(self.state.get(), State::Paused | State::Preparing)
+    }
+
     /// The next `TokenExpired` of this retry reloads it once more instead of stopping.
     pub fn retry_once_more(&self) {
         self.retry_streamed.set(true);

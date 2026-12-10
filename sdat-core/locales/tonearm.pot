@@ -127,10 +127,6 @@ msgstr ""
 msgid "Allow Tonearm to retain recently loaded images in memory to improve performance and reduce network traffic (estimated 50 MiB limit)"
 msgstr ""
 
-#: internal/ui/window_preferences.go:24
-msgid "Allow Tonearm to run in the background by hiding the player window instead of quitting the application"
-msgstr ""
-
 #: internal/ui/window_preferences.go:167
 msgid "Allow Tonearm to send scrobbling data to Last.fm"
 msgstr ""
@@ -406,6 +402,10 @@ msgstr ""
 msgid "Internal Error"
 msgstr ""
 
+#: sdat-desktop/src/ui/window.rs:1038
+msgid "Keep playing when the window is closed"
+msgstr ""
+
 #: internal/ui/window_shortcuts.go:15
 #: internal/ui/window_sidebar.go:33
 msgid "Keyboard Shortcuts"
@@ -618,6 +618,10 @@ msgstr ""
 
 #: internal/ui/routes/feed.go:87
 msgid "Older"
+msgstr ""
+
+#: sdat-desktop/src/tray.rs:65
+msgid "Open SDAT"
 msgstr ""
 
 #: internal/ui/components/linking/linking.go:79

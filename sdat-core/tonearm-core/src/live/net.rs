@@ -783,6 +783,10 @@ impl LiveGuest {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).target(mono_now_ns(), latency_ms)
     }
 
+    pub fn expected_playing_track(&self, latency_ms: i64) -> Option<String> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).expected_playing_track(mono_now_ns(), latency_ms)
+    }
+
     pub fn correction(&self, latency_ms: i64, actual_ms: i64) -> Correction {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).correction(mono_now_ns(), latency_ms, actual_ms)
     }

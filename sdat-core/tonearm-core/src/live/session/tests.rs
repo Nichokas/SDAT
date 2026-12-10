@@ -262,6 +262,27 @@ fn reconnect_catches_up_and_recalibrates() {
 }
 
 #[test]
+fn reconnect_preserves_playback_intent_without_a_timing_target() {
+    for playing in [false, true] {
+        let mut w = World::new(0, MS);
+        w.host.queue_op(OpKind::Replace { items: items(1) }).unwrap();
+        w.host.set_playback(Some("i0".into()), Some("t0".into()), 0, playing, 0);
+        w.join(0);
+        for i in 1..12 {
+            w.guest_tick(i * 200 * MS);
+        }
+        assert!(w.guest.target(3 * S, 0).is_some());
+
+        w.host.peer_disconnected("g");
+        let reconnect = w.guest.on_reconnect(4 * S);
+        w.send_guest(reconnect, 4 * S);
+
+        assert!(w.guest.target(4 * S, 0).is_none());
+        assert_eq!(w.guest.expected_playing_track(4 * S, 0).as_deref(), playing.then_some("t0"));
+    }
+}
+
+#[test]
 fn host_restart_new_epoch_replaces_state() {
     let mut w = World::new(0, MS);
     w.host.set_playback(Some("old".into()), None, 0, true, S);

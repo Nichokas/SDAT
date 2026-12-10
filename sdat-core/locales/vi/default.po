@@ -93,13 +93,6 @@ msgid ""
 "performance and reduce network traffic (estimated 50 MiB limit)"
 msgstr ""
 
-msgid ""
-"Allow SDAT to run in the background by hiding the player window instead "
-"of quitting the application"
-msgstr ""
-"Cho phép SDAT chạy dưới nền bằng cách ẩn cửa sổ trình phát thay vì thoát "
-"ứng dụng"
-
 msgid "Allow SDAT to send scrobbling data to Last.fm"
 msgstr ""
 
@@ -301,6 +294,9 @@ msgstr ""
 msgid "Internal Error"
 msgstr ""
 
+msgid "Keep playing when the window is closed"
+msgstr "Tiếp tục phát khi đóng cửa sổ"
+
 msgid "Keyboard Shortcuts"
 msgstr ""
 
@@ -447,6 +443,9 @@ msgstr ""
 
 msgid "Older"
 msgstr ""
+
+msgid "Open SDAT"
+msgstr "Mở SDAT"
 
 msgid "Open TIDAL Page"
 msgstr ""

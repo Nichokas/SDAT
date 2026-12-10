@@ -103,13 +103,6 @@ msgstr ""
 "d'améliorer la performance et réduire le trafic réseau (limite estimée à 50 "
 "MiB)"
 
-msgid ""
-"Allow SDAT to run in the background by hiding the player window instead "
-"of quitting the application"
-msgstr ""
-"Autoriser SDAT à s'executer en arrière-plan en cachant le lecteur au lieu "
-"de quitter l'application"
-
 msgid "Allow SDAT to send scrobbling data to Last.fm"
 msgstr "Autoriser SDAT à envoyer des données de scrobbling à Last.fm"
 
@@ -323,6 +316,9 @@ msgstr "Images"
 msgid "Internal Error"
 msgstr "Erreur interne"
 
+msgid "Keep playing when the window is closed"
+msgstr "Continuer la lecture à la fermeture de la fenêtre"
+
 msgid "Keyboard Shortcuts"
 msgstr "Raccourcis claviers"
 
@@ -477,6 +473,9 @@ msgstr "Non trouvé"
 
 msgid "Older"
 msgstr "Plus vieux"
+
+msgid "Open SDAT"
+msgstr "Ouvrir SDAT"
 
 msgid "Open TIDAL Page"
 msgstr "Ouvrir dans TIDAL"

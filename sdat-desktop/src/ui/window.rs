@@ -1035,7 +1035,7 @@ fn present_preferences(window: &adw::ApplicationWindow) {
                 &tr("Configure the behaviour of SDAT when running in the background"),
                 &[switch_row(
                     &tr("Allow Background Activity"),
-                    &tr("Allow SDAT to run in the background by hiding the player window instead of quitting the application"),
+                    &tr("Keep playing when the window is closed"),
                     &gen_s,
                     "allow-running-in-background",
                 )

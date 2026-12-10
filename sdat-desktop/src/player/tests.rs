@@ -1,6 +1,41 @@
-use std::cell::RefCell;
-
 use super::*;
+
+#[test]
+fn a_finished_lookup_does_not_cancel_another_pending_lookup() {
+    let first = PendingStart::register(StartKind::TrackLookup);
+    drop(PendingStart::register(StartKind::TrackLookup));
+    assert!(PendingStart::any_expected(false));
+    stop();
+    assert!(!PendingStart::any_expected(false));
+    drop(first);
+}
+
+#[test]
+fn a_handoff_can_retry_its_stream_until_the_user_pauses() {
+    let pending = PendingStart::register(StartKind::Handoff);
+    fire_uncounted(Trigger::PlayTrack(Track::default(), true));
+    assert!(PendingStart::any_expected(true));
+    assert!(!PendingStart::any_expected(false));
+    pause();
+    assert!(!PendingStart::any_expected(true));
+    drop(pending);
+}
+
+#[test]
+fn pausing_cancels_automatic_starts_without_cancelling_the_page_fetch() {
+    let revision = PLAYBACK_REVISION.get();
+    WAITING.set(true);
+    AUTOPLAY_PENDING.set(true);
+    FEEDING.set(true);
+
+    pause();
+
+    assert!(!WAITING.get());
+    assert!(!AUTOPLAY_PENDING.get());
+    assert_ne!(PLAYBACK_REVISION.get(), revision);
+    assert!(FEEDING.get());
+    FEEDING.set(false);
+}
 
 fn track(id: &str, item: Option<&str>) -> Track {
     let mut track = Track::default();

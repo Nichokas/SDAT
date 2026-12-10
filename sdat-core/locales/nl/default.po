@@ -125,10 +125,6 @@ msgstr ""
 msgid "Allow SDAT to retain recently loaded images in memory to improve performance and reduce network traffic (estimated 50 MiB limit)"
 msgstr ""
 
-#: internal/ui/window_preferences.go:24
-msgid "Allow SDAT to run in the background by hiding the player window instead of quitting the application"
-msgstr ""
-
 #: internal/ui/window_preferences.go:167
 msgid "Allow SDAT to send scrobbling data to Last.fm"
 msgstr ""
@@ -418,6 +414,9 @@ msgstr "Afbeeldingen"
 msgid "Internal Error"
 msgstr "Interne foutmelding"
 
+msgid "Keep playing when the window is closed"
+msgstr "Doorgaan met afspelen na het sluiten van het venster"
+
 #: internal/ui/window_shortcuts.go:15
 #: internal/ui/window_sidebar.go:33
 #, fuzzy
@@ -639,6 +638,9 @@ msgstr "Niet Gevonden"
 #: internal/ui/routes/feed.go:87
 msgid "Older"
 msgstr "Ouder"
+
+msgid "Open SDAT"
+msgstr "SDAT openen"
 
 #: internal/ui/components/linking/linking.go:79
 msgid "Open TIDAL Page"

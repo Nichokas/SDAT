@@ -17,8 +17,8 @@ pub mod statemachine;
 
 use anyhow::{anyhow, Result};
 use gst::prelude::*;
-use std::cell::{Cell, OnceCell};
-use std::rc::Rc;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -70,8 +70,52 @@ thread_local! {
     static QUEUE_GENERATION: Cell<u64> = const { Cell::new(0) };
     /// Set while end-of-queue autoplay is fetching a radio mix.
     static AUTOPLAY_PENDING: Cell<bool> = const { Cell::new(false) };
-    /// Invalidates an autoplay fetch even after a queued start or Stop has been handled.
+    /// Invalidates an autoplay fetch even after a queued playback command has been handled.
     static PLAYBACK_REVISION: Cell<u64> = const { Cell::new(0) };
+    static PENDING_STARTS: RefCell<Vec<Weak<PendingStart>>> = const { RefCell::new(Vec::new()) };
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StartKind {
+    TrackLookup,
+    Handoff,
+}
+
+struct PendingStart {
+    kind: StartKind,
+    generation: u64,
+    paused: u64,
+    requested: u64,
+}
+
+impl PendingStart {
+    fn register(kind: StartKind) -> Rc<Self> {
+        let start = Rc::new(Self {
+            kind,
+            generation: list_generation(),
+            paused: pauses(),
+            requested: play_requests(),
+        });
+        PENDING_STARTS.with_borrow_mut(|pending| {
+            pending.retain(|start| start.strong_count() != 0);
+            pending.push(Rc::downgrade(&start));
+        });
+        start
+    }
+
+    fn still_applies(&self) -> bool {
+        self.generation == list_generation()
+            && self.paused == pauses()
+            && self.requested == play_requests()
+    }
+
+    fn any_expected(handoff_can_start: bool) -> bool {
+        PENDING_STARTS.with_borrow(|pending| {
+            pending.iter().filter_map(Weak::upgrade).any(|start| {
+                start.still_applies() && (start.kind == StartKind::TrackLookup || handoff_can_start)
+            })
+        })
+    }
 }
 
 /// Drops pending "play next" requests (e.g. when leaving a Listen Together
@@ -223,6 +267,17 @@ fn with<R>(f: impl FnOnce(&Player) -> R) -> Option<R> {
     PLAYER.with(|p| p.get().map(f))
 }
 
+pub fn active_or_starting() -> bool {
+    with(|p| {
+        p.machine.active_or_starting()
+            || WAITING.with(Cell::get)
+            || AUTOPLAY_PENDING.with(Cell::get)
+            || PendingStart::any_expected(p.machine.paused_or_preparing())
+            || crate::live::guest_expects_playback()
+    })
+    .unwrap_or(false)
+}
+
 fn fire(t: Trigger) {
     if matches!(t, Trigger::PlayTrack(..) | Trigger::Deferred(_)) {
         PLAY_REQUESTS.with(|r| r.set(r.get() + 1));
@@ -233,14 +288,21 @@ fn fire(t: Trigger) {
 /// For a restart nobody asked for, such as streaming a failed cached copy: what waits on the user's start (a
 /// handoff's seek) keeps waiting for it.
 fn fire_uncounted(t: Trigger) {
+    if matches!(t, Trigger::Stop) {
+        PENDING_STARTS.with_borrow_mut(Vec::clear);
+    }
     if matches!(t, Trigger::Stop | Trigger::PlayTrack(..) | Trigger::PlayTrackId(..)) {
-        WAITING.with(|w| w.set(false));
-        AUTOPLAY_PENDING.with(|a| a.set(false));
-        PLAYBACK_REVISION.with(|r| r.set(r.get() + 1));
+        cancel_automatic_continuation();
     }
     if with(|p| p.machine.fire(t)).is_none() {
         log::warn!("player not initialised, dropping trigger");
     }
+}
+
+fn cancel_automatic_continuation() {
+    WAITING.set(false);
+    AUTOPLAY_PENDING.set(false);
+    PLAYBACK_REVISION.with(|r| r.set(r.get() + 1));
 }
 
 fn playbin() -> Option<Rc<GuardedPlaybin>> {
@@ -696,6 +758,7 @@ pub fn play_requests() -> u64 {
 
 pub fn pause() {
     PAUSES.with(|p| p.set(p.get() + 1));
+    cancel_automatic_continuation();
     fire(Trigger::Pause);
 }
 
@@ -836,6 +899,7 @@ pub fn toggle_shuffle() {
 // ---------------------------------------------------------------- playback.go
 
 pub async fn play_track_id(track_id: &str) -> Result<()> {
+    let _pending = PendingStart::register(StartKind::TrackLookup);
     let id = track_id.to_string();
     let t = api::run(move || service::get_track(&id)).await?;
     play_track(t);
@@ -1237,12 +1301,10 @@ pub fn play_at(source: Option<PlaybackSource>, tracks: Vec<Track>, position: Dur
         drop_request();
         return Ok(());
     }
-    let generation = LIST_GENERATION.with(Cell::get);
-    let paused = PAUSES.with(Cell::get);
-    let requested = play_requests();
+    let pending = PendingStart::register(StartKind::Handoff);
     let gate = std::cell::RefCell::new(StartGate::default());
     playback_state_changed().on_lazy(move |ps| {
-        if LIST_GENERATION.with(Cell::get) != generation {
+        if list_generation() != pending.generation {
             drop_request();
             return crate::signals::UNSUBSCRIBE;
         }
@@ -1252,14 +1314,15 @@ pub fn play_at(source: Option<PlaybackSource>, tracks: Vec<Track>, position: Dur
                 // The pipeline may still be prerolling and refuse the seek.
                 let mut tries = 0;
                 let id = started.id().to_string();
+                let pending = Rc::clone(&pending);
                 glib::timeout_add_local(Duration::from_millis(100), move || {
                     tries += 1;
                     // Another list, track or start (a repeat-one restart too), or a pause
                     // (a send elsewhere, say) came since.
-                    if LIST_GENERATION.with(Cell::get) != generation
+                    if list_generation() != pending.generation
                         || current_track_id().as_deref() != Some(id.as_str())
-                        || PAUSES.with(Cell::get) != paused
-                        || play_requests() != requested
+                        || pauses() != pending.paused
+                        || play_requests() != pending.requested
                     {
                         return glib::ControlFlow::Break;
                     }
