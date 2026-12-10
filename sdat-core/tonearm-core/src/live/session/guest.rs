@@ -526,11 +526,11 @@ impl GuestSession {
                 }
                 self.set_control(guest_control, &mut ev);
                 self.set_features(&features);
-                if self.ready.is_some() {
+                if let Some(Msg::Ready { suspended, .. }) = self.ready {
                     // Every accepted Hello clears readiness, including a retry on this stream.
                     self.ready_sent = None;
                     if joining || host_restarted {
-                        out.extend(self.set_ready_target(None, false));
+                        out.extend(self.set_ready_target(None, suspended));
                     } else {
                         out.extend(self.ready_msg());
                     }

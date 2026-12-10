@@ -933,12 +933,7 @@ pub fn seek_to_position(position: Duration, precise: bool) -> bool {
 
 /// `false` when the pipeline refused the seek.
 fn try_seek(position: Duration, precise: bool) -> bool {
-    playbin().is_some_and(|p| {
-        crate::live::begin_held_seek(position);
-        let accepted = seek_on(&*p, position, precise);
-        crate::live::confirm_held_seek();
-        accepted
-    })
+    playbin().is_some_and(|p| crate::live::seek_while_held(position, || seek_on(&*p, position, precise)))
 }
 
 fn seek_on(playbin: &dyn statemachine::Playbin, position: Duration, precise: bool) -> bool {

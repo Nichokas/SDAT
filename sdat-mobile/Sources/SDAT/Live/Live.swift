@@ -51,6 +51,7 @@ final class Live {
     /// Host: the player is paused only because a new track waits for the
     /// guests to have it ready (see `holdForGuests`).
     private var held = false
+    var playbackHeld: Bool { held }
 
     // guest bookkeeping
     private var cache: [String: Track] = [:]

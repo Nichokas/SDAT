@@ -1089,11 +1089,19 @@ fn publish_playback_at(seek_target: Option<Duration>) {
     publish(seek_target, false);
 }
 
-pub(crate) fn begin_held_seek(position: Duration) {
-    if HELD.get() {
-        HELD_SEEK.set(Some(position));
+pub(crate) fn seek_while_held(position: Duration, seek: impl FnOnce() -> bool) -> bool {
+    if !HELD.get() {
+        return seek();
+    }
+    let previous = HELD_SEEK.replace(Some(position));
+    publish_playback();
+    let accepted = seek();
+    if !accepted {
+        HELD_SEEK.set(previous);
         publish_playback();
     }
+    confirm_held_seek();
+    accepted
 }
 
 pub(crate) fn confirm_held_seek() {
@@ -2012,6 +2020,29 @@ mod tests {
         let recorded = TEST_ANCHORS.with(|a| a.borrow_mut().take()).unwrap_or_default();
         assert_eq!(recorded, vec![(Some("42".into()), Duration::ZERO), (Some("42".into()), Duration::ZERO)]);
         player::track_changed().set(None);
+    }
+
+    #[test]
+    fn refused_held_seek_republishes_the_previous_position() {
+        let current = Duration::from_secs(1);
+        let pending = Duration::from_secs(2);
+        let refused = Duration::from_secs(3);
+        player::playback_state_changed().set(player::PlaybackState {
+            status: PlaybackStatus::Paused,
+            position: current,
+            ..Default::default()
+        });
+        HELD.set(true);
+        for previous in [None, Some(pending)] {
+            HELD_SEEK.set(previous);
+            TEST_ANCHORS.with(|a| *a.borrow_mut() = Some(Vec::new()));
+            assert!(!seek_while_held(refused, || false));
+            let recorded = TEST_ANCHORS.with(|a| a.borrow_mut().take()).unwrap_or_default();
+            assert_eq!(recorded, vec![(None, refused), (None, previous.unwrap_or(current))]);
+        }
+        HELD_SEEK.set(None);
+        HELD.set(false);
+        player::playback_state_changed().set(player::PlaybackState::default());
     }
 
     #[test]

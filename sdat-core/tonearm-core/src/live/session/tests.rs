@@ -2098,29 +2098,43 @@ fn suspended_guest_does_not_block_playback_and_host_can_start_a_held_track() {
 }
 
 #[test]
-fn a_retried_welcome_restores_the_guest_readiness_the_host_reset() {
+fn a_retried_welcome_resends_current_guest_readiness() {
     for suspended in [false, true] {
         let mut w = World::new(0, 20 * MS);
+        w.host.set_playback_with_readiness(Some("i1".into()), Some("1".into()), 0, true, false, 100 * S);
         assert!(w.guest.set_ready_target(None, false).is_none());
         let first = w.host.on_message("g", w.guest.hello(), 100 * S);
 
-        // The first Welcome is delayed long enough for the guest to retry.
+        // The retry gets to the host while the first Welcome is still in flight.
         let t = 100 * S + HELLO_RETRY_NS;
         let (out, _) = w.guest.tick(t);
         let retry = out.into_iter().find(|m| matches!(m, Msg::Hello { .. })).expect("retried Hello");
-        w.deliver(first, t);
+        let mut second = w.host.on_message("g", retry, t + w.lat);
+        w.deliver(first, t + w.lat);
 
-        let held = w.host.set_playback_with_readiness(Some("i1".into()), Some("1".into()), 0, true, false, t + S);
-        w.deliver(held, t + S);
-        let prepared = (!suspended).then(|| prepared("1", w.host.anchor().seq));
-        let report = w.guest.set_ready_target(prepared, suspended).expect("readiness report");
-        w.send_guest(vec![report], t + S + 100 * MS);
+        let anchor = w.guest.anchor().expect("held anchor from the first Welcome");
+        assert!(anchor.preparing);
+        let target = (!suspended).then(|| prepared("1", anchor.seq));
+        let report = w.guest.set_ready_target(target, suspended).expect("readiness report");
+        w.send_guest(vec![report.clone()], t + S);
 
-        // The retry arrives after the report and resets readiness at the host.
-        w.send_guest(vec![retry], t + S + 200 * MS);
-        let out = w.host.set_playback_with_readiness(Some("i1".into()), Some("1".into()), 0, true, true, t + 2 * S);
-        assert!(sent_anchor(&out).is_some_and(|a| a.playing), "the duplicate Welcome restores readiness");
+        let (out, _) = w.guest.on_message(second.remove(0).msg, t + 2 * S);
+        assert!(out.contains(&report), "the duplicate Welcome resends the current report");
     }
+}
+
+#[test]
+fn reconnect_preserves_guest_suspension() {
+    let mut w = World::new(0, MS);
+    assert!(w.guest.set_ready_target(None, false).is_none());
+    w.join(100 * S);
+    let suspended = Msg::Ready { track_ids: vec![], target: None, suspended: true };
+    assert_eq!(w.guest.set_ready_target(None, true), Some(suspended.clone()));
+
+    let mut reconnect = w.guest.on_reconnect(102 * S);
+    let mut welcome = w.host.on_message("g", reconnect.remove(0), 102 * S + MS);
+    let (out, _) = w.guest.on_message(welcome.remove(0).msg, 102 * S + 2 * MS);
+    assert!(out.contains(&suspended));
 }
 
 #[test]
