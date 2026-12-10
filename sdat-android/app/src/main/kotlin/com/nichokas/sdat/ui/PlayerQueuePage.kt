@@ -64,7 +64,18 @@ internal fun QueuePage(playback: Playback) {
     val guest = Live.isGuest
     val user = rememberQueueRows("user", playback.userQueueSlice, playback)
     val upcoming = rememberQueueRows("base", playback.upcomingQueueSlice, playback)
-    val sections = remember(guest, user, upcoming) { if (guest) emptyList() else listOf(user.reorder, upcoming.reorder) }
+    val shared = Live.upNext
+    val editShared = guest && Live.canEditSharedQueue
+    val sharedRows = remember(shared) {
+        ReorderRows(shared.map { it.track }, shared.map { "live ${it.id}" }) { from, to -> Live.userMoveShared(shared, from, to) }
+    }
+    val sections = remember(guest, editShared, user, upcoming, sharedRows) {
+        when {
+            editShared -> listOf(sharedRows)
+            guest -> emptyList()
+            else -> listOf(user.reorder, upcoming.reorder)
+        }
+    }
     val listState = rememberLazyListState()
     val listPadding = PaddingValues(start = 20.dp, end = 12.dp, bottom = 24.dp)
     val direction = LocalLayoutDirection.current
@@ -96,7 +107,11 @@ internal fun QueuePage(playback: Playback) {
                         }
                     }
 
-                    items(Live.upNext, key = { "live ${it.id}" }) { row ->
+                    if (editShared) {
+                        queueRows(sharedRows, reorder, onTap = {}) { Live.userRemoveShared(shared[it]) }
+                        return@LazyColumn
+                    }
+                    items(shared, key = { "live ${it.id}" }) { row ->
                         TrackMenuRow(row.track, onClick = {}, Modifier.animateItem().background(SdatTheme.colors.sheet)) {
                             TrackRow(row.track, Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp))
                         }
@@ -105,10 +120,10 @@ internal fun QueuePage(playback: Playback) {
                 }
                 if (user.slice.tracks.isNotEmpty()) {
                     header("Next in Queue")
-                    queueRows(user, reorder, playback::jumpToUser, playback)
+                    queueRows(user.reorder, reorder, playback::jumpToUser) { playback.removeQueueTrack(user.slice, it) }
                 }
                 header(playback.source?.let { "Playing from $it" } ?: "Up Next")
-                queueRows(upcoming, reorder, playback::jumpToUpNext, playback)
+                queueRows(upcoming.reorder, reorder, playback::jumpToUpNext) { playback.removeQueueTrack(upcoming.slice, it) }
             }
             ReorderOverlay(
                 reorder,
@@ -154,20 +169,20 @@ private fun LazyListScope.header(title: String) {
     }
 }
 
+/** Rows that can be dragged by their handle and removed by a swipe or their minus button. */
 private fun LazyListScope.queueRows(
-    rows: QueueRows,
+    rows: ReorderRows,
     reorder: ReorderState,
     onTap: (Int) -> Unit,
-    playback: Playback,
+    remove: (Int) -> Unit,
 ) {
-    val slice = rows.slice
-    itemsIndexed(slice.tracks, key = { i, _ -> rows.reorder.keys[i] }) { i, track ->
+    itemsIndexed(rows.tracks, key = { i, _ -> rows.keys[i] }) { i, track ->
         val action = "Remove ${track.displayTitle}"
         val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
         val towardsStart = if (rtl) 1 else -1
-        var distance by remember(slice, i) { mutableFloatStateOf(0f) }
+        var distance by remember(rows, i) { mutableFloatStateOf(0f) }
         Box(
-            Modifier.animateItem().reorderRow(reorder, rows.reorder, i).pointerInput(slice, i, rtl, playback) {
+            Modifier.animateItem().reorderRow(reorder, rows, i).pointerInput(rows, i, rtl) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     try {
@@ -182,7 +197,7 @@ private fun LazyListScope.queueRows(
                             distance = (distance + change.positionChange().x * towardsStart).coerceIn(0f, size.width.toFloat())
                             change.consume()
                         }
-                        if (ended && distance >= size.width * 0.35f) playback.removeQueueTrack(slice, i)
+                        if (ended && distance >= size.width * 0.35f) remove(i)
                     } finally {
                         distance = 0f
                     }
@@ -207,11 +222,11 @@ private fun LazyListScope.queueRows(
                         track,
                         onClick = { onTap(i) },
                         Modifier.weight(1f).semantics {
-                            customActions = listOf(CustomAccessibilityAction(action) { playback.removeQueueTrack(slice, i) }) + rows.reorder.accessibilityActions(i)
+                            customActions = listOf(CustomAccessibilityAction(action) { remove(i); true }) + rows.accessibilityActions(i)
                         },
                     ) { TrackRow(track, Modifier.padding(vertical = 6.dp)) }
-                    IconTap("minus.circle", action, 20.dp, tint = SdatTheme.colors.destructive) { playback.removeQueueTrack(slice, i) }
-                    if (rows.reorder.canMove(i)) ReorderHandle()
+                    IconTap("minus.circle", action, 20.dp, tint = SdatTheme.colors.destructive) { remove(i) }
+                    if (rows.canMove(i)) ReorderHandle()
                 }
             }
         }

@@ -86,6 +86,7 @@ private class FakeGuest : LiveGuestInterface {
     override fun hostName() = "Host"
     override fun hostSupportsPlayNext() = true
     override fun hostSupportsSeek() = true
+    override fun hostSupportsQueueEdit() = true
     override fun leave() = Unit
     override fun networkChange() = Unit
     override fun queue() = emptyList<LiveQueueEntry>()
@@ -232,6 +233,71 @@ class HostPublisherTest {
         publish(500, 500)
         assertEquals(1, host.queues.size)
         assertEquals("item-a", host.anchors.last().itemId)
+    }
+
+    @Test fun publishedItemsFollowTheQueueOnlyWhileItWasSent() {
+        publish(0, 0)
+        assertEquals(listOf("item-a", "item-b"), publisher.publishedItems)
+        host.failQueue = true
+        publish(500, 500, queue = listOf("a", "b", "c"))
+        assertNull(publisher.publishedItems)
+        publish(1_000, 1_000)
+        assertEquals(listOf("item-a", "item-b"), publisher.publishedItems)
+    }
+}
+
+class SharedQueueEditTest {
+    // Playing p, user queue u1 u2, up next n1 n2.
+    private val ids = listOf("p", "u1", "u2", "n1", "n2")
+    private fun user(i: Int) = QueueSpot(QueueSection.User, i)
+    private fun upNext(i: Int) = QueueSpot(QueueSection.UpNext, i)
+    private fun move(id: String, after: String?) = sharedMove(ids, 2, id, after)
+
+    @Test fun spotsMapToTheirSection() {
+        assertEquals(user(0), sharedSpot(ids, 2, "u1"))
+        assertEquals(user(1), sharedSpot(ids, 2, "u2"))
+        assertEquals(upNext(0), sharedSpot(ids, 2, "n1"))
+        assertEquals(upNext(1), sharedSpot(ids, 2, "n2"))
+        assertEquals(upNext(0), sharedSpot(listOf("p", "n1"), 0, "n1"))
+    }
+
+    @Test fun thePlayingEntryAndUnknownIdsAreDropped() {
+        assertNull(sharedSpot(ids, 2, "p"))
+        assertNull(sharedSpot(ids, 2, "gone"))
+        assertNull(move("p", null))
+        assertNull(move("gone", "u1"))
+        assertNull(move("u1", "gone"))
+    }
+
+    @Test fun movesWithinASection() {
+        assertEquals(SharedMove(user(1), user(0)), move("u2", "p"))
+        assertEquals(SharedMove(user(1), user(0)), move("u2", null))
+        assertEquals(SharedMove(upNext(0), upNext(1)), move("n1", "n2"))
+    }
+
+    @Test fun aMoveThatChangesNothingIsDropped() {
+        assertNull(move("u1", "p"))
+        assertNull(move("u2", "u1"))
+        assertNull(move("n1", "u2"))
+        assertNull(move("n2", "n2"))
+    }
+
+    @Test fun upToTheEndOfTheUserQueueLandsInIt() {
+        assertEquals(SharedMove(upNext(0), user(0)), move("n1", "p"))
+        assertEquals(SharedMove(upNext(1), user(1)), move("n2", "u1"))
+        assertEquals(SharedMove(upNext(1), user(2)), move("n2", "u2"))
+    }
+
+    @Test fun pastTheUserQueueLandsInUpNext() {
+        assertEquals(SharedMove(user(0), upNext(1)), move("u1", "n1"))
+        assertEquals(SharedMove(user(1), upNext(2)), move("u2", "n2"))
+    }
+
+    @Test fun withoutAUserQueueTheFrontStartsOne() {
+        val ids = listOf("p", "n1", "n2", "n3")
+        assertEquals(SharedMove(upNext(2), user(0)), sharedMove(ids, 0, "n3", null))
+        assertEquals(SharedMove(upNext(0), upNext(1)), sharedMove(ids, 0, "n1", "n2"))
+        assertEquals(SharedMove(upNext(2), upNext(1)), sharedMove(ids, 0, "n3", "n1"))
     }
 }
 

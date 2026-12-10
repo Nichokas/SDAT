@@ -471,6 +471,20 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         return true
     }
 
+    /** Listen Together host: a guest's move, which may cross from the user queue to up next or back. */
+    internal fun moveQueueTrack(slice: QueueSlice<Track>, from: Int, to: QueueSection, at: Int): Boolean {
+        if (slice.section == to) return moveQueueTrack(slice, from, at)
+        val t = slice.tracks.getOrNull(from) ?: return false
+        // One change, so no queue without the track is published in between.
+        if (Live.isGuest || Live.refusesOffline() || !queue.remove(slice, from)) return false
+        when (to) {
+            QueueSection.User -> queue.insertUser(t, at)
+            QueueSection.UpNext -> queue.insertUpcoming(t, at)
+        }
+        changed()
+        return true
+    }
+
     internal fun removeQueueTrack(slice: QueueSlice<Track>, offset: Int): Boolean {
         if (Live.isGuest || Live.refusesOffline() || !queue.remove(slice, offset)) return false
         changed()
