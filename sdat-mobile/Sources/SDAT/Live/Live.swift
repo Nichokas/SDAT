@@ -860,14 +860,19 @@ final class Live {
     }
 
     /// The host's position for the track loaded here (latency included).
-    private func hostPosition() -> (secs: Double, playing: Bool, outputDelay: Double)? {
+    private func hostPosition() -> (secs: Double, playing: Bool, outputDelay: Double, unadjustedSecs: Double?)? {
         let lat = latencyMs
         guard let guest, let t = guest.target(latencyMs: lat),
               let id = t.trackId, id == player.current?.id else { return nil }
         // The player aligns to this answer (start, rebuffer): it is the
         // latency the position now matches.
         alignedLatencyMs = lat
-        return (Double(t.positionMs) / 1000, t.playing, Double(lat) / 1000)
+        let unadjusted = lat == 0 ? t : guest.target(latencyMs: 0)
+        let unadjustedSecs: Double? = unadjusted.flatMap {
+            guard $0.itemId == t.itemId, $0.trackId == t.trackId, $0.playing == t.playing else { return nil }
+            return Double($0.positionMs) / 1000
+        }
+        return (Double(t.positionMs) / 1000, t.playing, Double(lat) / 1000, unadjustedSecs)
     }
 
     private func pausedSeek(trackId: String, target: LiveTarget) {

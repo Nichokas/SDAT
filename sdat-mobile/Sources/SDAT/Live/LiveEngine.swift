@@ -77,7 +77,7 @@ final class LiveEngine {
     /// Where the Listen Together host is now (seconds, output latency
     /// included) for the track loaded here, and whether it plays. `nil` when
     /// unknown or when the host is on another track. Set by `Live`.
-    var liveTarget: (() -> (secs: Double, playing: Bool, outputDelay: Double)?)?
+    var liveTarget: (() -> (secs: Double, playing: Bool, outputDelay: Double, unadjustedSecs: Double?)?)?
 
     /// A drift seek is still running (or the item is rebuffering after one):
     /// the position is not trustworthy, so no new correction may start.
@@ -177,6 +177,8 @@ final class LiveEngine {
     private static let liveScheduleAhead: Double = 0.5
     /// Largest guest-host gap a resume is synchronized over (see `liveResume`).
     private static let liveResumeWindow: Double = 3
+    /// Allow one guest tick for a release at the beginning without skipping the intro.
+    private static let liveIntroWindow: Double = 0.25
 
     private func effectiveDuration(_ item: any LivePlaybackItem) -> Double {
         let d = item.liveDuration
@@ -257,9 +259,9 @@ final class LiveEngine {
     private func startInSync() async -> Bool {
         guard let item = port.liveItem, let host = liveTarget?(), host.playing else { return false }
         let pos = livePosition
-        let delay = pos - host.secs
-        // At the intro, compensate only the listener's configured output delay.
-        let isDue = port.scheduleLiveStart(after: pos <= 0 ? -host.outputDelay : delay)
+        let atIntro = pos <= 0 && (host.unadjustedSecs ?? .infinity) <= Self.liveIntroWindow
+        let delay = atIntro ? -host.outputDelay : pos - host.secs
+        let isDue = port.scheduleLiveStart(after: delay)
         // Polled, not slept: callers block `Live.guestTick` meanwhile, so a
         // host or system pause, or a cancelled start, has to revoke the
         // scheduled rate here, also one that arrived during the last sleep
