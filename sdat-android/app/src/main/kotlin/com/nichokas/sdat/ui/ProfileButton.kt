@@ -26,14 +26,16 @@ import uniffi.tonearm_ffi.profilePictureUrl
 /** iOS ProfileButton: the circular TIDAL profile photo (generic silhouette as a fallback) that opens Settings. */
 @Composable
 fun ProfileButton(session: Session, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    LaunchedEffect(Unit) { runCatching { profilePictureUrl() }.onSuccess { session.profilePicture = it } }
+    LaunchedEffect(Unit) {
+        if (!session.pictureLoaded) runCatching { profilePictureUrl() }.onSuccess { session.profilePicture = it; session.pictureLoaded = true }
+    }
     IconButton(onClick, modifier.size(44.dp).semantics { contentDescription = "Settings" }) {
         Box(Modifier.fillMaxSize().padding(4.dp)) { Avatar(session.profilePicture) }
     }
 }
 
 @Composable
-private fun Avatar(url: String?) {
+internal fun Avatar(url: String?) {
     val circle = Modifier.fillMaxSize().clip(CircleShape)
     if (url != null) {
         AsyncImage(url, contentDescription = null, modifier = circle, contentScale = ContentScale.Crop)

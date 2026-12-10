@@ -211,7 +211,7 @@ pub fn lastfm_signature(params: &BTreeMap<String, String>) -> String {
 }
 
 /// Lower-case hex encoding without per-byte allocations.
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
         let _ = write!(s, "{b:02x}");
