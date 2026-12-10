@@ -93,6 +93,7 @@ thread_local! {
     /// Host: the player is paused only because a new track waits for the
     /// guests to have it ready (see [`hold_player`]).
     static HELD: Cell<bool> = const { Cell::new(false) };
+    static HELD_SEEK: Cell<Option<Duration>> = const { Cell::new(None) };
     #[cfg(test)]
     static TEST_GUEST: Cell<Option<bool>> = const { Cell::new(None) };
     #[cfg(test)]
@@ -402,6 +403,7 @@ fn teardown() {
         guest_up_next().set(Vec::new());
     }
     PEERS_UNREACHABLE.with(|p| p.set(false));
+    HELD_SEEK.set(None);
     if HELD.with(|h| h.replace(false)) {
         player::play();
     }
@@ -1087,6 +1089,21 @@ fn publish_playback_at(seek_target: Option<Duration>) {
     publish(seek_target, false);
 }
 
+pub(crate) fn begin_held_seek(position: Duration) {
+    if HELD.get() {
+        HELD_SEEK.set(Some(position));
+        publish_playback();
+    }
+}
+
+pub(crate) fn confirm_held_seek() {
+    // An AsyncDone can be from an earlier transition. Check the current preroll.
+    if HELD_SEEK.get().is_some() && let Some(position) = player::prerolled_position() {
+        HELD_SEEK.set(None);
+        publish_playback_at(Some(position));
+    }
+}
+
 /// `paused`: published paused whatever the player reports, as a queued pause
 /// has not reached it yet.
 fn publish(seek_target: Option<Duration>, paused: bool) {
@@ -1109,7 +1126,8 @@ fn publish(seek_target: Option<Duration>, paused: bool) {
         }
         changed
     });
-    let pos = published_position(seek_target, changed, player::position(), ps.position);
+    let pending_seek = HELD_SEEK.get();
+    let pos = published_position(pending_seek.or(seek_target), changed, player::position(), ps.position);
     #[cfg(test)]
     TEST_ANCHORS.with(|a| {
         if let Some(list) = a.borrow_mut().as_mut() {
@@ -1117,7 +1135,8 @@ fn publish(seek_target: Option<Duration>, paused: bool) {
         }
     });
     if let Some(h) = h {
-        h.set_playback_with_readiness(item, track, i64::try_from(pos.as_millis()).unwrap_or(i64::MAX), playing, !ps.loading && !ps.buffering);
+        let host_ready = pending_seek.is_none() && !ps.loading && !ps.buffering;
+        h.set_playback_with_readiness(item, track, i64::try_from(pos.as_millis()).unwrap_or(i64::MAX), playing, host_ready);
         if h.playback_held() {
             hold_player(ps.status == PlaybackStatus::Playing);
         }
@@ -1206,10 +1225,12 @@ fn install_hooks() {
         return;
     }
     player::track_changed().on_lazy(|ev| {
+        HELD_SEEK.set(None);
         publish_queue_at(ev.is_some().then_some(Duration::ZERO));
         CONTINUE
     });
     player::track_repeated().on(|_| {
+        HELD_SEEK.set(None);
         publish_playback_at(Some(Duration::ZERO));
         CONTINUE
     });

@@ -471,7 +471,7 @@ final class Player: LivePlaybackPort {
     var liveReady: Bool {
         guard let item = playbackItem, item.status == .readyToPlay,
               !loading, !seeking, !liveEngine.liveSeeking, !liveEngine.systemPaused else { return false }
-        return origin != .network || !item.isPlaybackBufferEmpty
+        return origin != .network || (!item.isPlaybackBufferEmpty && item.liveBufferedAhead(from: liveEngine.livePosition) > 0)
     }
     var isAdvancing: Bool { avPlayer.timeControlStatus == .playing }
     var needsLiveLoad: Bool { needsStart }

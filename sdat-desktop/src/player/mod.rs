@@ -506,6 +506,7 @@ fn on_bus_message(msg: &gst::Message) {
                 && msg.src().is_some_and(|src| src == p.element.upcast_ref::<gst::Object>())
             {
                 p.route.fallback_prerolled();
+                crate::live::confirm_held_seek();
             }
         }
         MessageView::Buffering(b) => fire(Trigger::Buffering(b.percent() < 100)),
@@ -932,7 +933,12 @@ pub fn seek_to_position(position: Duration, precise: bool) -> bool {
 
 /// `false` when the pipeline refused the seek.
 fn try_seek(position: Duration, precise: bool) -> bool {
-    playbin().is_some_and(|p| seek_on(&*p, position, precise))
+    playbin().is_some_and(|p| {
+        crate::live::begin_held_seek(position);
+        let accepted = seek_on(&*p, position, precise);
+        crate::live::confirm_held_seek();
+        accepted
+    })
 }
 
 fn seek_on(playbin: &dyn statemachine::Playbin, position: Duration, precise: bool) -> bool {

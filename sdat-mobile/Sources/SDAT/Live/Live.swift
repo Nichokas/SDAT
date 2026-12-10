@@ -643,7 +643,8 @@ final class Live {
         // A held player still means to play (see `LiveHost.playbackHeld`).
         let playing = player.liveEngine.liveHostPlaying || held
         let seekTarget = held ? player.liveSeekTarget : nil
-        let hostReady = seekTarget == nil && (!held || !player.loading)
+        let starting = playing && (sent?.item != item || sent?.playing != true)
+        let hostReady = (!held && !starting) || player.liveReady
         let pos = seekTarget ?? player.liveEngine.liveHostPosition
         let positionMs = Int64(pos * 1000)
         let now = ProcessInfo.processInfo.systemUptime
