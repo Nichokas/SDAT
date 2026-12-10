@@ -59,7 +59,8 @@ import uniffi.tonearm_ffi.trackRadio
 @OptIn(UnstableApi::class)
 class Playback(context: Context, private val prefs: Preferences, secrets: Secrets) : TrackPlayer {
     private val scope = MainScope()
-    private val player = ExoPlayer.Builder(context)
+    private val bitPerfectOutput = BitPerfectOutput(context, prefs.bitPerfect)
+    private val player = ExoPlayer.Builder(context, BitPerfectRenderers(context, bitPerfectOutput))
         .setAudioAttributes(
             AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),
             true,
@@ -202,7 +203,9 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
             val t = track
             val commands = sessionCommands(state.availableCommands.toIntSet(), hasTrack = t != null, emptyTimeline = state.timeline.isEmpty)
                 .toPlayerCommands()
-            val builder = state.buildUpon().setAvailableCommands(commands).setVolume(loudness.controllerVolume).setUnmuteVolume(loudness.unmuteVolume)
+            val direct = bitPerfect is BitPerfectState.Active
+            val volume = if (direct && loudness.controllerVolume > 0f) 1f else loudness.controllerVolume
+            val builder = state.buildUpon().setAvailableCommands(commands).setVolume(volume).setUnmuteVolume(loudness.unmuteVolume)
             val holdingOldStream = state.playbackState == Player.STATE_IDLE && player.currentMediaItem?.mediaId != t?.id
             if (t != null && (state.timeline.isEmpty || fetching || holdingOldStream)) {
                 builder.showUnloadedTrack(t, position, this@Playback.duration)
@@ -295,6 +298,9 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
     }
 
     init {
+        bitPerfectOutput.onDacArrived = ::reroute
+        bitPerfectOutput.onRouteChanged = sessionPlayer::refresh
+        scope.launch { snapshotFlow { prefs.bitPerfect }.collect(::applyBitPerfect) }
         // The last track may have started offline: its radio is asked for once there is a network.
         scope.launch { snapshotFlow { Connectivity.online }.collect { if (it) autoplay.sync() } }
         player.addListener(object : Player.Listener {
@@ -525,6 +531,31 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
     }
 
     fun setVolumeNormalization(n: VolumeNormalization) = loudness.setMode(n)
+
+    val bitPerfect get() = bitPerfectOutput.state(prefs.bitPerfect)
+
+    /** Also changes [Preferences.streamRequest] when Dolby Atmos is on. */
+    fun setBitPerfect(on: Boolean) {
+        prefs.bitPerfect = on
+        applyBitPerfect(prefs.bitPerfect)
+    }
+
+    private fun applyBitPerfect(on: Boolean) {
+        if (bitPerfectOutput.wanted == on) return
+        bitPerfectOutput.setWanted(on)
+        loudness.normalize()
+        reroute()
+    }
+
+    /** Sets the loaded or loading track up again, so its stream, decoder and AudioTrack follow the bit-perfect output.
+     * A guest still aligning keeps its play intent, so the new start aligns again. */
+    private fun reroute() {
+        if (pendingWait.active) return
+        val t = track ?: return
+        if (fetching || player.currentMediaItem?.mediaId == t.id) {
+            restart(t, liveEngine.loadResumeAtMs?.div(1000.0) ?: position, play = player.playWhenReady || liveEngine.aligning)
+        }
+    }
 
     /** The track before or after the current one in the queue is from its album. */
     private fun inAlbum(): Boolean {

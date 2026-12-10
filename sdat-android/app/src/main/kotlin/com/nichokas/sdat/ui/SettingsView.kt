@@ -48,6 +48,7 @@ import androidx.core.net.toUri
 import com.nichokas.sdat.R
 import com.nichokas.sdat.core.Accent
 import com.nichokas.sdat.core.AudioCache
+import com.nichokas.sdat.core.BitPerfectState
 import com.nichokas.sdat.core.Chrome
 import com.nichokas.sdat.core.CrashReporting
 import com.nichokas.sdat.core.Downloads
@@ -84,7 +85,7 @@ import uniffi.tonearm_ffi.audioCacheLimitPresets
 
 /** iOS SettingsView: same sections, rows and confirmations. */
 @Composable
-fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashReporting: CrashReporting, setQuality: (Quality) -> Unit, setDolbyAtmos: (Boolean) -> Unit, setPreload: (Boolean) -> Unit, setAutoplay: (Boolean) -> Unit, setNormalization: (VolumeNormalization) -> Unit, onBack: () -> Unit) {
+fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashReporting: CrashReporting, setQuality: (Quality) -> Unit, setDolbyAtmos: (Boolean) -> Unit, setPreload: (Boolean) -> Unit, setAutoplay: (Boolean) -> Unit, setNormalization: (VolumeNormalization) -> Unit, bitPerfect: BitPerfectState, setBitPerfect: (Boolean) -> Unit, onBack: () -> Unit) {
     val context = LocalContext.current
     var confirmLogout by remember { mutableStateOf(false) }
     var confirmErase by remember { mutableStateOf(false) }
@@ -121,19 +122,36 @@ fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashRe
         }
         item {
             Section("Playback") {
+                val bitPerfectOn = prefs.bitPerfect
                 QualityRow("Streaming quality", prefs.streamingQuality, setQuality)
                 ToggleRow(
                     "Dolby Atmos",
-                    prefs.dolbyAtmos && prefs.atmosSupported,
+                    prefs.dolbyAtmos && prefs.atmosSupported && !bitPerfectOn,
                     setDolbyAtmos,
-                    subtitle = if (prefs.atmosSupported) "Play the Atmos mix of tracks that have one" else "This device can't play Dolby Atmos",
-                    enabled = prefs.atmosSupported,
+                    subtitle = when {
+                        !prefs.atmosSupported -> "This device can't play Dolby Atmos"
+                        bitPerfectOn -> OFF_FOR_BIT_PERFECT
+                        else -> "Play the Atmos mix of tracks that have one"
+                    },
+                    enabled = prefs.atmosSupported && !bitPerfectOn,
                 )
                 ToggleRow("Preload next tracks", prefs.preloadNext, setPreload)
                 ToggleRow("Autoplay similar music", prefs.autoplay, setAutoplay)
-                ListRow("Normalize volume", trailing = { ChoiceMenu(prefs.volumeNormalization, VolumeNormalization.entries, { it.label }, "Normalize volume", setNormalization) })
+                ListRow(
+                    "Normalize volume",
+                    subtitle = if (bitPerfectOn) OFF_FOR_BIT_PERFECT else null,
+                    enabled = !bitPerfectOn,
+                    trailing = {
+                        val shown = if (bitPerfectOn) VolumeNormalization.OFF else prefs.volumeNormalization
+                        ChoiceMenu(shown, VolumeNormalization.entries, { it.label }, "Normalize volume", setNormalization, enabled = !bitPerfectOn)
+                    },
+                )
+                ToggleRow("Bit-perfect", bitPerfectOn, setBitPerfect, subtitle = bitPerfect.subtitle, enabled = bitPerfect != BitPerfectState.Unavailable)
             }
-            GroupedFooter("Evens out loudness between tracks with TIDAL's loudness data. Automatic keeps an album's own balance while you play the album. Tracks are only turned down, never up.")
+            GroupedFooter(
+                "Evens out loudness between tracks with TIDAL's loudness data. Automatic keeps an album's own balance while you play the album. Tracks are only turned down, never up.\n\n" +
+                    "Bit-perfect sends lossless tracks to a USB DAC exactly as decoded, at their own bit depth and sample rate. Android leaves the volume to the DAC then.",
+            )
         }
         item {
             Section("Downloads") {
@@ -264,6 +282,17 @@ internal fun ToggleRow(title: String, checked: Boolean, onChange: (Boolean) -> U
     ListRow(title, subtitle = subtitle, showTopSeparator = !first, enabled = enabled, trailing = { Switch(checked, onChange, enabled = enabled) })
 }
 
+private const val OFF_FOR_BIT_PERFECT = "Off while bit-perfect is on"
+
+private val BitPerfectState.subtitle: String
+    get() = when (this) {
+        BitPerfectState.Off -> "Lossless audio, untouched, to a USB DAC"
+        BitPerfectState.Unavailable -> "Needs Android 14 or later"
+        BitPerfectState.NoDac -> "Connect a USB DAC that supports it"
+        is BitPerfectState.Ready -> "Ready on $dac"
+        is BitPerfectState.Active -> "${format.label} on $dac"
+    }
+
 /** One swatch per [Accent], each in its own scheme's accent for the current light or dark mode. */
 @Composable
 private fun AccentPicker(selection: Accent, onSelect: (Accent) -> Unit) {
@@ -320,13 +349,13 @@ fun QualityMenu(selection: Quality, onSelect: (Quality) -> Unit, label: @Composa
 }
 
 @Composable
-private fun <T> ChoiceMenu(selection: T, options: List<T>, label: (T) -> String, clickLabel: String, onSelect: (T) -> Unit) {
+private fun <T> ChoiceMenu(selection: T, options: List<T>, label: (T) -> String, clickLabel: String, onSelect: (T) -> Unit, enabled: Boolean = true) {
     var open by remember { mutableStateOf(false) }
     Menu(expanded = open, onExpandedChange = { open = it }, actions = options.map { option ->
         MenuAction(label(option), systemName = if (option == selection) "checkmark" else null, onClick = { onSelect(option) })
     }, anchor = { toggle ->
         Row(
-            Modifier.clickable(role = Role.Button, onClickLabel = clickLabel, onClick = toggle),
+            Modifier.clickable(enabled = enabled, role = Role.Button, onClickLabel = clickLabel, onClick = toggle),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
