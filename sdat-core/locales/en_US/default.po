@@ -95,13 +95,6 @@ msgstr ""
 "Allow SDAT to retain recently loaded images in memory to improve "
 "performance and reduce network traffic (estimated 50 MiB limit)"
 
-msgid ""
-"Allow SDAT to run in the background by hiding the player window instead "
-"of quitting the application"
-msgstr ""
-"Allow SDAT to run in the background by hiding the player window instead "
-"of quitting the application"
-
 msgid "Allow SDAT to send scrobbling data to Last.fm"
 msgstr "Allow SDAT to send scrobbling data to Last.fm"
 
@@ -314,6 +307,9 @@ msgstr "Images"
 msgid "Internal Error"
 msgstr "Internal Error"
 
+msgid "Keep playing when the window is closed"
+msgstr "Keep playing when the window is closed"
+
 msgid "Keyboard Shortcuts"
 msgstr "Keyboard Shortcuts"
 
@@ -466,6 +462,9 @@ msgstr "Not found"
 
 msgid "Older"
 msgstr "Older"
+
+msgid "Open SDAT"
+msgstr "Open SDAT"
 
 msgid "Open TIDAL Page"
 msgstr "Open TIDAL Page"

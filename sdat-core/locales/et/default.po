@@ -95,13 +95,6 @@ msgstr ""
 "Luba Tonearmil säilitada hiljuti laaditud pildid mälus, et parandada "
 "jõudlust ja vähendada võrguliiklust (hinnanguline piirang 50 MiB)"
 
-msgid ""
-"Allow SDAT to run in the background by hiding the player window instead "
-"of quitting the application"
-msgstr ""
-"Rakenduse sulgemisel luba Tonearmil peita end esiplaanilt ja jääda taustal "
-"tööle"
-
 msgid "Allow SDAT to send scrobbling data to Last.fm"
 msgstr ""
 "Luba Tonearmil saata kraasimisandmeid (lugude esitamiste ja meeldimiste "
@@ -315,6 +308,9 @@ msgstr "Pildid"
 msgid "Internal Error"
 msgstr "Sisemine viga"
 
+msgid "Keep playing when the window is closed"
+msgstr "Jätka taasesitust pärast akna sulgemist"
+
 msgid "Keyboard Shortcuts"
 msgstr "Klaviatuuri kiirvalikud"
 
@@ -468,6 +464,9 @@ msgstr "No ei leidu midagi"
 
 msgid "Older"
 msgstr "Vanemad"
+
+msgid "Open SDAT"
+msgstr "Ava SDAT"
 
 msgid "Open TIDAL Page"
 msgstr "Ava TIDAL-i leht"

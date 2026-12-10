@@ -735,6 +735,19 @@ impl GuestSession {
         Some(Target { item_id: a.item_id.clone(), track_id: a.track_id.clone(), position_ms: pos, playing: a.playing })
     }
 
+    /// The track expected to play, even while the clock cannot place it on the timeline.
+    #[cfg(any(test, feature = "live-net"))]
+    pub(crate) fn expected_playing_track(&self, now_ns: i64, latency_ms: i64) -> Option<String> {
+        if self.phase != GuestPhase::Joined {
+            return None;
+        }
+        match self.target(now_ns, latency_ms) {
+            Some(target) if target.playing => target.track_id,
+            Some(_) => None,
+            None => self.anchor().filter(|anchor| anchor.playing)?.track_id.clone(),
+        }
+    }
+
     /// Drift correction for a player at `actual_ms` playing the target item.
     pub fn correction(&mut self, now_ns: i64, latency_ms: i64, actual_ms: i64) -> Correction {
         match self.target(now_ns, latency_ms) {

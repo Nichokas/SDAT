@@ -46,6 +46,8 @@ keyring = { version = "3.6.3", default-features = false, features = ["windows-na
 windows = { version = "0.62.2", features = ["Foundation", "Media", "Media_Playback", "Storage_Streams"] }
 
 [target."cfg(unix)".dependencies]
+ksni = "0.3.8"
 libsecret = "0.9.0"
+tokio = { version = "1", features = ["rt-multi-thread"] }
 zbus = "5"
 

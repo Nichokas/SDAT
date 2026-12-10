@@ -102,14 +102,6 @@ msgid ""
 "performance and reduce network traffic (estimated 50 MiB limit)"
 msgstr ""
 
-#, fuzzy
-msgid ""
-"Allow SDAT to run in the background by hiding the player window instead "
-"of quitting the application"
-msgstr ""
-"Позволи на SDAT да работи във фонов режим като скрива прозореца, вместо "
-"да спира приложението"
-
 msgid "Allow SDAT to send scrobbling data to Last.fm"
 msgstr "Позволи на SDAT да изпраща скробълинг информация към Last.fm"
 
@@ -324,6 +316,9 @@ msgstr "Изображения"
 msgid "Internal Error"
 msgstr "Вътрешна Грешка"
 
+msgid "Keep playing when the window is closed"
+msgstr "Продължаване на възпроизвеждането при затваряне на прозореца"
+
 msgid "Keyboard Shortcuts"
 msgstr "Клавишни Комбинации"
 
@@ -470,6 +465,9 @@ msgstr ""
 
 msgid "Older"
 msgstr ""
+
+msgid "Open SDAT"
+msgstr "Отваряне на SDAT"
 
 msgid "Open TIDAL Page"
 msgstr ""

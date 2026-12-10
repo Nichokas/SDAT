@@ -1,5 +1,6 @@
 import SwiftUI
 import SafariServices
+import PhotosUI
 
 struct SettingsView: View {
     @Environment(Session.self) private var session
@@ -14,12 +15,28 @@ struct SettingsView: View {
     @State private var hasListenBrainz = Keychain.get("listenbrainz.token") != nil
     @State private var country = preferredCountry()
     @State private var automatic: Country?
+    @State private var profile = Profile.shared
+    @State private var pickedPicture: PhotosPickerItem?
 
     var body: some View {
         @Bindable var prefs = prefs
         let cache = AudioCache.shared
         List {
             Section("Account") {
+                PhotosPicker(selection: $pickedPicture, matching: .images) {
+                    HStack(spacing: 12) {
+                        Avatar(url: profile.pictureURL).frame(width: 40, height: 40)
+                        Text("Change profile picture")
+                        Spacer()
+                        if profile.uploading { ProgressView() }
+                    }
+                }
+                .disabled(profile.uploading)
+                .onChange(of: pickedPicture) { _, item in
+                    guard let item else { return }
+                    pickedPicture = nil
+                    Task { await profile.change(to: item) }
+                }
                 Button("Sessions and devices") { openURL(URL(string: "https://account.tidal.com/")!) }
                 Button("Log out", role: .destructive) { confirmLogout = true }
             }
@@ -30,22 +47,31 @@ struct SettingsView: View {
                     set: { prefs.streamingQuality = $0; player.reloadQuality() }
                 ))
                 Toggle(isOn: Binding(
-                    get: { prefs.dolbyAtmos },
+                    get: { prefs.dolbyAtmos && !prefs.bitPerfect },
                     set: { prefs.dolbyAtmos = $0; player.reloadQuality() }
                 )) {
                     Text("Dolby Atmos")
-                    Text("Play the Atmos mix of tracks that have one.")
+                    Text(prefs.bitPerfect ? "Off while bit-perfect is on." : "Play the Atmos mix of tracks that have one.")
                 }
+                .disabled(prefs.bitPerfect)
                 Toggle("Preload next tracks", isOn: $prefs.preloadNext)
                 Toggle("Autoplay similar music", isOn: $prefs.autoplay)
                 Picker("Normalize volume", selection: Binding(
-                    get: { prefs.volumeNormalization },
+                    get: { prefs.normalization },
                     set: { player.setVolumeNormalization($0) }
                 )) {
                     ForEach(VolumeNormalization.allCases) { Text($0.label).tag($0) }
                 }
+                .disabled(prefs.bitPerfect)
+                Toggle(isOn: Binding(
+                    get: { prefs.bitPerfect },
+                    set: { player.setBitPerfect($0) }
+                )) {
+                    Text("Bit-perfect")
+                    Text("SDAT sends lossless tracks untouched and asks iOS to run a USB DAC at each track's own sample rate.")
+                }
             } header: { Text("Playback") } footer: {
-                Text("Evens out loudness between tracks with TIDAL's loudness data. Automatic keeps an album's own balance while you play the album. Tracks are only turned down, never up.")
+                Text("Normalize volume evens out loudness between tracks with TIDAL's loudness data. Automatic keeps an album's own balance while you play the album. Tracks are only turned down, never up.\n\nBit-perfect turns off normalization and Dolby Atmos. iOS has no exclusive mode: it still mixes other apps' sounds into the output, and below full system volume it may scale the samples unless your DAC handles the volume itself. Bluetooth and the built-in speaker convert the audio anyway.")
             }
 
             Section("Downloads") {

@@ -13,7 +13,12 @@ final class Player: LivePlaybackPort {
 
     enum Repeat { case off, all, one }
     enum Origin { case network, cached, downloaded }
-    struct Source { var stream: Stream; var origin: Origin }
+    struct Source {
+        var stream: Stream
+        var origin: Origin
+        /// Hz, read only for a lossless stream while bit-perfect is on.
+        var sampleRate: Int? = nil
+    }
 
     private struct QueueEntry: Equatable {
         let id = UUID()
@@ -48,6 +53,8 @@ final class Player: LivePlaybackPort {
     private(set) var loaded: Source? {
         didSet {
             if let q = loaded?.stream.delivery, q != shownDelivery { shownDelivery = q }
+            // Between tracks the rate stays: clearing it would switch the output twice.
+            if let loaded { Self.preferSampleRate(of: loaded) }
         }
     }
     var origin: Origin { loaded?.origin ?? .network }
@@ -80,6 +87,7 @@ final class Player: LivePlaybackPort {
     @ObservationIgnored lazy var liveEngine = LiveEngine(port: self)
     private var infinite: Shuffle?
     private var loadTask: Task<Void, Never>?
+    private var sampleRateTask: Task<Void, Never>?
     private var preloadTask: Task<Void, Never>?
     @ObservationIgnored private var advanceTask: Task<Void, Never>?
     private var preloaded: (trackId: String, item: AVPlayerItem, source: Source)?
@@ -553,6 +561,50 @@ final class Player: LivePlaybackPort {
         normalize()
     }
 
+    /// A track that changes stream with it (an Atmos mix) restarts and reads its rate as it loads; any other reads it here.
+    func setBitPerfect(_ on: Bool) {
+        sampleRateTask?.cancel()
+        sampleRateTask = nil
+        let request = Preferences.shared.streamRequest
+        Preferences.shared.bitPerfect = on
+        normalize()
+        if Preferences.shared.streamRequest != request { reloadQuality() }
+        guard on else {
+            Self.preferSampleRate(0)
+            invalidatePreload()
+            return
+        }
+        clearPreload()
+        guard let s = loaded else { return }
+        let started = starts
+        sampleRateTask = Task {
+            let rated = await Self.withSampleRate(s)
+            guard !Task.isCancelled, starts == started, loaded?.stream.url == s.stream.url else { return }
+            loaded = rated
+            invalidatePreload()
+        }
+    }
+
+    /// iOS has no exclusive output. Bit-perfect asks it to run the output at the lossless stream's own rate, so the
+    /// system mixer can use it when the output supports it. A rate of 0 leaves the choice to iOS.
+    private static func preferSampleRate(of s: Source) {
+        guard Preferences.shared.bitPerfect else { return }
+        preferSampleRate(Double(s.sampleRate ?? 0))
+    }
+
+    private static func preferSampleRate(_ rate: Double) {
+        let session = AVAudioSession.sharedInstance()
+        guard session.preferredSampleRate != rate else { return }
+        do { try session.setPreferredSampleRate(rate) } catch { audioFailed("set sample rate \(rate)", error) }
+    }
+
+    private static func withSampleRate(_ s: Source) async -> Source {
+        guard Preferences.shared.bitPerfect, s.sampleRate == nil, s.stream.delivery.lossless else { return s }
+        var s = s
+        s.sampleRate = await Downloads.sampleRate(of: s.stream.url)
+        return s
+    }
+
     /// Call after every write of `loaded`, with `queue`, `index` and `current` already set.
     private func applyLoudness() {
         loadedInAlbum = inAlbum
@@ -563,7 +615,7 @@ final class Player: LivePlaybackPort {
     private func normalize() {
         avPlayer.volume = loaded.map {
             Float(normalizedVolume(trackGain: $0.stream.trackGain, albumGain: $0.stream.albumGain,
-                                   mode: Preferences.shared.volumeNormalization, inAlbum: loadedInAlbum))
+                                   mode: Preferences.shared.normalization, inAlbum: loadedInAlbum))
         } ?? 1
     }
 
@@ -747,6 +799,7 @@ final class Player: LivePlaybackPort {
         seekGeneration += 1
         seeking = false
         loadTask?.cancel(); loadTask = nil
+        sampleRateTask?.cancel(); sampleRateTask = nil
         advanceTask?.cancel(); advanceTask = nil
         liveEngine.cancelLiveSeek()
         liveEngine.clearTrackEnded()
@@ -923,7 +976,7 @@ final class Player: LivePlaybackPort {
     }
 
     private static func source(_ id: String) async throws -> Source {
-        if let s = local(id) { return s }
+        if let s = local(id) { return await withSampleRate(s) }
         return try await online(id)
     }
 
@@ -941,7 +994,7 @@ final class Player: LivePlaybackPort {
     private static func online(_ id: String) async throws -> Source {
         var s = try await SDAT.stream(trackId: id, request: Preferences.shared.streamRequest)
         if let u = await Downloads.bestVariantURL(of: s.url) { s.url = u.absoluteString }
-        return Source(stream: s, origin: .network)
+        return await withSampleRate(Source(stream: s, origin: .network))
     }
 
     /// Prepares the next track's AVPlayerItem behind the current one (gapless-ish start).
@@ -972,11 +1025,15 @@ final class Player: LivePlaybackPort {
                   !Task.isCancelled, !liveEngine.liveFollowing, starts == started,
                   current?.id == cur.id, let url = URL(string: s.stream.url),
                   let curItem = avPlayer.currentItem, curItem === playingItem else { return }
+            if s.origin != .network { fillCold(cur) }
+            // AVQueuePlayer can start the item before the observer can request a new rate.
+            if Preferences.shared.bitPerfect {
+                guard let rate = s.sampleRate, rate == loaded?.sampleRate else { return }
+            }
             let item = Self.makeItem(url)
             guard avPlayer.canInsert(item, after: curItem) else { return }
             avPlayer.insert(item, after: curItem)
             preloaded = (next.id, item, s)
-            if s.origin != .network { fillCold(cur) }
         }
     }
 
@@ -1199,9 +1256,8 @@ final class Player: LivePlaybackPort {
     private func trackEnded(_ item: AVPlayerItem?) {
         guard let item, item === playingItem else { return }
         let s = starts, g = seekGeneration
-        // The engine moves on to a queued preload by itself, sometimes only after this notification
-        // (e.g. when the sample rate changes); `engineMoved` adopts it then. Starting the track
-        // anew here would drop the preload that is already playing and replay it from 0.
+        // The engine can move on to a queued preload after this notification; `engineMoved` adopts it then.
+        // Starting the track again would replay the preload from 0.
         if !liveEngine.liveFollowing, let p = preloaded, avPlayer.items().contains(p.item) {
             // A preload that fails, is removed or never comes up loads the next track the usual way.
             Task { [weak self] in
@@ -1654,7 +1710,9 @@ final class Player: LivePlaybackPort {
                                               object: session, queue: .main) { [weak self] n in
             let raw = n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
             MainActor.assumeIsolated {
-                guard let raw, AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
+                guard let raw, let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
+                if reason == .newDeviceAvailable, let loaded = self?.loaded { Self.preferSampleRate(of: loaded) }
+                guard reason == .oldDeviceUnavailable else { return }
                 // A Listen Together hold must not start on the speaker once the guests are ready.
                 if Live.shared.endHoldPaused() { return }
                 guard let self, self.playbackRequested, self.isPlaying || self.loading else { return }
@@ -1829,6 +1887,7 @@ extension Player {
     func stopAndClear() {
         liveEngine.cancelLiveSeek()
         resetPlaybackState()
+        if Preferences.shared.bitPerfect { Self.preferSampleRate(0) }
         // With `current` nil any later persist() (tick, scene change) only clears again;
         // the store's serial queue keeps this delete after any save already queued.
         PlaybackStore.clear()

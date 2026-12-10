@@ -15679,6 +15679,23 @@ public func setFavourite(kind: FavouriteKind, id: String, favourite: Bool)async 
             errorHandler: FfiConverterTypeFfiError_lift
         )
 }
+/**
+ * Makes `jpeg` the user's TIDAL profile picture; returns the new picture's URL when TIDAL lists one.
+ */
+public func setProfilePicture(jpeg: Data)async throws  -> String?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_func_set_profile_picture(FfiConverterData.lower(jpeg)
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterOptionString.lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
 public func track(id: String)async throws  -> Track  {
     return
         try  await uniffiRustCallAsync(
@@ -16307,6 +16324,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_set_favourite() != 31746) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_set_profile_picture() != 30835) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_track() != 25541) {

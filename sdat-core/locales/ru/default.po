@@ -134,12 +134,6 @@ msgstr ""
 "повышения производительности и снижения сетевого трафика (предполагаемый "
 "лимит — 50 МиБ)"
 
-#: internal/ui/window_preferences.go:24
-msgid "Allow SDAT to run in the background by hiding the player window instead of quitting the application"
-msgstr ""
-"Разрешить SDAT работать в фоне, скрывая окно проигрывателя вместо выхода "
-"из приложения"
-
 #: internal/ui/window_preferences.go:167
 msgid "Allow SDAT to send scrobbling data to Last.fm"
 msgstr "Разрешить SDAT отправлять данные скробблинга в Last.fm"
@@ -425,6 +419,9 @@ msgstr "Изображения"
 msgid "Internal Error"
 msgstr "Внутренняя ошибка"
 
+msgid "Keep playing when the window is closed"
+msgstr "Продолжать воспроизведение после закрытия окна"
+
 #: internal/ui/window_shortcuts.go:15
 #: internal/ui/window_sidebar.go:33
 msgid "Keyboard Shortcuts"
@@ -645,6 +642,9 @@ msgstr "Не найден"
 #: internal/ui/routes/feed.go:87
 msgid "Older"
 msgstr "Более старые"
+
+msgid "Open SDAT"
+msgstr "Открыть SDAT"
 
 #: internal/ui/components/linking/linking.go:79
 msgid "Open TIDAL Page"
