@@ -166,6 +166,15 @@ class HostPublisherTest {
         assertEquals(30_000L, host.anchors.last().positionMs)
     }
 
+    @Test fun aHeldSeekPublishesEvenAtThePositionPlayingAudioWouldHaveReached() {
+        host.held = true
+        publish(0, 0)
+        publish(400, 400, playing = false)
+
+        assertEquals(listOf(0L, 400L), host.anchors.map { it.positionMs })
+        assertTrue(host.anchors.all { it.playing })
+    }
+
     @Test fun aQueueChangeIsSharedWithAFreshAnchor() {
         publish(0, 0)
         publish(1_000, 1_000, queue = listOf("b", "c"))
@@ -241,7 +250,7 @@ class HostPublisherTest {
         publish(1_200, 0, playing = false, queue = listOf("c"))
         // It starts where the held anchor already puts it: no new anchor goes out.
         val sent = host.anchors.size
-        publish(1_250, 50, playing = true, queue = listOf("c"))
+        publish(1_250, 0, playing = true, queue = listOf("c"))
         assertEquals(sent, host.anchors.size)
         assertEquals(listOf("pause", "pause"), player)
     }

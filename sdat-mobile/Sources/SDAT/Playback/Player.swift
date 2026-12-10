@@ -465,6 +465,7 @@ final class Player: LivePlaybackPort {
 
     var liveHasItem: Bool { liveEngine.liveHasItem }
     var liveHostPosition: Double { liveEngine.liveHostPosition }
+    var liveSeekTarget: Double? { seeking ? position : nil }
     var liveItem: (any LivePlaybackItem)? { playbackItem }
     var liveReady: Bool {
         guard let item = playbackItem, item.status == .readyToPlay,

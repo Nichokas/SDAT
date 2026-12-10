@@ -163,8 +163,9 @@ internal class HostPublisher(
         val at = now()
         val s = sent
         if (!force && s != null && s.item == item && s.playing == playing && at - s.at < REFRESH_MS) {
-            val expected = s.ms + if (playing) at - s.at else 0
-            if (abs(expected - positionMs) < JUMP_MS) return holdPlayer(playerPlaying)
+            val expected = s.ms + if (playing && !held) at - s.at else 0
+            val unchanged = if (held) positionMs == s.ms else abs(expected - positionMs) < JUMP_MS
+            if (unchanged) return holdPlayer(playerPlaying)
         }
         host.setPlayback(item, current, positionMs, playing)
         sent = Anchor(item, playing, positionMs, at)

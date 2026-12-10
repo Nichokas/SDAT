@@ -642,14 +642,16 @@ final class Live {
         let item = player.current == nil ? nil : itemIds.first
         // A held player still means to play (see `LiveHost.playbackHeld`).
         let playing = player.liveEngine.liveHostPlaying || held
-        let pos = player.liveEngine.liveHostPosition
+        let pos = (held ? player.liveSeekTarget : nil) ?? player.liveEngine.liveHostPosition
+        let positionMs = Int64(pos * 1000)
         let now = ProcessInfo.processInfo.systemUptime
         if !force, let s = sent, s.item == item, s.playing == playing {
             let elapsed = now - s.at
-            let expected = s.pos + (playing ? elapsed : 0)
-            if elapsed < Self.hostRefresh, abs(expected - pos) < 0.25 { return }
+            let expected = s.pos + (playing && !held ? elapsed : 0)
+            let unchanged = held ? positionMs == Int64(s.pos * 1000) : abs(expected - pos) < 0.25
+            if elapsed < Self.hostRefresh, unchanged { return }
         }
-        host.setPlayback(itemId: item, trackId: player.current?.id, positionMs: Int64(pos * 1000), playing: playing)
+        host.setPlayback(itemId: item, trackId: player.current?.id, positionMs: positionMs, playing: playing)
         sent = (item, playing, pos, now)
         if host.playbackHeld() { holdForGuests() }
     }
