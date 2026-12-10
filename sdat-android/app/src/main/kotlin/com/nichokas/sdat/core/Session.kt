@@ -24,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.tonearm_ffi.AppConfig
+import uniffi.tonearm_ffi.FfiException
 import uniffi.tonearm_ffi.LoginTokens
 import uniffi.tonearm_ffi.Quality
 import uniffi.tonearm_ffi.TokenStore
@@ -49,6 +50,9 @@ class Session(context: Context) : TokenStore {
     var uploadingPicture by mutableStateOf(false)
         private set
 
+    /** Read from TIDAL once per run, as on iOS: a later read can still return the picture an upload replaced. */
+    var pictureLoaded = false
+
     /** Makes the picked image the TIDAL profile picture. */
     fun changeProfilePicture(uri: Uri) {
         uploadingPicture = true
@@ -56,11 +60,14 @@ class Session(context: Context) : TokenStore {
             try {
                 val jpeg = withContext(Dispatchers.Default) { squareJpeg(app.contentResolver, uri) }
                 profilePicture = setProfilePicture(jpeg) ?: runCatching { profilePictureUrl() }.getOrDefault(profilePicture)
+                pictureLoaded = true
                 Chrome.flash("Profile picture changed")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Chrome.flash(friendlyMessage(e))
+                val message = friendlyMessage(e)
+                // The core words these for the user, such as setting up a TIDAL profile first.
+                Chrome.flash(if (e is FfiException.Other) e.detail else message)
             } finally {
                 uploadingPicture = false
             }
@@ -84,6 +91,7 @@ class Session(context: Context) : TokenStore {
             AudioCache.purge(keepPlaying = true)
         }
         picture.value = null
+        pictureLoaded = false
         // Before the new session is saved, so a process killed in between can't pair it with the old history.
         Recents.clear()
         Discover.reset()
@@ -115,6 +123,7 @@ class Session(context: Context) : TokenStore {
         Downloads.removeAll()
         prefs.edit { clear() }
         picture.value = null
+        pictureLoaded = false
         Favs.clear()
         OwnPlaylists.clear()
         SpotifyImporter.clear()
@@ -173,7 +182,7 @@ internal object Vault {
 private fun squareJpeg(resolver: ContentResolver, uri: Uri): ByteArray {
     val image = ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-        decoder.setTargetSampleSize(maxOf(1, minOf(info.size.width, info.size.height) / 1080))
+        decoder.setTargetSampleSize(maxOf(1, minOf(info.size.width, info.size.height) / 1080, maxOf(info.size.width, info.size.height) / 4096))
     }
     val side = minOf(image.width, image.height)
     val scale = minOf(1f, 1080f / side)

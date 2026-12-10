@@ -35,7 +35,7 @@ struct SettingsView: View {
                 .onChange(of: pickedPicture) { _, item in
                     guard let item else { return }
                     pickedPicture = nil
-                    Task { await profile.change(to: try? await item.loadTransferable(type: Data.self)) }
+                    Task { await profile.change(to: item) }
                 }
                 Button("Sessions and devices") { openURL(URL(string: "https://account.tidal.com/")!) }
                 Button("Log out", role: .destructive) { confirmLogout = true }

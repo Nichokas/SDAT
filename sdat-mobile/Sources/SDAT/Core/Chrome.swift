@@ -1,4 +1,5 @@
 import ImageIO
+import PhotosUI
 import SwiftUI
 import UIKit
 
@@ -137,15 +138,19 @@ final class Profile {
     private(set) var uploading = false
 
     /// Makes a picked image the TIDAL profile picture.
-    func change(to picked: Data?) async {
+    func change(to item: PhotosPickerItem) async {
+        guard !uploading else { return }
         uploading = true
         defer { uploading = false }
         generation &+= 1
         let gen = generation
+        let picked = try? await item.loadTransferable(type: Data.self)
         guard let jpeg = await Task.detached(operation: { picked.flatMap(Profile.squareJPEG) }).value else {
             Chrome.shared.flash("Couldn't read that picture")
             return
         }
+        // Signed out while the photo loaded: it must not reach the next account.
+        guard gen == generation else { return }
         do {
             let url = try await setProfilePicture(jpeg: jpeg)
             guard gen == generation else { return }
@@ -159,7 +164,9 @@ final class Profile {
             Chrome.shared.flash("Profile picture changed")
         } catch {
             guard gen == generation else { return }
-            Chrome.shared.flash(friendlyMessage(error))
+            let message = friendlyMessage(error)
+            // The core words these for the user, such as setting up a TIDAL profile first.
+            if case .Other(let detail)? = error as? FfiError { Chrome.shared.flash(detail) } else { Chrome.shared.flash(message) }
         }
     }
 
