@@ -33,7 +33,7 @@ fun ProfileButton(session: Session, onClick: () -> Unit, modifier: Modifier = Mo
 }
 
 @Composable
-private fun Avatar(url: String?) {
+internal fun Avatar(url: String?) {
     val circle = Modifier.fillMaxSize().clip(CircleShape)
     if (url != null) {
         AsyncImage(url, contentDescription = null, modifier = circle, contentScale = ContentScale.Crop)

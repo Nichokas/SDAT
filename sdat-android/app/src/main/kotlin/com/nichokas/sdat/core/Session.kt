@@ -1,22 +1,34 @@
 package com.nichokas.sdat.core
 
+import android.content.ContentResolver
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.graphics.Matrix
+import android.net.Uri
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
+import java.io.ByteArrayOutputStream
 import java.security.KeyStore
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import uniffi.tonearm_ffi.AppConfig
 import uniffi.tonearm_ffi.LoginTokens
 import uniffi.tonearm_ffi.Quality
 import uniffi.tonearm_ffi.TokenStore
+import uniffi.tonearm_ffi.profilePictureUrl
+import uniffi.tonearm_ffi.setProfilePicture
 import uniffi.tonearm_ffi.sessionChanged
 
 /** TIDAL credentials for the core; the refresh token is encrypted with an Android Keystore key. */
@@ -33,6 +45,27 @@ class Session(context: Context) : TokenStore {
     var profilePicture: String?
         get() = picture.value
         set(url) { picture.value = url; prefs.edit { putString(PICTURE, url) } }
+
+    var uploadingPicture by mutableStateOf(false)
+        private set
+
+    /** Makes the picked image the TIDAL profile picture. */
+    fun changeProfilePicture(uri: Uri) {
+        uploadingPicture = true
+        Chrome.actionScope.launch {
+            try {
+                val jpeg = withContext(Dispatchers.Default) { squareJpeg(app.contentResolver, uri) }
+                profilePicture = setProfilePicture(jpeg) ?: runCatching { profilePictureUrl() }.getOrDefault(profilePicture)
+                Chrome.flash("Profile picture changed")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Chrome.flash(friendlyMessage(e))
+            } finally {
+                uploadingPicture = false
+            }
+        }
+    }
 
     override fun credentials(): LoginTokens? {
         val session = prefs.all
@@ -134,4 +167,16 @@ internal object Vault {
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes, 0, IV_BYTES))
         String(cipher.doFinal(bytes, IV_BYTES, bytes.size - IV_BYTES))
     }.getOrNull()
+}
+
+/** The centred square of an image, at most 1080 px, as JPEG; ImageDecoder applies the EXIF orientation. */
+private fun squareJpeg(resolver: ContentResolver, uri: Uri): ByteArray {
+    val image = ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        decoder.setTargetSampleSize(maxOf(1, minOf(info.size.width, info.size.height) / 1080))
+    }
+    val side = minOf(image.width, image.height)
+    val scale = minOf(1f, 1080f / side)
+    val square = Bitmap.createBitmap(image, (image.width - side) / 2, (image.height - side) / 2, side, side, Matrix().apply { setScale(scale, scale) }, true)
+    return ByteArrayOutputStream().also { square.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
 }

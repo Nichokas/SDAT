@@ -1,5 +1,6 @@
 import SwiftUI
 import SafariServices
+import PhotosUI
 
 struct SettingsView: View {
     @Environment(Session.self) private var session
@@ -14,12 +15,28 @@ struct SettingsView: View {
     @State private var hasListenBrainz = Keychain.get("listenbrainz.token") != nil
     @State private var country = preferredCountry()
     @State private var automatic: Country?
+    @State private var profile = Profile.shared
+    @State private var pickedPicture: PhotosPickerItem?
 
     var body: some View {
         @Bindable var prefs = prefs
         let cache = AudioCache.shared
         List {
             Section("Account") {
+                PhotosPicker(selection: $pickedPicture, matching: .images) {
+                    HStack(spacing: 12) {
+                        Avatar(url: profile.pictureURL).frame(width: 40, height: 40)
+                        Text("Change profile picture")
+                        Spacer()
+                        if profile.uploading { ProgressView() }
+                    }
+                }
+                .disabled(profile.uploading)
+                .onChange(of: pickedPicture) { _, item in
+                    guard let item else { return }
+                    pickedPicture = nil
+                    Task { await profile.change(to: try? await item.loadTransferable(type: Data.self)) }
+                }
                 Button("Sessions and devices") { openURL(URL(string: "https://account.tidal.com/")!) }
                 Button("Log out", role: .destructive) { confirmLogout = true }
             }

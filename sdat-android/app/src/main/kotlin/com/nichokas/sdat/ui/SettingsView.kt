@@ -4,6 +4,9 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,6 +24,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -92,11 +96,21 @@ fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashRe
     val destructive = SdatTheme.colors.destructive
     LaunchedEffect(Unit) { Region.loadAutomatic() }
     LaunchedEffect(Unit) { AudioCache.refresh() }
+    val pickPicture = rememberLauncherForActivityResult(PickVisualMedia()) { uri -> uri?.let(session::changeProfilePicture) }
 
     SdatPage(title = "Settings", onBack = onBack) {
         item {
             Section("Account") {
-                ListRow("Sessions and devices", showTopSeparator = false, onClick = { context.open("https://account.tidal.com/") }, showDisclosure = false)
+                ListRow(
+                    "Change profile picture",
+                    showTopSeparator = false,
+                    enabled = !session.uploadingPicture,
+                    leading = { Box(Modifier.size(40.dp)) { Avatar(session.profilePicture) } },
+                    trailing = { if (session.uploadingPicture) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) },
+                    showDisclosure = false,
+                    onClick = { pickPicture.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) },
+                )
+                ListRow("Sessions and devices", onClick = { context.open("https://account.tidal.com/") }, showDisclosure = false)
                 ListRow("Log out", titleColor = destructive, onClick = { confirmLogout = true }, showDisclosure = false)
             }
         }
