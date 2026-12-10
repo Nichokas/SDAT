@@ -331,6 +331,12 @@ pub async fn profile_picture_url() -> Result<Option<String>, FfiError> {
     .await
 }
 
+/// Makes `jpeg` the user's TIDAL profile picture; returns the new picture's URL when TIDAL lists one.
+#[uniffi::export]
+pub async fn set_profile_picture(jpeg: Vec<u8>) -> Result<Option<String>, FfiError> {
+    run(move || api::set_profile_picture(&jpeg)).await
+}
+
 /// Removes the selected track occurrence from one of the user's playlists.
 #[uniffi::export]
 pub async fn remove_from_playlist(playlist_id: String, track_id: String, item_id: String) -> Result<(), FfiError> {

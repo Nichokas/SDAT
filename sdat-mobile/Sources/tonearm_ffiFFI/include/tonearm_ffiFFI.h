@@ -1466,6 +1466,11 @@ uint64_t uniffi_tonearm_ffi_fn_func_search_tracks(RustBuffer query, RustCallStat
 uint64_t uniffi_tonearm_ffi_fn_func_set_favourite(RustBuffer kind, RustBuffer id, int8_t favourite
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_SET_PROFILE_PICTURE
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_SET_PROFILE_PICTURE
+uint64_t uniffi_tonearm_ffi_fn_func_set_profile_picture(RustBuffer jpeg
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_TRACK
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_TRACK
 uint64_t uniffi_tonearm_ffi_fn_func_track(RustBuffer id
@@ -2286,6 +2291,12 @@ uint16_t uniffi_tonearm_ffi_checksum_func_search_tracks(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_SET_FAVOURITE
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_SET_FAVOURITE
 uint16_t uniffi_tonearm_ffi_checksum_func_set_favourite(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_SET_PROFILE_PICTURE
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_SET_PROFILE_PICTURE
+uint16_t uniffi_tonearm_ffi_checksum_func_set_profile_picture(void
     
 );
 #endif

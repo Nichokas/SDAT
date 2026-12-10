@@ -981,6 +981,124 @@ pub fn user_picture_from(v: &serde_json::Value) -> Option<String> {
     v.get("data").and_then(user_picture_from)
 }
 
+/// Largest file TIDAL takes for an artwork.
+const MAX_ARTWORK_BYTES: usize = 20_000_000;
+
+/// Where TIDAL wants the bytes of a new artwork: a signed URL on another host.
+#[derive(Debug, PartialEq, Eq)]
+struct UploadLink {
+    href: String,
+    method: Method,
+    headers: Vec<(String, String)>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ArtworkStatus {
+    Pending,
+    /// Processed; `picture` is the file nearest the size the apps show, once TIDAL lists files.
+    Ready { picture: Option<String> },
+    Failed(String),
+}
+
+fn create_artwork_body(md5_hex: &str, size: usize) -> serde_json::Value {
+    serde_json::json!({ "data": { "type": "artworks", "attributes": { "mediaType": "IMAGE", "sourceFile": { "md5Hash": md5_hex, "size": size } } } })
+}
+
+fn profile_art_body(artwork_id: &str) -> serde_json::Value {
+    serde_json::json!({ "data": [{ "type": "artworks", "id": artwork_id }] })
+}
+
+/// The new artwork's id and upload link from the `POST /v2/artworks` answer.
+fn upload_link_from(created: &serde_json::Value) -> Result<(String, UploadLink)> {
+    let link = &created["data"]["attributes"]["sourceFile"]["uploadLink"];
+    let (Some(id), Some(href)) = (created["data"]["id"].as_str(), link["href"].as_str()) else {
+        return Err(CoreError::Decode("TIDAL returned no upload link for the picture".into()));
+    };
+    let headers = link["meta"]["headers"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect();
+    let method = Method::from_bytes(link["meta"]["method"].as_str().unwrap_or("PUT").as_bytes()).map_err(|e| CoreError::Decode(format!("upload method: {e}")))?;
+    Ok((id.to_owned(), UploadLink { href: href.to_owned(), method, headers }))
+}
+
+/// Reads a `GET /v2/artworks/{id}` answer.
+fn artwork_status(doc: &serde_json::Value) -> ArtworkStatus {
+    let attributes = &doc["data"]["attributes"];
+    match attributes["sourceFile"]["status"]["technicalFileStatus"].as_str() {
+        Some("OK") => {
+            let files = attributes["files"].as_array().into_iter().flatten();
+            let nearest = files.filter_map(|f| Some((f["href"].as_str()?, f["meta"]["width"].as_u64()?))).min_by_key(|(_, w)| w.abs_diff(320));
+            ArtworkStatus::Ready { picture: nearest.map(|(href, _)| href.to_owned()) }
+        }
+        Some("UPLOAD_REQUESTED" | "PROCESSING") | None => ArtworkStatus::Pending,
+        Some(other) => ArtworkStatus::Failed(format!("TIDAL could not process the picture ({other})")),
+    }
+}
+
+fn upload_artwork(link: &UploadLink, jpeg: &[u8], md5_base64: &str) -> Result<()> {
+    // A signed URL on another host: never send it TIDAL's token.
+    let mut rb = http().request(link.method.clone(), &link.href).body(jpeg.to_vec());
+    let has = |name: &str| link.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name));
+    if !has("Content-Type") {
+        rb = rb.header("Content-Type", "image/jpeg");
+    }
+    if !has("Content-MD5") {
+        rb = rb.header("Content-MD5", md5_base64);
+    }
+    for (k, v) in &link.headers {
+        rb = rb.header(k, v);
+    }
+    // Not `send`: a 401 from this host says nothing about TIDAL's tokens.
+    let resp = crate::diag::net::send(rb)?;
+    if !resp.status().is_success() {
+        bail_http!(resp.status().as_u16(), "uploading the picture: {}", resp.status());
+    }
+    Ok(())
+}
+
+fn wait_for_artwork(account: &Account, artwork_id: &str) -> Result<Option<String>> {
+    const POLLS: usize = 20;
+    const FILE_POLLS: usize = 3;
+    let mut file_polls = 0;
+    for _ in 0..POLLS {
+        match artwork_status(&account.openapi_call(&Method::GET, &format!("/v2/artworks/{artwork_id}"), None)?) {
+            ArtworkStatus::Ready { picture: Some(p) } => return Ok(Some(p)),
+            ArtworkStatus::Ready { picture: None } if file_polls == FILE_POLLS => return Ok(None),
+            ArtworkStatus::Ready { picture: None } => file_polls += 1,
+            ArtworkStatus::Pending => {}
+            ArtworkStatus::Failed(m) => return Err(CoreError::Other(m)),
+        }
+        std::thread::sleep(Duration::from_millis(800));
+    }
+    if file_polls > 0 {
+        return Ok(None);
+    }
+    bail!("TIDAL is still processing the picture. Try again in a minute.")
+}
+
+/// Makes `jpeg` the signed-in user's profile picture and returns the URL of the processed
+/// picture, which the apps show at once because TIDAL's profile answer lags behind.
+pub fn set_profile_picture(jpeg: &[u8]) -> Result<Option<String>> {
+    use md5::{Digest, Md5};
+    if jpeg.is_empty() || jpeg.len() > MAX_ARTWORK_BYTES {
+        bail!("Pick a picture smaller than 20 MB.");
+    }
+    let account = account()?;
+    // A TIDAL profile is an artist: the picture belongs to that artist. 403/404: no profile.
+    let profile = match account.get_json(&format!("/v2/profiles/{}", account.user_id), &[]) {
+        Err(CoreError::Http { status: 403 | 404, .. }) => serde_json::Value::Null,
+        profile => profile?,
+    };
+    let Some(artist_id) = profile["artistId"].as_u64().filter(|&id| id != 0) else {
+        bail!("Set up your profile in the TIDAL app first, then change its picture here.");
+    };
+    let md5 = Md5::digest(jpeg);
+    let created = account.openapi_call(&Method::POST, "/v2/artworks", Some(&create_artwork_body(&crate::scrobbling::hex(&md5), jpeg.len())))?;
+    let (artwork_id, link) = upload_link_from(&created)?;
+    upload_artwork(&link, jpeg, &base64::engine::general_purpose::STANDARD.encode(md5))?;
+    let picture = wait_for_artwork(&account, &artwork_id)?;
+    account.openapi_call(&Method::PATCH, &format!("/v2/artists/{artist_id}/relationships/profileArt"), Some(&profile_art_body(&artwork_id)))?;
+    Ok(picture)
+}
+
 /// Returns (list, etag) or None when not modified.
 pub fn favourite_ids(user_id: &str, if_none_match: &str) -> Result<Option<(legacy::FavouritesIdLists, String)>> {
     let mut rb = request(Method::GET, &format!("/v1/users/{user_id}/favorites/ids"), &[])?;
@@ -1361,6 +1479,33 @@ mod playlist_tests {
     fn reads_user_picture() {
         assert_eq!(user_picture_from(&serde_json::json!({"id":1,"picture":"ab-cd"})).as_deref(), Some("ab-cd"));
         assert_eq!(user_picture_from(&serde_json::json!({"id":1,"picture":null})), None);
+    }
+
+    #[test]
+    fn profile_picture_request_bodies() {
+        assert_eq!(create_artwork_body("ab12", 7).to_string(), r#"{"data":{"attributes":{"mediaType":"IMAGE","sourceFile":{"md5Hash":"ab12","size":7}},"type":"artworks"}}"#);
+        assert_eq!(profile_art_body("9").to_string(), r#"{"data":[{"id":"9","type":"artworks"}]}"#);
+    }
+
+    #[test]
+    fn reads_upload_link() {
+        let created = |link: serde_json::Value| serde_json::json!({"data":{"id":"9","attributes":{"sourceFile":{"uploadLink":link}}}});
+        let with_meta = created(serde_json::json!({"href":"https://up/x","meta":{"method":"POST","headers":{"x-amz-acl":"private"}}}));
+        assert_eq!(upload_link_from(&with_meta).unwrap(), ("9".into(), UploadLink { href: "https://up/x".into(), method: Method::POST, headers: vec![("x-amz-acl".into(), "private".into())] }));
+        let bare = created(serde_json::json!({"href":"https://up/x"}));
+        assert_eq!(upload_link_from(&bare).unwrap().1, UploadLink { href: "https://up/x".into(), method: Method::PUT, headers: vec![] });
+        assert!(upload_link_from(&serde_json::json!({"data":{"id":"9"}})).is_err());
+    }
+
+    #[test]
+    fn reads_artwork_status() {
+        let doc = |status: &str, files: serde_json::Value| serde_json::json!({"data":{"attributes":{"sourceFile":{"status":{"technicalFileStatus":status}},"files":files}}});
+        assert_eq!(artwork_status(&doc("PROCESSING", serde_json::json!([]))), ArtworkStatus::Pending);
+        assert_eq!(artwork_status(&serde_json::json!({"data":{"attributes":{}}})), ArtworkStatus::Pending);
+        let files = serde_json::json!([{"href":"a","meta":{"width":1080,"height":1080}},{"href":"b","meta":{"width":320,"height":320}},{"href":"c","meta":{"width":160,"height":160}}]);
+        assert_eq!(artwork_status(&doc("OK", files)), ArtworkStatus::Ready { picture: Some("b".into()) });
+        assert_eq!(artwork_status(&doc("OK", serde_json::json!([]))), ArtworkStatus::Ready { picture: None });
+        assert_eq!(artwork_status(&doc("FAILED", serde_json::json!([]))), ArtworkStatus::Failed("TIDAL could not process the picture (FAILED)".into()));
     }
 
     #[test]

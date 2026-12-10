@@ -1,4 +1,5 @@
 import ImageIO
+import PhotosUI
 import SwiftUI
 import UIKit
 
@@ -131,6 +132,53 @@ final class Profile {
             loaded = true
             pictureURL = u
             UserDefaults.standard.set(u, forKey: "profilePicture320")
+        }
+    }
+
+    private(set) var uploading = false
+
+    /// Makes a picked image the TIDAL profile picture.
+    func change(to item: PhotosPickerItem) async {
+        guard !uploading else { return }
+        uploading = true
+        defer { uploading = false }
+        generation &+= 1
+        let gen = generation
+        let picked = try? await item.loadTransferable(type: Data.self)
+        guard let jpeg = await Task.detached(operation: { picked.flatMap(Profile.squareJPEG) }).value else {
+            Chrome.shared.flash("Couldn't read that picture")
+            return
+        }
+        // Signed out while the photo loaded: it must not reach the next account.
+        guard gen == generation else { return }
+        do {
+            let url = try await setProfilePicture(jpeg: jpeg)
+            guard gen == generation else { return }
+            if let url {
+                pictureURL = url
+                UserDefaults.standard.set(url, forKey: "profilePicture320")
+            } else {
+                loaded = false
+                await load()
+            }
+            Chrome.shared.flash("Profile picture changed")
+        } catch {
+            guard gen == generation else { return }
+            let message = friendlyMessage(error)
+            // The core words these for the user, such as setting up a TIDAL profile first.
+            if case .Other(let detail)? = error as? FfiError { Chrome.shared.flash(detail) } else { Chrome.shared.flash(message) }
+        }
+    }
+
+    /// The centred square of an image, at most 1080 px, as JPEG.
+    nonisolated static func squareJPEG(_ data: Data) -> Data? {
+        guard let image = UIImage(data: data) else { return nil }
+        let (w, h) = (image.size.width, image.size.height)
+        let side = min(w, h), scale = min(side, 1080) / side
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: side * scale, height: side * scale), format: format).jpegData(withCompressionQuality: 0.9) { _ in
+            image.draw(in: CGRect(x: (side - w) / 2 * scale, y: (side - h) / 2 * scale, width: w * scale, height: h * scale))
         }
     }
 }
