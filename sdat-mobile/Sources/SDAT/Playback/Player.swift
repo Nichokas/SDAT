@@ -439,10 +439,12 @@ final class Player: LivePlaybackPort {
             advanceTask?.cancel(); advanceTask = nil
             schedulePreload()
         }
+        position = secs
         if playbackItem != nil {
             seekGeneration += 1
             let generation = seekGeneration
             seeking = true
+            Live.shared.notifyHostChange()
             avPlayer.seek(to: CMTime(seconds: secs, preferredTimescale: 600)) { [weak self] _ in
                 Task { @MainActor in
                     if self?.seekGeneration == generation {
@@ -452,7 +454,6 @@ final class Player: LivePlaybackPort {
                 }
             }
         }
-        position = secs
         updateNowPlaying()
     }
 

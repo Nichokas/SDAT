@@ -3401,9 +3401,10 @@ public protocol LiveHostProtocol: AnyObject, Sendable {
     func setPlayNextObserver(observer: LivePlayNextObserver?) 
     
     /**
-     * Call on play, pause, seek and track change.
+     * Call on play, pause, seek and track change. `host_ready` is false
+     * when the host is still preparing the position of a held track.
      */
-    func setPlayback(itemId: String?, trackId: String?, positionMs: Int64, playing: Bool) 
+    func setPlayback(itemId: String?, trackId: String?, positionMs: Int64, playing: Bool, hostReady: Bool)
     
     /**
      * Replaces the shared queue (max 500); returns one entry id per track.
@@ -3642,16 +3643,18 @@ open func setPlayNextObserver(observer: LivePlayNextObserver?)  {try! rustCall()
 }
     
     /**
-     * Call on play, pause, seek and track change.
+     * Call on play, pause, seek and track change. `host_ready` is false
+     * when the host is still preparing the position of a held track.
      */
-open func setPlayback(itemId: String?, trackId: String?, positionMs: Int64, playing: Bool)  {try! rustCall() {
+open func setPlayback(itemId: String?, trackId: String?, positionMs: Int64, playing: Bool, hostReady: Bool)  {try! rustCall() {
         uniffiCallStatus in
     uniffi_tonearm_ffi_fn_method_livehost_set_playback(
             self.uniffiCloneHandle(),
         FfiConverterOptionString.lower(itemId),
         FfiConverterOptionString.lower(trackId),
         FfiConverterInt64.lower(positionMs),
-        FfiConverterBool.lower(playing),uniffiCallStatus
+        FfiConverterBool.lower(playing),
+        FfiConverterBool.lower(hostReady),uniffiCallStatus
     )
 }
 }
@@ -16704,7 +16707,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_method_livehost_set_play_next_observer() != 44169) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_method_livehost_set_playback() != 50320) {
+    if (uniffi_tonearm_ffi_checksum_method_livehost_set_playback() != 26329) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_livehost_set_queue() != 50067) {

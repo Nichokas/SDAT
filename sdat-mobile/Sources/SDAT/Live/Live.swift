@@ -47,7 +47,7 @@ final class Live {
     // host bookkeeping
     private var sentTrackIds: [String] = []
     private var itemIds: [String] = []
-    private var sent: (item: String?, playing: Bool, pos: Double, at: TimeInterval)?
+    private var sent: (item: String?, playing: Bool, pos: Double, at: TimeInterval, hostReady: Bool)?
     /// Host: the player is paused only because a new track waits for the
     /// guests to have it ready (see `holdForGuests`).
     private var held = false
@@ -642,17 +642,19 @@ final class Live {
         let item = player.current == nil ? nil : itemIds.first
         // A held player still means to play (see `LiveHost.playbackHeld`).
         let playing = player.liveEngine.liveHostPlaying || held
-        let pos = (held ? player.liveSeekTarget : nil) ?? player.liveEngine.liveHostPosition
+        let seekTarget = held ? player.liveSeekTarget : nil
+        let hostReady = seekTarget == nil && (!held || !player.loading)
+        let pos = seekTarget ?? player.liveEngine.liveHostPosition
         let positionMs = Int64(pos * 1000)
         let now = ProcessInfo.processInfo.systemUptime
-        if !force, let s = sent, s.item == item, s.playing == playing {
+        if !force, let s = sent, s.item == item, s.playing == playing, s.hostReady == hostReady {
             let elapsed = now - s.at
             let expected = s.pos + (playing && !held ? elapsed : 0)
             let unchanged = held ? positionMs == Int64(s.pos * 1000) : abs(expected - pos) < 0.25
             if elapsed < Self.hostRefresh, unchanged { return }
         }
-        host.setPlayback(itemId: item, trackId: player.current?.id, positionMs: positionMs, playing: playing)
-        sent = (item, playing, pos, now)
+        host.setPlayback(itemId: item, trackId: player.current?.id, positionMs: positionMs, playing: playing, hostReady: hostReady)
+        sent = (item, playing, pos, now, hostReady)
         if host.playbackHeld() { holdForGuests() }
     }
 

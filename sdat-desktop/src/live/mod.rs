@@ -1117,7 +1117,7 @@ fn publish(seek_target: Option<Duration>, paused: bool) {
         }
     });
     if let Some(h) = h {
-        h.set_playback(item, track, i64::try_from(pos.as_millis()).unwrap_or(i64::MAX), playing);
+        h.set_playback_with_readiness(item, track, i64::try_from(pos.as_millis()).unwrap_or(i64::MAX), playing, !ps.loading && !ps.buffering);
         if h.playback_held() {
             hold_player(ps.status == PlaybackStatus::Playing);
         }

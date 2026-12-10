@@ -404,8 +404,12 @@ impl LiveHost {
     }
 
     pub fn set_playback(&self, item_id: Option<String>, track_id: Option<String>, position_ms: i64, playing: bool) {
+        self.set_playback_with_readiness(item_id, track_id, position_ms, playing, true);
+    }
+
+    pub fn set_playback_with_readiness(&self, item_id: Option<String>, track_id: Option<String>, position_ms: i64, playing: bool, host_ready: bool) {
         let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let outs = s.set_playback(item_id, track_id, position_ms, playing, mono_now_ns());
+        let outs = s.set_playback_with_readiness(item_id, track_id, position_ms, playing, host_ready, mono_now_ns());
         route(&self.peers, outs);
     }
 

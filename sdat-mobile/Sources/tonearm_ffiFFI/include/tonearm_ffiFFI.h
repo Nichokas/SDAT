@@ -987,7 +987,7 @@ void uniffi_tonearm_ffi_fn_method_livehost_set_play_next_observer(uint64_t ptr, 
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_SET_PLAYBACK
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_SET_PLAYBACK
-void uniffi_tonearm_ffi_fn_method_livehost_set_playback(uint64_t ptr, RustBuffer item_id, RustBuffer track_id, int64_t position_ms, int8_t playing, RustCallStatus *_Nonnull out_status
+void uniffi_tonearm_ffi_fn_method_livehost_set_playback(uint64_t ptr, RustBuffer item_id, RustBuffer track_id, int64_t position_ms, int8_t playing, int8_t host_ready, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_SET_QUEUE

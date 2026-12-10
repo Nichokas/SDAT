@@ -274,9 +274,10 @@ impl LiveHost {
         let items = entries.into_iter().map(|e| tonearm_core::live::queue::QueueItem { item_id: e.item_id, track_id: e.track_id }).collect();
         self.0.replace_queue_entries(items).map_err(err)
     }
-    /// Call on play, pause, seek and track change.
-    pub fn set_playback(&self, item_id: Option<String>, track_id: Option<String>, position_ms: i64, playing: bool) {
-        self.0.set_playback(item_id, track_id, position_ms, playing);
+    /// Call on play, pause, seek and track change. `host_ready` is false
+    /// when the host is still preparing the position of a held track.
+    pub fn set_playback(&self, item_id: Option<String>, track_id: Option<String>, position_ms: i64, playing: bool, host_ready: bool) {
+        self.0.set_playback_with_readiness(item_id, track_id, position_ms, playing, host_ready);
     }
     /// Whether a new track is waiting for reachable guests to be ready.
     /// Keep the player paused while it waits and resume once it is `false`.

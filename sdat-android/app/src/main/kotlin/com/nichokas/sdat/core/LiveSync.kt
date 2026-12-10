@@ -128,7 +128,7 @@ internal class HostPublisher(
         private set
     private var sent: Anchor? = null
 
-    private data class Anchor(val item: String?, val playing: Boolean, val ms: Long, val at: Long)
+    private data class Anchor(val item: String?, val playing: Boolean, val ms: Long, val at: Long, val hostReady: Boolean)
 
     private var applyingQueueEdit = false
 
@@ -143,7 +143,7 @@ internal class HostPublisher(
     }
 
     /** [queue]: the playing track first (when there is one), then everything queued after it. */
-    fun publish(current: String?, queue: List<String>, playerPlaying: Boolean, positionMs: Long, queueEdit: LiveCommand? = null) {
+    fun publish(current: String?, queue: List<String>, playerPlaying: Boolean, positionMs: Long, queueEdit: LiveCommand? = null, hostReady: Boolean = true) {
         if (applyingQueueEdit) return
         // A held player still means to play.
         val playing = playerPlaying || held
@@ -162,13 +162,13 @@ internal class HostPublisher(
         val item = if (current == null) null else itemIds.firstOrNull()
         val at = now()
         val s = sent
-        if (!force && s != null && s.item == item && s.playing == playing && at - s.at < REFRESH_MS) {
+        if (!force && s != null && s.item == item && s.playing == playing && s.hostReady == hostReady && at - s.at < REFRESH_MS) {
             val expected = s.ms + if (playing && !held) at - s.at else 0
             val unchanged = if (held) positionMs == s.ms else abs(expected - positionMs) < JUMP_MS
             if (unchanged) return holdPlayer(playerPlaying)
         }
-        host.setPlayback(item, current, positionMs, playing)
-        sent = Anchor(item, playing, positionMs, at)
+        host.setPlayback(item, current, positionMs, playing, hostReady)
+        sent = Anchor(item, playing, positionMs, at, hostReady)
         holdPlayer(playerPlaying)
     }
 

@@ -38,7 +38,7 @@ private class FakeHost : LiveHostInterface {
     var failQueue = false
     var held = false
 
-    data class Anchor(val itemId: String?, val trackId: String?, val positionMs: Long, val playing: Boolean)
+    data class Anchor(val itemId: String?, val trackId: String?, val positionMs: Long, val playing: Boolean, val hostReady: Boolean = true)
 
     override fun setQueue(trackIds: List<String>): List<String> {
         if (failQueue) throw FfiException.Network("down")
@@ -51,8 +51,8 @@ private class FakeHost : LiveHostInterface {
         return setQueue(trackIds)
     }
 
-    override fun setPlayback(itemId: String?, trackId: String?, positionMs: Long, playing: Boolean) {
-        anchors += Anchor(itemId, trackId, positionMs, playing)
+    override fun setPlayback(itemId: String?, trackId: String?, positionMs: Long, playing: Boolean, hostReady: Boolean) {
+        anchors += Anchor(itemId, trackId, positionMs, playing, hostReady)
         // A pause ends the core's hold.
         if (!playing) held = false
     }
@@ -173,6 +173,18 @@ class HostPublisherTest {
 
         assertEquals(listOf(0L, 400L), host.anchors.map { it.positionMs })
         assertTrue(host.anchors.all { it.playing })
+    }
+
+    @Test fun completingASeekPublishesHostReadinessAtTheSamePosition() {
+        host.held = true
+        publish(0, 0)
+        clock = 400
+        publisher.publish("a", listOf("a", "b"), false, 400, hostReady = false)
+        clock = 500
+        publisher.publish("a", listOf("a", "b"), false, 400)
+
+        assertEquals(listOf(400L, 400L), host.anchors.takeLast(2).map { it.positionMs })
+        assertEquals(listOf(false, true), host.anchors.takeLast(2).map { it.hostReady })
     }
 
     @Test fun aQueueChangeIsSharedWithAFreshAnchor() {

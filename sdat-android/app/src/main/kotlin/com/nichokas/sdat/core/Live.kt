@@ -667,7 +667,10 @@ object Live {
         val p = publisher ?: return
         val current = player.track
         val queue = listOfNotNull(current) + player.userQueue + player.upNext
-        p.publish(current?.id, queue.map { it.id }, player.liveEngine.livePublishedPlaying, player.liveEngine.livePublishedPositionMs, queueEdit)
+        p.publish(
+            current?.id, queue.map { it.id }, player.liveEngine.livePublishedPlaying, player.liveEngine.livePublishedPositionMs, queueEdit,
+            hostReady = !player.loading,
+        )
     }
 
     // Guest

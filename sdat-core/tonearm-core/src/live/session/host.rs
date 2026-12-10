@@ -45,6 +45,8 @@ pub struct HostSession {
     /// the anchor's. Until then, playing it first waits for the guests (see
     /// [`Self::playback_held`]).
     started: bool,
+    host_ready: bool,
+    skip_guest_wait: bool,
 }
 
 #[derive(Debug)]
@@ -183,6 +185,8 @@ impl HostSession {
             app_queue: None,
             ready: BTreeMap::new(),
             started: false,
+            host_ready: true,
+            skip_guest_wait: false,
         }
         .with_epoch()
     }
@@ -737,19 +741,15 @@ impl HostSession {
         })
     }
 
-    /// Starts the held track once nobody is waited for.
+    /// Starts the held track once the host is ready and the guest wait is over.
     fn release_if_ready(&mut self, now_ns: i64) -> Vec<Out> {
-        if !self.playback_held() || self.anchor.track_id.as_deref().is_some_and(|t| self.waits_for(t, Some(self.anchor.seq), now_ns)) {
+        if !self.playback_held() || !self.host_ready {
             return Vec::new();
         }
-        self.start_held_playback(now_ns)
-    }
-
-    /// Starts a held track when the host explicitly asks to play it.
-    pub fn start_held_playback(&mut self, now_ns: i64) -> Vec<Out> {
-        if !self.playback_held() {
+        if !self.skip_guest_wait && self.anchor.track_id.as_deref().is_some_and(|t| self.waits_for(t, Some(self.anchor.seq), now_ns)) {
             return Vec::new();
         }
+        self.skip_guest_wait = false;
         self.anchor.preparing = false;
         self.started = true;
         self.anchor.seq += 1;
@@ -757,6 +757,15 @@ impl HostSession {
         self.anchor.host_mono_ns = now_ns;
         self.anchor.playing = true;
         self.flush_anchor(now_ns)
+    }
+
+    /// Ends the guest wait when the host explicitly presses Play.
+    pub fn start_held_playback(&mut self, now_ns: i64) -> Vec<Out> {
+        if !self.playback_held() {
+            return Vec::new();
+        }
+        self.skip_guest_wait = true;
+        self.release_if_ready(now_ns)
     }
 
     /// Host player state changed (play, pause, seek, new track). Coalesced
@@ -767,16 +776,25 @@ impl HostSession {
     /// start it yet, it is published paused and [`Self::playback_held`]
     /// tells the app to wait.
     pub fn set_playback(&mut self, item_id: Option<String>, track_id: Option<String>, position_ms: i64, playing: bool, now_ns: i64) -> Vec<Out> {
+        self.set_playback_with_readiness(item_id, track_id, position_ms, playing, true, now_ns)
+    }
+
+    /// `host_ready` is false while the host is still preparing the reported position.
+    pub fn set_playback_with_readiness(&mut self, item_id: Option<String>, track_id: Option<String>, position_ms: i64, playing: bool, host_ready: bool, now_ns: i64) -> Vec<Out> {
+        self.host_ready = host_ready;
         let track_changed = item_id != self.anchor.item_id || track_id != self.anchor.track_id;
         let position_ms = position_ms.max(0);
         let still_held = self.playback_held() && !track_changed && playing;
         if still_held && position_ms == self.anchor.position_ms {
-            return Vec::new();
+            return self.release_if_ready(now_ns);
+        }
+        if !still_held {
+            self.skip_guest_wait = false;
         }
         if track_changed {
             self.started = false;
         }
-        let held = still_held || (playing && !self.started && track_id.as_deref().is_some_and(|t| self.waits_for(t, None, now_ns)));
+        let held = still_held || (playing && track_id.as_deref().is_some_and(|t| !host_ready || (!self.started && self.waits_for(t, None, now_ns))));
         if playing && !held {
             self.started = true;
         }

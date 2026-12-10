@@ -2051,6 +2051,31 @@ fn readiness_matches_the_paused_entry_and_position() {
 }
 
 #[test]
+fn a_held_seek_waits_for_the_host_to_confirm_where_it_landed() {
+    for landed_ms in [400, 450] {
+        let mut h = HostSession::new("H".into(), 0);
+        let mut g = GuestSession::new(h.secret.clone(), "G".into(), S);
+        assert!(g.set_ready_target(None, false).is_none());
+        h.on_message("g", g.hello(), S);
+        h.set_playback(Some("i1".into()), Some("1".into()), 0, true, S);
+
+        let seek = h.set_playback_with_readiness(Some("i1".into()), Some("1".into()), 400, true, false, 2 * S);
+        let a = sent_anchor(&seek).expect("guests can prepare the requested position");
+        assert!(!a.playing && a.position_ms == 400);
+        assert!(h.on_message("g", ready_at(prepared("1", a.seq)), 3 * S).is_empty());
+        assert!(h.playback_held());
+
+        let landed = h.set_playback_with_readiness(Some("i1".into()), Some("1".into()), landed_ms, true, true, 4 * S);
+        let mut a = sent_anchor(&landed).expect("host confirmed its position");
+        if landed_ms != 400 {
+            assert!(!a.playing && h.playback_held());
+            a = sent_anchor(&h.on_message("g", ready_at(prepared("1", a.seq)), 5 * S)).expect("guest prepared the landed position");
+        }
+        assert!(a.playing && a.position_ms == landed_ms && !h.playback_held());
+    }
+}
+
+#[test]
 fn suspended_guest_does_not_block_playback_and_host_can_start_a_held_track() {
     let mut h = HostSession::new("H".into(), 0);
     let mut g = GuestSession::new(h.secret.clone(), "G".into(), S);
@@ -2063,11 +2088,13 @@ fn suspended_guest_does_not_block_playback_and_host_can_start_a_held_track() {
     assert!(a.playing && !h.playback_held());
 
     ready_from(&mut h, "g", &[], 3 * S);
-    h.set_playback(Some("i2".into()), Some("2".into()), 0, true, 3 * S);
+    h.set_playback_with_readiness(Some("i2".into()), Some("2".into()), 0, true, false, 3 * S);
     assert!(h.playback_held());
-    let a = sent_anchor(&h.start_held_playback(4 * S)).expect("host pressed Play");
+    assert!(h.start_held_playback(4 * S).is_empty(), "Play bypasses guests once the host is ready");
+    let ready = h.set_playback_with_readiness(Some("i2".into()), Some("2".into()), 0, true, true, 5 * S);
+    let a = sent_anchor(&ready).expect("host finished preparing after pressing Play");
     assert!(a.playing && a.position_ms == 0 && !h.playback_held());
-    assert!(h.start_held_playback(4 * S).is_empty());
+    assert!(h.start_held_playback(5 * S).is_empty());
 }
 
 #[test]
