@@ -124,9 +124,7 @@ fn guest() -> Option<Arc<LiveGuest>> {
 }
 
 pub fn guest_expects_playback() -> bool {
-    let track = guest().and_then(|g| g.target(i64::from(output_delay_ms())))
-        .filter(|target| target.playing)
-        .and_then(|target| target.track_id);
+    let track = guest().and_then(|g| g.expected_playing_track(i64::from(output_delay_ms())));
     let Some(track) = track else { return false };
     player::current_track_id().as_deref() == Some(track.as_str())
         || LOADS.with(|loads| loads.borrow().pending.as_ref().is_some_and(|(id, _)| id == &track))

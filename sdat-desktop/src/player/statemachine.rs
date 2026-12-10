@@ -577,14 +577,24 @@ impl Machine {
     }
 
     pub fn active_or_starting(&self) -> bool {
-        let state = self.state.get();
-        let queued = self.queue.borrow().iter().rev().find_map(|trigger| match trigger {
-            Trigger::Pause | Trigger::Stop => Some(false),
-            Trigger::PlayTrack(..) | Trigger::PlayTrackId(..) => Some(true),
-            Trigger::Resume if state != State::Stopped || self.stopped_after_failed_start.get() => Some(true),
-            _ => None,
-        });
-        queued.unwrap_or_else(|| state.is_playing() || state == State::Preparing && !self.pause_on_start.get())
+        let mut state = self.state.get();
+        if state == State::Preparing && self.pause_on_start.get() {
+            state = State::Paused;
+        }
+        let mut resume_failed_start = self.stopped_after_failed_start.get();
+        for trigger in self.queue.borrow().iter() {
+            match trigger {
+                Trigger::Stop => {
+                    state = State::Stopped;
+                    resume_failed_start = false;
+                }
+                Trigger::Pause if state != State::Stopped => state = State::Paused,
+                Trigger::PlayTrack(..) | Trigger::PlayTrackId(..) => state = State::Preparing,
+                Trigger::Resume if state != State::Stopped || resume_failed_start => state = State::Playing,
+                _ => {}
+            }
+        }
+        state.is_playing() || state == State::Preparing
     }
 
     pub fn paused_or_preparing(&self) -> bool {

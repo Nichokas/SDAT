@@ -70,9 +70,9 @@ thread_local! {
     static QUEUE_GENERATION: Cell<u64> = const { Cell::new(0) };
     /// Set while end-of-queue autoplay is fetching a radio mix.
     static AUTOPLAY_PENDING: Cell<bool> = const { Cell::new(false) };
-    /// Invalidates an autoplay fetch even after a queued start or Stop has been handled.
+    /// Invalidates an autoplay fetch even after a queued playback command has been handled.
     static PLAYBACK_REVISION: Cell<u64> = const { Cell::new(0) };
-    static PENDING_START: RefCell<Weak<PendingStart>> = const { RefCell::new(Weak::new()) };
+    static PENDING_STARTS: RefCell<Vec<Weak<PendingStart>>> = const { RefCell::new(Vec::new()) };
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -84,7 +84,6 @@ enum StartKind {
 struct PendingStart {
     kind: StartKind,
     generation: u64,
-    revision: u64,
     paused: u64,
     requested: u64,
 }
@@ -94,19 +93,28 @@ impl PendingStart {
         let start = Rc::new(Self {
             kind,
             generation: list_generation(),
-            revision: PLAYBACK_REVISION.with(Cell::get),
             paused: pauses(),
             requested: play_requests(),
         });
-        PENDING_START.with(|pending| *pending.borrow_mut() = Rc::downgrade(&start));
+        PENDING_STARTS.with_borrow_mut(|pending| {
+            pending.retain(|start| start.strong_count() != 0);
+            pending.push(Rc::downgrade(&start));
+        });
         start
     }
 
     fn still_applies(&self) -> bool {
         self.generation == list_generation()
-            && self.revision == PLAYBACK_REVISION.with(Cell::get)
             && self.paused == pauses()
             && self.requested == play_requests()
+    }
+
+    fn any_expected(handoff_can_start: bool) -> bool {
+        PENDING_STARTS.with_borrow(|pending| {
+            pending.iter().filter_map(Weak::upgrade).any(|start| {
+                start.still_applies() && (start.kind == StartKind::TrackLookup || handoff_can_start)
+            })
+        })
     }
 }
 
@@ -264,9 +272,7 @@ pub fn active_or_starting() -> bool {
         p.machine.active_or_starting()
             || WAITING.with(Cell::get)
             || AUTOPLAY_PENDING.with(Cell::get)
-            || PENDING_START.with(|pending| pending.borrow().upgrade()).is_some_and(|start| {
-                start.still_applies() && (start.kind == StartKind::TrackLookup || p.machine.paused_or_preparing())
-            })
+            || PendingStart::any_expected(p.machine.paused_or_preparing())
             || crate::live::guest_expects_playback()
     })
     .unwrap_or(false)
@@ -282,14 +288,21 @@ fn fire(t: Trigger) {
 /// For a restart nobody asked for, such as streaming a failed cached copy: what waits on the user's start (a
 /// handoff's seek) keeps waiting for it.
 fn fire_uncounted(t: Trigger) {
+    if matches!(t, Trigger::Stop) {
+        PENDING_STARTS.with_borrow_mut(Vec::clear);
+    }
     if matches!(t, Trigger::Stop | Trigger::PlayTrack(..) | Trigger::PlayTrackId(..)) {
-        WAITING.with(|w| w.set(false));
-        AUTOPLAY_PENDING.with(|a| a.set(false));
-        PLAYBACK_REVISION.with(|r| r.set(r.get() + 1));
+        cancel_automatic_continuation();
     }
     if with(|p| p.machine.fire(t)).is_none() {
         log::warn!("player not initialised, dropping trigger");
     }
+}
+
+fn cancel_automatic_continuation() {
+    WAITING.set(false);
+    AUTOPLAY_PENDING.set(false);
+    PLAYBACK_REVISION.with(|r| r.set(r.get() + 1));
 }
 
 fn playbin() -> Option<Rc<GuardedPlaybin>> {
@@ -745,6 +758,7 @@ pub fn play_requests() -> u64 {
 
 pub fn pause() {
     PAUSES.with(|p| p.set(p.get() + 1));
+    cancel_automatic_continuation();
     fire(Trigger::Pause);
 }
 

@@ -545,6 +545,21 @@ fn a_queued_track_start_counts_until_cancelled() {
 }
 
 #[test]
+fn a_queued_resume_does_not_undo_a_stop() {
+    let ctx = glib::MainContext::new();
+    ctx.with_thread_default(|| {
+        let m = test_machine(&Rc::new(Testbin::default()));
+        m.state.set(State::Playing);
+        m.fire(Trigger::Stop);
+        m.fire(Trigger::Resume);
+        assert!(!m.active_or_starting());
+        while ctx.iteration(false) {}
+        assert_eq!(m.state.get(), State::Stopped);
+    })
+    .unwrap();
+}
+
+#[test]
 fn gapless_next_track_buffering_does_not_pause() {
     let ctx = glib::MainContext::new();
     ctx.with_thread_default(|| {
