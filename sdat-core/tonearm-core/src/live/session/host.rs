@@ -33,6 +33,9 @@ pub struct HostSession {
     /// Recent command times per guest (rate limit).
     cmd_times: BTreeMap<String, std::collections::VecDeque<i64>>,
     pending_cmds: std::collections::VecDeque<HostCommand>,
+    /// Entries guests asked to move that the app has not republished yet;
+    /// [`Self::replace_queue`] keeps their ids (at most [`MAX_PENDING_CMDS`]).
+    guest_moves: Vec<String>,
     /// The app can insert guest Play Next tracks after the playing one.
     play_next: bool,
     /// The current Play Next run, see [`Self::play_next_offset`].
@@ -184,6 +187,7 @@ impl HostSession {
             guest_control: false,
             cmd_times: BTreeMap::new(),
             pending_cmds: std::collections::VecDeque::new(),
+            guest_moves: Vec::new(),
             play_next: false,
             run: PlayNextRun::default(),
             app_queue: None,
@@ -391,6 +395,19 @@ impl HostSession {
         let saved = self.app_queue.is_some().then(|| std::mem::replace(&mut self.run, PlayNextRun { after: self.anchor.item_id.clone(), ..PlayNextRun::default() }));
         let old_tracks: Vec<&str> = self.queue.queue().items.iter().map(|i| i.track_id.as_str()).collect();
         let mut ids = stable_ids(&self.queue.queue().items, &track_ids, &self.run.items, self.anchor.item_id.as_deref());
+        // The diff sees a moved entry as removed and added again: a guest's
+        // moved entry keeps its id, so the guest's next edit still finds it.
+        let mut reused = Vec::new();
+        for moved in &self.guest_moves {
+            let Some(old) = self.queue.queue().items.iter().find(|i| &i.item_id == moved) else { continue };
+            if ids.iter().any(|(i, _)| i == moved) {
+                continue;
+            }
+            if let Some(j) = ids.iter().zip(&track_ids).position(|((_, fresh), t)| *fresh && *t == old.track_id) {
+                ids[j] = (moved.clone(), false);
+                reused.push(moved.clone());
+            }
+        }
         let capped = ids.len() == super::super::MAX_QUEUE;
         // Bind handed-out tracks to the entries right after the playing one
         // and the run. Pending requests inside the shared queue are consumed
@@ -469,6 +486,8 @@ impl HostSession {
         if !capped {
             self.run.hidden = 0;
         }
+        // Moves the app has not applied yet stay pending while their entry does.
+        self.guest_moves.retain(|m| !reused.contains(m) && ids.iter().any(|(i, _)| i == m));
         self.run.set_pending(beyond_cap);
         Ok((out, ids.into_iter().map(|(id, _)| id).collect()))
     }
@@ -596,6 +615,12 @@ impl HostSession {
                         self.pending_cmds.pop_front();
                     }
                     let name = self.guests.get(peer).map(|g| g.name.clone()).unwrap_or_default();
+                    if let GuestCommand::Move { item_id, .. } = &cmd {
+                        if self.guest_moves.len() >= MAX_PENDING_CMDS {
+                            self.guest_moves.remove(0);
+                        }
+                        self.guest_moves.push(item_id.clone());
+                    }
                     self.pending_cmds.push_back(HostCommand { peer: peer.to_owned(), name, cmd, next });
                 }
                 Vec::new()

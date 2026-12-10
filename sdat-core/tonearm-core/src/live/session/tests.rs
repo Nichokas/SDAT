@@ -831,6 +831,26 @@ fn queue_edits_reach_the_host_for_shared_entries_only() {
 }
 
 #[test]
+fn a_guest_moved_entry_keeps_its_id() {
+    let mut w = World::new(0, MS);
+    w.host.set_guest_control(true);
+    let (out, entry) = w.host.replace_queue(ids(&["1", "2", "3", "4"])).expect("replace");
+    w.deliver(out, 0);
+    let out = w.host.set_playback(Some(entry[0].clone()), Some("1".into()), 0, true, 0);
+    w.deliver(out, 0);
+    w.join(0);
+    let first = GuestCommand::Move { item_id: entry[1].clone(), after: Some(entry[3].clone()) };
+    w.host.on_message("g", Msg::Command { cmd: first, next: false }, S);
+    assert_eq!(w.host.take_commands().len(), 1);
+    // The app applies it and republishes; the update has not reached the guest.
+    let (_, moved) = w.host.replace_queue(ids(&["1", "3", "4", "2"])).expect("replace");
+    assert_eq!(moved, [entry[0].clone(), entry[2].clone(), entry[3].clone(), entry[1].clone()]);
+    let again = GuestCommand::Move { item_id: entry[1].clone(), after: Some(entry[0].clone()) };
+    w.host.on_message("g", Msg::Command { cmd: again.clone(), next: false }, S + MS);
+    assert_eq!(w.host.take_commands().into_iter().map(|c| c.cmd).collect::<Vec<_>>(), [again]);
+}
+
+#[test]
 fn malformed_commands_rejected() {
     let mut h = HostSession::new("H".into(), 0);
     let secret = h.secret.clone();
