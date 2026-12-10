@@ -210,17 +210,25 @@ fn update_pinned(f: impl FnOnce(usize) -> usize) {
 
 /// Removes the user-queue entry at `index`, keeping "play next" order intact.
 pub fn remove_from_user_queue(index: usize) -> tonearm_core::error::CoreResult<()> {
-    user_queue().remove_at(index)?;
-    update_pinned(|p| play_next::after_remove(p, index));
+    let entry = take_user_queue_entry(index)?;
+    if let Some(occurrence) = entry.occurrence {
+        base_queue().remove_occurrence(&occurrence);
+    }
     Ok(())
+}
+
+fn take_user_queue_entry(index: usize) -> tonearm_core::error::CoreResult<HistoryEntry> {
+    let entry = user_queue().remove_at(index)?;
+    update_pinned(|p| play_next::after_remove(p, index));
+    Ok(entry)
 }
 
 /// Moves the entry into the other queue at index `to` there.
 pub fn move_between_queues(from: QueueKind, index: usize, to: usize) -> tonearm_core::error::CoreResult<()> {
-    let missing = || tonearm_core::error::CoreError::Other("track not found".into());
     match from {
         QueueKind::Base => {
-            let entry = base_queue().take_upcoming(index).ok_or_else(missing)?;
+            let entry = base_queue().take_upcoming(index)
+                .ok_or_else(|| tonearm_core::error::CoreError::Other("track not found".into()))?;
             user_queue().edit(|rows| {
                 let at = to.min(rows.len());
                 rows.insert(at, entry);
@@ -228,14 +236,7 @@ pub fn move_between_queues(from: QueueKind, index: usize, to: usize) -> tonearm_
             });
         }
         QueueKind::User => {
-            if !user_queue().entries().with(|rows| index < rows.len()) {
-                return Err(missing());
-            }
-            let entry = user_queue().edit(|rows| {
-                update_pinned(|p| play_next::after_remove(p, index));
-                rows.remove(index)
-            });
-            base_queue().insert_upcoming(to, entry);
+            base_queue().insert_upcoming(to, take_user_queue_entry(index)?);
         }
     }
     Ok(())

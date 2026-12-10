@@ -282,20 +282,36 @@ impl DurableQueue {
     }
 
     pub fn remove_at(&self, i: usize) -> Result<()> {
-        {
+        let Some(index) = self.upcoming.borrow().get(i).copied() else { bail!("track not found") };
+        self.remove_source_at(index);
+        Ok(())
+    }
+
+    /// Removes a source occurrence even while it is queued outside the base queue.
+    pub fn remove_occurrence(&self, occurrence: &Weak<Track>) {
+        let index = self.source.borrow().iter().position(|track| Rc::as_ptr(track) == occurrence.as_ptr());
+        if let Some(index) = index {
+            self.remove_source_at(index);
+        }
+    }
+
+    fn remove_source_at(&self, removed: usize) {
+        let entry = self.source.borrow_mut().remove(removed);
+        self.taken.borrow_mut().retain(|t| !Rc::ptr_eq(t, &entry));
+        let was_upcoming = {
             let mut upcoming = self.upcoming.borrow_mut();
-            if i >= upcoming.len() { bail!("track not found"); }
-            let removed = upcoming.remove(i);
-            let entry = self.source.borrow_mut().remove(removed);
-            self.taken.borrow_mut().retain(|t| !Rc::ptr_eq(t, &entry));
+            let len = upcoming.len();
+            upcoming.retain(|&i| i != removed);
             for index in upcoming.iter_mut() {
                 *index -= usize::from(*index > removed);
             }
-            self.last_taken.set(self.last_taken.get().filter(|&index| index != removed)
-                .map(|index| index - usize::from(index > removed)));
+            upcoming.len() != len
+        };
+        self.last_taken.set(self.last_taken.get().filter(|&index| index != removed)
+            .map(|index| index - usize::from(index > removed)));
+        if was_upcoming {
+            self.publish();
         }
-        self.publish();
-        Ok(())
     }
 
     /// Restores source order for upcoming entries that have yet to be taken.
@@ -457,12 +473,11 @@ impl UserQueue {
         Some(self.edit(|rows| rows.remove(0)))
     }
 
-    pub fn remove_at(&self, i: usize) -> Result<()> {
+    pub fn remove_at(&self, i: usize) -> Result<HistoryEntry> {
         if i >= self.rows.borrow().len() {
             bail!("track not found");
         }
-        self.edit(|rows| rows.remove(i));
-        Ok(())
+        Ok(self.edit(|rows| rows.remove(i)))
     }
 
     pub fn skip(&self, n: usize) -> Result<Vec<HistoryEntry>> {

@@ -178,6 +178,22 @@ class HostPublisherTest {
         assertEquals(listOf(queue, queue), host.queues)
     }
 
+    @Test fun aGuestEditIsPublishedBeforeAnyQueueSaveCallback() {
+        val before = listOf("a", "b", "c", "d")
+        val after = listOf("a", "c", "d", "b")
+        publish(0, 0, queue = before)
+        assertTrue(publisher.applyQueueEdit {
+            publish(1_000, 1_000, queue = after)
+            true
+        })
+        assertEquals(listOf(before), host.queues)
+
+        val edit = LiveCommand.Move("item-b", "item-d")
+        publisher.publish("a", after, true, 1_000, queueEdit = edit)
+        assertEquals(listOf(before, after), host.queues)
+        assertEquals(listOf(edit), host.queueEdits)
+    }
+
     @Test fun nothingPlayingAnchorsNoItem() {
         publish(0, 0, playing = false, queue = emptyList())
         assertEquals(FakeHost.Anchor(null, null, 0, false), host.anchors.single())

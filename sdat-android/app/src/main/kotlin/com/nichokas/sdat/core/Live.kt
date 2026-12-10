@@ -203,7 +203,7 @@ object Live {
                     pausePlayer = { if (player.playing) player.pause(); watchHold(gen) },
                     playPlayer = { if (!player.playing) player.toggle() },
                 )
-                player.onLiveHostChange = ::hostTick
+                player.onLiveHostChange = { hostTick() }
                 every(500) { hostTick() }
             } catch (e: CancellationException) {
                 throw e
@@ -396,7 +396,8 @@ object Live {
     private fun guestQueueEdit(cmd: LiveCommand) {
         // Publish first so the ids match the player's queue now.
         hostTick()
-        val ids = publisher?.publishedItems ?: return
+        val p = publisher ?: return
+        val ids = p.publishedItems ?: return
         if (player.track == null) return
         val user = player.userQueueSlice
         val upcoming = player.upcomingQueueSlice
@@ -404,11 +405,11 @@ object Live {
         val applied = when (cmd) {
             is LiveCommand.Remove -> {
                 val at = sharedSpot(ids, user.tracks.size, cmd.itemId) ?: return
-                player.removeQueueTrack(slice(at.section), at.index)
+                p.applyQueueEdit { player.removeQueueTrack(slice(at.section), at.index) }
             }
             is LiveCommand.Move -> {
                 val m = sharedMove(ids, user.tracks.size, cmd.itemId, cmd.after) ?: return
-                player.moveQueueTrack(slice(m.from.section), m.from.index, m.to.section, m.to.index)
+                p.applyQueueEdit { player.moveQueueTrack(slice(m.from.section), m.from.index, m.to.section, m.to.index) }
             }
             else -> return
         }

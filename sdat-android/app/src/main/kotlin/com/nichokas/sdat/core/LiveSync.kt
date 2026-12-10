@@ -127,8 +127,21 @@ internal class HostPublisher(
 
     private data class Anchor(val item: String?, val playing: Boolean, val ms: Long, val at: Long)
 
+    private var applyingQueueEdit = false
+
+    /** The player saves synchronously during an edit. Publish once the edit is available. */
+    fun applyQueueEdit(apply: () -> Boolean): Boolean {
+        applyingQueueEdit = true
+        return try {
+            apply()
+        } finally {
+            applyingQueueEdit = false
+        }
+    }
+
     /** [queue]: the playing track first (when there is one), then everything queued after it. */
     fun publish(current: String?, queue: List<String>, playerPlaying: Boolean, positionMs: Long, queueEdit: LiveCommand? = null) {
+        if (applyingQueueEdit) return
         // A held player still means to play.
         val playing = playerPlaying || held
         val ids = queue.take(MAX_SHARED)
