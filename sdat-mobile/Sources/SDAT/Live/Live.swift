@@ -407,9 +407,9 @@ final class Live {
 
     /// Clears the guest's system pause. A guest with control can also start a paused host.
     private func resumeLocally(hostPlaying: Bool) -> Bool {
-        guard guest != nil, player.liveEngine.systemPaused else { return false }
+        guard guest != nil, player.liveEngine.systemPaused, hostPlaying || guestControl else { return false }
         player.liveEngine.clearSystemPause()
-        return hostPlaying || !guestControl
+        return hostPlaying
     }
 
     private func startHeldPlayback() -> Bool {

@@ -478,9 +478,9 @@ object Live {
 
     /** Clears the guest's system pause. A guest with control can also start a paused host. */
     private fun resumeLocally(hostPlaying: Boolean): Boolean {
-        if (guest == null || !player.liveEngine.systemPaused) return false
+        if (guest == null || !player.liveEngine.systemPaused || !hostPlaying && !guestControl) return false
         player.liveEngine.clearSystemPause()
-        return hostPlaying || !guestControl
+        return hostPlaying
     }
 
     private fun startHeldPlayback(): Boolean {
