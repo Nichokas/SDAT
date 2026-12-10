@@ -215,6 +215,38 @@ pub fn remove_from_user_queue(index: usize) -> tonearm_core::error::CoreResult<(
     Ok(())
 }
 
+/// Moves the entry at `from` into the other queue, at index `to` there.
+pub fn move_between_queues(from: (QueueKind, usize), to: (QueueKind, usize)) -> tonearm_core::error::CoreResult<()> {
+    let track = match from.0 {
+        QueueKind::User => user_queue().entries(),
+        QueueKind::Base => base_queue().entries(),
+    }
+    .with(|t| t.get(from.1).cloned());
+    match from.0 {
+        QueueKind::User => remove_from_user_queue(from.1)?,
+        QueueKind::Base => base_queue().remove_at(from.1)?,
+    }
+    let Some(track) = track else { return Ok(()) };
+    match to.0 {
+        QueueKind::User => {
+            let at = user_queue().edit(|rows| {
+                let at = to.1.min(rows.len());
+                rows.insert(at, track.into());
+                at
+            });
+            update_pinned(|p| if at < p { p + 1 } else { p });
+        }
+        QueueKind::Base => {
+            let before = base_queue().entries().get();
+            base_queue().extend_occurrences(vec![track]);
+            // Appended, or anywhere when shuffled: find where it went.
+            let landed = base_queue().entries().with(|now| now.iter().zip(&before).position(|(a, b)| a.id() != b.id()).unwrap_or(before.len()));
+            base_queue().move_entry(landed, to.1);
+        }
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------- player
 
 struct GuardedPlaybin {

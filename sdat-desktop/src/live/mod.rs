@@ -23,7 +23,7 @@ use tonearm_core::live::queue::QueueItem;
 use tonearm_core::live::MAX_QUEUE;
 
 use crate::i18n::tr;
-use crate::player::{self, PlaybackStatus};
+use crate::player::{self, PlaybackStatus, QueueKind};
 use crate::signals::{State, CONTINUE};
 use crate::{global_signal, settings};
 pub use state::{Ended, Phase};
@@ -35,6 +35,8 @@ global_signal!(pub fn guest_control() -> State<bool> = State::new(false));
 // The other side is out of reach (see `state::peer_offline`): user playback
 // controls pause on both ends. Independent of `guest_control`.
 global_signal!(pub fn peer_offline() -> State<bool> = State::new(false));
+// Guest: the host's queue after the playing entry, for the queue view.
+global_signal!(pub fn guest_up_next() -> State<Vec<crate::model::Track>> = State::new(Vec::new()));
 
 enum Session {
     Host(Arc<LiveHost>),
@@ -48,8 +50,9 @@ thread_local! {
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
     /// Bumped for every new or ended session; stale events are dropped.
     static GENERATION: Cell<u64> = const { Cell::new(0) };
-    /// Host: entry id of the current track in the shared queue.
-    static CURRENT_ITEM: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Host: the shared queue as last published, entry id and where that
+    /// entry is in the player, in order.
+    static PUBLISHED: RefCell<Vec<(String, Slot)>> = const { RefCell::new(Vec::new()) };
     /// Host: last published (status, loading or buffering).
     static LAST_STATUS: Cell<Option<(PlaybackStatus, bool)>> = const { Cell::new(None) };
     /// Guest: track loads started to follow the host.
@@ -70,6 +73,8 @@ thread_local! {
     static UPCOMING_IN_FLIGHT: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
     static UPCOMING_GEN: Cell<u64> = const { Cell::new(0) };
     static UPCOMING_FAILED_AT: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// Guest: what [`guest_up_next`] shows, in shared-queue terms.
+    static UP_NEXT: RefCell<UpNext> = RefCell::new(UpNext::default());
     /// Host: track of the last published anchor, to spot a track change.
     static LAST_TRACK: RefCell<Option<String>> = const { RefCell::new(None) };
     static HOOKED: Cell<bool> = const { Cell::new(false) };
@@ -92,7 +97,19 @@ thread_local! {
     static TEST_ANCHORS: RefCell<Option<Vec<RecordedAnchor>>> = const { RefCell::new(None) };
 }
 
+/// Guest: [`guest_up_next`] rows, in shared-queue terms.
+#[derive(Debug, Default)]
+struct UpNext {
+    /// Entry id of each row.
+    ids: Vec<String>,
+    /// The playing entry and the rows as the host last had them; local
+    /// edits stay shown until these change.
+    built: (Option<String>, Vec<String>),
+}
+
 const OUTPUT_DELAY_KEY: &str = "live-output-delay";
+/// Guest: how many entries after the playing one the queue view shows.
+const UP_NEXT_ROWS: usize = 30;
 const GUEST_TICK: Duration = Duration::from_millis(250);
 const HOST_REFRESH: Duration = Duration::from_secs(5);
 /// Host: how often a held new track checks whether it may start.
@@ -214,6 +231,7 @@ fn on_event(ev: &LiveEvent) {
         }
         if matches!(ev, LiveEvent::Guest(GuestEvent::Joined { .. } | GuestEvent::QueueChanged | GuestEvent::PlaybackChanged)) {
             refresh_upcoming_metadata();
+            refresh_up_next();
         }
         guest_tick();
     }
@@ -376,7 +394,11 @@ fn teardown() {
     next_generation();
     player::invalidate_play_next();
     let was_guest = matches!(SESSION.with(|s| s.borrow_mut().take()), Some(Session::Guest(_))) || phase().get().is_guest();
-    CURRENT_ITEM.with(|c| c.borrow_mut().take());
+    PUBLISHED.with(RefCell::take);
+    UP_NEXT.with(RefCell::take);
+    if guest_up_next().with(|t| !t.is_empty()) {
+        guest_up_next().set(Vec::new());
+    }
     PEERS_UNREACHABLE.with(|p| p.set(false));
     if HELD.with(|h| h.replace(false)) {
         player::play();
@@ -409,7 +431,7 @@ fn teardown() {
 
 // ---------------------------------------------------------------- guest control
 
-/// Host: lets guests play/pause, skip and add tracks (off by default).
+/// Host: lets guests play/pause, skip, and add, reorder or remove tracks (off by default).
 pub fn set_allow_guest_control(allowed: bool) {
     let Some(h) = host() else { return };
     h.set_guest_control(allowed);
@@ -446,6 +468,7 @@ fn apply_guest_command(c: &HostCommand) {
         GuestCommand::Seek { position_ms } => {
             let _ = player::seek_to_position(Duration::from_millis(u64::try_from(*position_ms).unwrap_or(0)), true);
         }
+        GuestCommand::Move { .. } | GuestCommand::Remove { .. } => edit_queue(&c.cmd),
         GuestCommand::Enqueue { .. } | GuestCommand::Unknown => {}
     }
 }
@@ -671,15 +694,22 @@ fn run(r: Route) -> bool {
             true
         }
         Route::Send(cmd) => {
-            match guest().map_or(Err(Refusal::Unreachable), |g| g.send_command(cmd)) {
-                Ok(()) | Err(Refusal::Invalid) => {}
-                Err(Refusal::Unreachable) => player::toasts().notify(&tr("Could not reach the host, try again in a moment")),
-                Err(Refusal::NotAllowed) => player::toasts().notify(&tr("The host controls playback")),
-                Err(Refusal::Busy) => player::toasts().notify(&tr("Too many requests, try again in a moment")),
-            }
+            send(cmd);
             true
         }
     }
+}
+
+/// Sends `cmd` to the host; `false`, with a toast, when it was refused.
+fn send(cmd: GuestCommand) -> bool {
+    match guest().map_or(Err(Refusal::Unreachable), |g| g.send_command(cmd)) {
+        Ok(()) => return true,
+        Err(Refusal::Invalid) => {}
+        Err(Refusal::Unreachable) => player::toasts().notify(&tr("Could not reach the host, try again in a moment")),
+        Err(Refusal::NotAllowed) => player::toasts().notify(&tr("The host controls playback")),
+        Err(Refusal::Busy) => player::toasts().notify(&tr("Too many requests, try again in a moment")),
+    }
+    false
 }
 
 #[cfg(test)]
@@ -848,20 +878,149 @@ fn send_enqueue(track_ids: &[String], next: bool) -> bool {
     true
 }
 
+/// Guest: the Move for up-next row `src` dragged to `dst` (its index after
+/// taking it out of `ids`). Dropped first, it follows the playing entry.
+pub fn up_next_move(ids: &[String], playing: Option<&str>, src: usize, dst: usize) -> Option<GuestCommand> {
+    if src >= ids.len() {
+        return None;
+    }
+    let mut rest = ids.to_vec();
+    let item_id = rest.remove(src);
+    let after = match dst.min(rest.len()) {
+        0 => playing.map(str::to_string),
+        d => Some(rest[d - 1].clone()),
+    };
+    Some(GuestCommand::Move { item_id, after })
+}
+
+fn remove_item<T>(v: &mut Vec<T>, pos: usize) {
+    if pos < v.len() {
+        v.remove(pos);
+    }
+}
+
+fn move_item<T>(v: &mut Vec<T>, src: usize, dst: usize) {
+    if src < v.len() {
+        let x = v.remove(src);
+        v.insert(dst.min(v.len()), x);
+    }
+}
+
+/// Guest: sends a queue edit, or refuses it when the host does not let
+/// guests control playback or its app is too old to edit the queue.
+fn send_queue_edit(cmd: GuestCommand) -> bool {
+    let allowed = guest_control().get() && guest().is_some_and(|g| g.host_supports_queue_edit());
+    match route(is_guest(), allowed, cmd) {
+        Route::Send(cmd) => send(cmd),
+        r => {
+            run(r);
+            false
+        }
+    }
+}
+
+/// Guest queue view: takes row `pos` out of the host's queue.
+pub fn user_remove_up_next(pos: usize) {
+    if refuses_offline() {
+        return;
+    }
+    let Some(item_id) = UP_NEXT.with(|u| u.borrow().ids.get(pos).cloned()) else { return };
+    if send_queue_edit(GuestCommand::Remove { item_id }) {
+        // Shown at once; the host's next queue update confirms it.
+        UP_NEXT.with(|u| remove_item(&mut u.borrow_mut().ids, pos));
+        guest_up_next().notify(|mut t| {
+            remove_item(&mut t, pos);
+            t
+        });
+    }
+}
+
+/// Guest queue view: row `src` was dragged to `dst` (its index after taking
+/// it out) and already shows there.
+pub fn user_move_up_next(src: usize, dst: usize) {
+    let cmd = UP_NEXT.with(|u| {
+        let u = u.borrow();
+        up_next_move(&u.ids, u.built.0.as_deref(), src, dst)
+    });
+    if !refuses_offline() && cmd.is_some_and(send_queue_edit) {
+        UP_NEXT.with(|u| move_item(&mut u.borrow_mut().ids, src, dst));
+        guest_up_next().notify(|mut t| {
+            move_item(&mut t, src, dst);
+            t
+        });
+    } else {
+        // Put the row back.
+        guest_up_next().notify(|t| t);
+    }
+}
+
 // ---------------------------------------------------------------- host
 
-/// Track ids shared with guests: current track first, then the user queue
-/// and the rest of the playing list. Ids outside the protocol's rule
-/// (≤ 40 bytes, `[A-Za-z0-9-_:.]`) are left out, and the list is capped.
-pub fn shared_track_ids(current: Option<&str>, user: &[String], base: &[String]) -> Vec<String> {
+/// Where a shared-queue entry is in the host's player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slot {
+    Current,
+    /// Index in the user queue.
+    User(usize),
+    /// Index in the base queue.
+    Base(usize),
+}
+
+/// Tracks shared with guests and where each is: current track first, then
+/// the user queue and the rest of the playing list. Ids outside the
+/// protocol's rule (≤ 40 bytes, `[A-Za-z0-9-_:.]`) are left out, and the
+/// list is capped.
+pub fn shared_entries(current: Option<&str>, user: &[String], base: &[String]) -> Vec<(Slot, String)> {
     current
         .into_iter()
-        .map(str::to_string)
-        .chain(user.iter().cloned())
-        .chain(base.iter().cloned())
-        .filter(|id| QueueItem { item_id: "x".into(), track_id: id.clone() }.is_valid())
+        .map(|c| (Slot::Current, c.to_string()))
+        .chain(user.iter().enumerate().map(|(i, id)| (Slot::User(i), id.clone())))
+        .chain(base.iter().enumerate().map(|(i, id)| (Slot::Base(i), id.clone())))
+        .filter(|(_, id)| QueueItem { item_id: "x".into(), track_id: id.clone() }.is_valid())
         .take(MAX_QUEUE)
         .collect()
+}
+
+/// A guest queue edit in terms of the host's player queues.
+#[derive(Debug, PartialEq, Eq)]
+pub enum QueueEdit {
+    Remove(QueueKind, usize),
+    /// Within one queue; the destination is the index after taking the entry out.
+    Move(QueueKind, usize, usize),
+    /// Out of one queue into the other, at that index.
+    Transfer((QueueKind, usize), (QueueKind, usize)),
+}
+
+/// Maps a guest's Move/Remove onto `published` (the shared queue as just
+/// published). `None` when an entry is gone, the playing entry would move,
+/// or nothing changes. A move lands right after `after` (`None`: the front,
+/// which is still after the playing entry); that is in the user queue up to
+/// its end, in the base queue past it.
+pub fn queue_edit(published: &[(String, Slot)], cmd: &GuestCommand) -> Option<QueueEdit> {
+    let slot = |id: &str| published.iter().find(|(i, _)| i == id).map(|(_, s)| *s);
+    let entry = |id: &str| match slot(id)? {
+        Slot::Current => None,
+        Slot::User(i) => Some((QueueKind::User, i)),
+        Slot::Base(i) => Some((QueueKind::Base, i)),
+    };
+    match cmd {
+        GuestCommand::Remove { item_id } => entry(item_id).map(|(k, i)| QueueEdit::Remove(k, i)),
+        GuestCommand::Move { item_id, after } => {
+            let (from_kind, from) = entry(item_id)?;
+            let (to_kind, to) = match after.as_deref().map(slot) {
+                None | Some(Some(Slot::Current)) => (QueueKind::User, 0),
+                Some(Some(Slot::User(i))) => (QueueKind::User, i + 1),
+                Some(Some(Slot::Base(i))) => (QueueKind::Base, i + 1),
+                Some(None) => return None,
+            };
+            if from_kind != to_kind {
+                return Some(QueueEdit::Transfer((from_kind, from), (to_kind, to)));
+            }
+            let to = if from < to { to - 1 } else { to };
+            (from != to).then_some(QueueEdit::Move(from_kind, from, to))
+        }
+        _ => None,
+    }
 }
 
 fn ids(tracks: &[crate::model::Track]) -> Vec<String> {
@@ -873,18 +1032,46 @@ fn publish_queue() {
 }
 
 fn publish_queue_at(seek_target: Option<Duration>) {
-    if let Some(h) = host() {
-        let current = player::current_track_id();
-        let user = player::user_queue().entries().with(|t| ids(t));
-        let base = player::base_queue().entries().with(|t| ids(t));
-        let shared = shared_track_ids(current.as_deref(), &user, &base);
-        let current_valid = current.as_ref().is_some_and(|c| shared.first() == Some(c));
-        match h.replace_queue(shared) {
-            Ok(item_ids) => CURRENT_ITEM.with(|c| *c.borrow_mut() = if current_valid { item_ids.into_iter().next() } else { None }),
-            Err(e) => log::warn!("failed to share the queue error={e}"),
-        }
-    }
+    share_queue();
     publish_playback_at(seek_target);
+}
+
+/// Host: shares the player's queue and remembers the entry ids it got.
+fn share_queue() {
+    let Some(h) = host() else { return };
+    let current = player::current_track_id();
+    let user = player::user_queue().entries().with(|t| ids(t));
+    let base = player::base_queue().entries().with(|t| ids(t));
+    let shared = shared_entries(current.as_deref(), &user, &base);
+    match h.replace_queue(shared.iter().map(|(_, id)| id.clone()).collect()) {
+        Ok(item_ids) => PUBLISHED.with(|p| *p.borrow_mut() = item_ids.into_iter().zip(shared.into_iter().map(|(slot, _)| slot)).collect()),
+        Err(e) => log::warn!("failed to share the queue error={e}"),
+    }
+}
+
+/// Host: applies a guest's Move or Remove to the player's queues.
+fn edit_queue(cmd: &GuestCommand) {
+    // The guest named entries of the last published queue: line them up
+    // with the player's queues as they are now.
+    share_queue();
+    let Some(edit) = PUBLISHED.with(|p| queue_edit(&p.borrow(), cmd)) else { return };
+    let r = match edit {
+        QueueEdit::Remove(QueueKind::User, i) => player::remove_from_user_queue(i),
+        QueueEdit::Remove(QueueKind::Base, i) => player::base_queue().remove_at(i),
+        QueueEdit::Move(QueueKind::User, from, to) => {
+            player::user_queue_moved(from, to);
+            Ok(())
+        }
+        QueueEdit::Move(QueueKind::Base, from, to) => {
+            player::base_queue().move_entry(from, to);
+            Ok(())
+        }
+        QueueEdit::Transfer(from, to) => player::move_between_queues(from, to),
+    };
+    if let Err(e) = r {
+        log::warn!("failed to apply a guest queue edit error={e}");
+    }
+    publish_queue();
 }
 
 fn publish_playback() {
@@ -930,7 +1117,7 @@ fn publish(seek_target: Option<Duration>, paused: bool) {
     LAST_STATUS.with(|l| l.set(Some((ps.status, ps.loading || ps.buffering))));
     // A held player still means to play (see `HostSession::playback_held`).
     let playing = !paused && (ps.status == PlaybackStatus::Playing && !ps.loading && !ps.buffering || HELD.with(Cell::get));
-    let item = CURRENT_ITEM.with(|c| c.borrow().clone());
+    let item = PUBLISHED.with(|p| p.borrow().first().filter(|(_, slot)| *slot == Slot::Current).map(|(id, _)| id.clone()));
     let track = if item.is_some() || recording { player::current_track_id() } else { None };
     let changed = LAST_TRACK.with(|l| {
         let mut l = l.borrow_mut();
@@ -1314,7 +1501,7 @@ fn refresh_upcoming_metadata() {
     let entries = g.queue();
     let playing = g.target(0).and_then(|t| t.item_id);
     let start = playing.as_deref().and_then(|p| entries.iter().position(|e| e.item_id == p)).unwrap_or(0);
-    let window: Vec<_> = entries.into_iter().skip(start).take(12).collect();
+    let window: Vec<_> = entries.into_iter().skip(start).take(UP_NEXT_ROWS + 1).collect();
     let key: Vec<String> = window.iter().map(|e| e.item_id.clone()).collect();
     let window_changed = UPCOMING_DESIRED.with(|d| {
         let mut d = d.borrow_mut();
@@ -1400,6 +1587,7 @@ fn refresh_upcoming_metadata() {
                         c.insert(t.id().to_string(), t);
                     }
                 });
+                refresh_up_next();
                 if latest {
                     if complete && !any_in_flight {
                         UPCOMING_KEY.with(|k| *k.borrow_mut() = key);
@@ -1415,6 +1603,33 @@ fn refresh_upcoming_metadata() {
             Err(_) => {}
         }
     });
+}
+
+/// Guest: rebuilds [`guest_up_next`] from the host's queue, with the
+/// entries whose metadata is in. Kept as is while the host's rows did not
+/// change, so a local edit does not snap back before the host applies it.
+fn refresh_up_next() {
+    let Some(g) = guest() else { return };
+    let entries = g.queue();
+    let playing = g.target(0).and_then(|t| t.item_id);
+    let start = playing.as_deref().and_then(|p| entries.iter().position(|e| e.item_id == p)).map_or(0, |i| i + 1);
+    let (ids, tracks): (Vec<String>, Vec<crate::model::Track>) = TRACK_CACHE.with(|c| {
+        let c = c.borrow();
+        entries.iter().skip(start).take(UP_NEXT_ROWS).filter_map(|e| Some((e.item_id.clone(), c.get(&e.track_id)?.clone()))).unzip()
+    });
+    let built = (playing, ids);
+    let changed = UP_NEXT.with(|u| {
+        let mut u = u.borrow_mut();
+        if u.built == built {
+            return false;
+        }
+        u.ids.clone_from(&built.1);
+        u.built = built;
+        true
+    });
+    if changed {
+        guest_up_next().set(tracks);
+    }
 }
 
 /// Fetches the host's track with the guest's own TIDAL session, then plays it
@@ -1811,6 +2026,10 @@ mod tests {
         ids.iter().map(ToString::to_string).collect()
     }
 
+    fn shared_track_ids(current: Option<&str>, user: &[String], base: &[String]) -> Vec<String> {
+        shared_entries(current, user, base).into_iter().map(|(_, id)| id).collect()
+    }
+
     #[test]
     fn current_track_goes_first() {
         assert_eq!(shared_track_ids(Some("1"), &v(&["2"]), &v(&["3", "4"])), v(&["1", "2", "3", "4"]));
@@ -1821,12 +2040,73 @@ mod tests {
     fn invalid_ids_are_skipped() {
         let long = "9".repeat(41);
         assert_eq!(shared_track_ids(Some("a b"), &v(&[&long, "ok-1"]), &v(&["é"])), v(&["ok-1"]));
+        // Entries keep their place in the player's queues.
+        assert_eq!(shared_entries(None, &v(&["é", "1"]), &v(&["é", "2"])), vec![(Slot::User(1), "1".into()), (Slot::Base(1), "2".into())]);
     }
 
     #[test]
     fn queue_is_capped() {
         let base: Vec<String> = (0..MAX_QUEUE + 10).map(|i| i.to_string()).collect();
         assert_eq!(shared_track_ids(Some("x"), &[], &base).len(), MAX_QUEUE);
+    }
+
+    /// Published `c` (current), `u0 u1` (user queue), `b0 b1 b2` (base queue).
+    fn published() -> Vec<(String, Slot)> {
+        let slots = [Slot::Current, Slot::User(0), Slot::User(1), Slot::Base(0), Slot::Base(1), Slot::Base(2)];
+        ["c", "u0", "u1", "b0", "b1", "b2"].into_iter().map(String::from).zip(slots).collect()
+    }
+
+    fn mv(item: &str, after: Option<&str>) -> GuestCommand {
+        GuestCommand::Move { item_id: item.into(), after: after.map(Into::into) }
+    }
+
+    #[test]
+    fn guest_removes_map_to_the_player_queues() {
+        let p = published();
+        let rm = |id: &str| queue_edit(&p, &GuestCommand::Remove { item_id: id.into() });
+        assert_eq!(rm("u1"), Some(QueueEdit::Remove(QueueKind::User, 1)));
+        assert_eq!(rm("b2"), Some(QueueEdit::Remove(QueueKind::Base, 2)));
+        assert_eq!(rm("c"), None, "the playing entry stays");
+        assert_eq!(rm("gone"), None);
+        assert_eq!(queue_edit(&p, &GuestCommand::Next), None);
+    }
+
+    #[test]
+    fn guest_moves_within_a_queue() {
+        let p = published();
+        // Indices are after taking the entry out, as the drag paths expect.
+        assert_eq!(queue_edit(&p, &mv("u1", None)), Some(QueueEdit::Move(QueueKind::User, 1, 0)));
+        assert_eq!(queue_edit(&p, &mv("u1", Some("c"))), Some(QueueEdit::Move(QueueKind::User, 1, 0)));
+        assert_eq!(queue_edit(&p, &mv("u0", Some("u1"))), Some(QueueEdit::Move(QueueKind::User, 0, 1)));
+        assert_eq!(queue_edit(&p, &mv("b0", Some("b2"))), Some(QueueEdit::Move(QueueKind::Base, 0, 2)));
+        assert_eq!(queue_edit(&p, &mv("b2", Some("b0"))), Some(QueueEdit::Move(QueueKind::Base, 2, 1)));
+        assert_eq!(queue_edit(&p, &mv("b1", Some("b0"))), None, "already there");
+        assert_eq!(queue_edit(&p, &mv("c", Some("b0"))), None, "the playing entry stays");
+        assert_eq!(queue_edit(&p, &mv("b1", Some("gone"))), None, "stale target");
+    }
+
+    #[test]
+    fn guest_moves_across_queues() {
+        let p = published();
+        // Right after the last user entry is still the user queue.
+        assert_eq!(queue_edit(&p, &mv("b1", Some("u1"))), Some(QueueEdit::Transfer((QueueKind::Base, 1), (QueueKind::User, 2))));
+        assert_eq!(queue_edit(&p, &mv("b2", None)), Some(QueueEdit::Transfer((QueueKind::Base, 2), (QueueKind::User, 0))));
+        assert_eq!(queue_edit(&p, &mv("u0", Some("b0"))), Some(QueueEdit::Transfer((QueueKind::User, 0), (QueueKind::Base, 1))));
+        assert_eq!(queue_edit(&p, &mv("u1", Some("b2"))), Some(QueueEdit::Transfer((QueueKind::User, 1), (QueueKind::Base, 3))));
+        // Empty user queue: the front still means the user queue.
+        let p: Vec<_> = [("c", Slot::Current), ("b0", Slot::Base(0)), ("b1", Slot::Base(1))].into_iter().map(|(i, s)| (i.to_string(), s)).collect();
+        assert_eq!(queue_edit(&p, &mv("b1", Some("c"))), Some(QueueEdit::Transfer((QueueKind::Base, 1), (QueueKind::User, 0))));
+    }
+
+    #[test]
+    fn guest_drag_names_the_row_it_now_follows() {
+        let ids = v(&["a", "b", "c"]);
+        assert_eq!(up_next_move(&ids, Some("p"), 2, 0), Some(mv("c", Some("p"))), "to the top: after the playing entry");
+        assert_eq!(up_next_move(&ids, None, 2, 0), Some(mv("c", None)));
+        assert_eq!(up_next_move(&ids, Some("p"), 0, 2), Some(mv("a", Some("c"))));
+        assert_eq!(up_next_move(&ids, Some("p"), 0, 1), Some(mv("a", Some("b"))));
+        assert_eq!(up_next_move(&ids, Some("p"), 2, 1), Some(mv("c", Some("a"))));
+        assert_eq!(up_next_move(&ids, Some("p"), 3, 0), None);
     }
 
     #[test]
