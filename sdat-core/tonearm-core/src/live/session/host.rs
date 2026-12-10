@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::super::proto::{Anchor, EndReason, FEATURE_PLAY_NEXT, FEATURE_READY, FEATURE_SEEK, GuestCommand, Msg, RejectReason};
+use super::super::proto::{Anchor, EndReason, FEATURE_PLAY_NEXT, FEATURE_QUEUE_EDIT, FEATURE_READY, FEATURE_SEEK, GuestCommand, Msg, RejectReason};
 use super::super::queue::{Accepted, HostQueue, Op, OpKind, QueueError, QueueItem};
 use super::super::{HEARTBEAT_NS, HOST_TIMEOUT_NS, PEER_SILENT_NS, PROTO_VERSION, new_id};
 use super::{
@@ -249,7 +249,7 @@ impl HostSession {
     }
 
     fn features(&self) -> Vec<String> {
-        let mut f = vec![FEATURE_SEEK.to_owned(), FEATURE_READY.to_owned()];
+        let mut f = vec![FEATURE_SEEK.to_owned(), FEATURE_READY.to_owned(), FEATURE_QUEUE_EDIT.to_owned()];
         if self.play_next {
             f.push(FEATURE_PLAY_NEXT.to_owned());
         }
@@ -473,6 +473,20 @@ impl HostSession {
         Ok((out, ids.into_iter().map(|(id, _)| id).collect()))
     }
 
+    /// Whether a guest queue edit names entries of the shared queue, and
+    /// leaves the playing entry where it is: moving or removing it is what
+    /// Next is for. Other commands always pass.
+    fn edits_shared_queue(&self, cmd: &GuestCommand) -> bool {
+        let items = &self.queue.queue().items;
+        let known = |id: &str| items.iter().any(|i| i.item_id == id);
+        let movable = |id: &str| known(id) && self.anchor.item_id.as_deref() != Some(id);
+        match cmd {
+            GuestCommand::Move { item_id, after } => movable(item_id) && after.as_deref().is_none_or(known),
+            GuestCommand::Remove { item_id } => movable(item_id),
+            _ => true,
+        }
+    }
+
     /// Accepted guest commands, oldest first. The app applies them through
     /// its normal playback path, which then broadcasts the new state.
     pub fn take_commands(&mut self) -> Vec<HostCommand> {
@@ -575,7 +589,7 @@ impl HostSession {
             }
             Msg::Command { cmd, next } => {
                 self.peer_last_heard_ns.insert(peer.to_owned(), now_ns);
-                if self.within_budget(peer, now_ns) && valid_command(&cmd) {
+                if self.within_budget(peer, now_ns) && valid_command(&cmd) && self.edits_shared_queue(&cmd) {
                     // `next` only means something on an enqueue the app can place.
                     let next = next && self.play_next && matches!(cmd, GuestCommand::Enqueue { .. });
                     if self.pending_cmds.len() >= MAX_PENDING_CMDS {

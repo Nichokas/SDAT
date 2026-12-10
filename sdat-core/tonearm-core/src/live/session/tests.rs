@@ -798,6 +798,39 @@ fn late_joiner_learns_permission_from_welcome() {
 }
 
 #[test]
+fn queue_edits_reach_the_host_for_shared_entries_only() {
+    let mut w = World::new(0, MS);
+    w.host.set_guest_control(true);
+    let (o, e) = w.host.replace_queue(ids(&["1", "2", "3"])).expect("replace");
+    w.deliver(o, 0);
+    let o = w.host.set_playback(Some(e[0].clone()), Some("1".into()), 0, true, 0);
+    w.deliver(o, 0);
+    w.join(0);
+    assert!(w.guest.host_supports_queue_edit());
+    let edits = [
+        GuestCommand::Move { item_id: e[2].clone(), after: Some(e[0].clone()) },
+        GuestCommand::Move { item_id: e[1].clone(), after: None },
+        GuestCommand::Remove { item_id: e[2].clone() },
+        // The playing entry stays put, and unknown entries are stale.
+        GuestCommand::Remove { item_id: e[0].clone() },
+        GuestCommand::Move { item_id: e[0].clone(), after: Some(e[2].clone()) },
+        GuestCommand::Move { item_id: e[1].clone(), after: Some("gone".into()) },
+        GuestCommand::Remove { item_id: "gone".into() },
+    ];
+    for (i, c) in edits.iter().enumerate() {
+        // Within the guest's command budget and before the host goes quiet.
+        let t = i as i64 * CMD_WINDOW_NS / 4;
+        let m = w.guest.command(c.clone(), t).expect("sent").expect("not held");
+        w.send_guest(vec![m], t);
+    }
+    let got: Vec<GuestCommand> = w.host.take_commands().into_iter().map(|c| c.cmd).collect();
+    assert_eq!(got, edits[..3]);
+    // An older host's Welcome has no features: the guest hides queue edits.
+    w.guest.on_message(Msg::Features { features: vec![] }, 100 * S);
+    assert!(!w.guest.host_supports_queue_edit());
+}
+
+#[test]
 fn malformed_commands_rejected() {
     let mut h = HostSession::new("H".into(), 0);
     let secret = h.secret.clone();
@@ -812,6 +845,10 @@ fn malformed_commands_rejected() {
         GuestCommand::Enqueue { track_ids: vec!["1".into(); MAX_ENQUEUE + 1] },
         GuestCommand::Seek { position_ms: -1 },
         GuestCommand::Seek { position_ms: MAX_SEEK_MS + 1 },
+        GuestCommand::Move { item_id: String::new(), after: None },
+        GuestCommand::Move { item_id: "a".into(), after: Some("a".into()) },
+        GuestCommand::Move { item_id: "a".into(), after: Some("\"\n".into()) },
+        GuestCommand::Remove { item_id: "x".repeat(41) },
     ];
     for (i, c) in bad.into_iter().enumerate() {
         h.on_message("g", Msg::Command { cmd: c, next: false }, i as i64 * CMD_WINDOW_NS);

@@ -79,6 +79,12 @@ pub enum GuestCommand {
     /// Move the shared playback to this position (ms) in the current track.
     /// Hosts that predate it decode it as `Unknown` and ignore it.
     Seek { position_ms: i64 },
+    /// Move a queue entry right after `after` (`None`: the front of the
+    /// queue). Only sent to hosts advertising [`FEATURE_QUEUE_EDIT`].
+    Move { item_id: String, after: Option<String> },
+    /// Take a queue entry out. Only sent to hosts advertising
+    /// [`FEATURE_QUEUE_EDIT`].
+    Remove { item_id: String },
     #[serde(other)]
     Unknown,
 }
@@ -88,6 +94,9 @@ pub const FEATURE_SEEK: &str = "seek";
 
 /// Host capability: honours `next` on [`Msg::Command`] (guest Play Next).
 pub const FEATURE_PLAY_NEXT: &str = "play_next";
+
+/// Host capability: applies [`GuestCommand::Move`] and [`GuestCommand::Remove`].
+pub const FEATURE_QUEUE_EDIT: &str = "queue_edit";
 
 /// Host capability: reads [`Msg::Ready`] and starts a new track once its
 /// guests have it ready. Guests send `Ready` only to hosts advertising it.
@@ -257,6 +266,9 @@ mod tests {
         // Plain enqueue keeps the old wire shape, so older hosts see no change.
         let plain = Msg::Command { cmd: GuestCommand::Enqueue { track_ids: vec!["1".into()] }, next: false };
         assert_eq!(serde_json::to_value(&plain).expect("test"), serde_json::json!({"t":"command","cmd":{"c":"enqueue","track_ids":["1"]}}));
+        // Queue edits from a newer guest reach an older host as Unknown.
+        let mv = serde_json::json!({"t":"command","cmd":{"c":"move","item_id":"a","after":null}});
+        assert_eq!(decode(mv.to_string().as_bytes()).unwrap(), Msg::Command { cmd: GuestCommand::Move { item_id: "a".into(), after: None }, next: false });
         // A play-next decoded by an older host is just an enqueue (unknown field ignored).
         let old: OldMsg = serde_json::from_slice(&f[4..]).expect("test");
         assert_eq!(old, OldMsg::Command { cmd: GuestCommand::Enqueue { track_ids: vec!["1".into(), "2".into()] } });

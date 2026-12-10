@@ -852,6 +852,11 @@ impl LiveGuest {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).host_supports_seek()
     }
 
+    /// Whether the host applies [`GuestCommand::Move`] and [`GuestCommand::Remove`].
+    pub fn host_supports_queue_edit(&self) -> bool {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).host_supports_queue_edit()
+    }
+
     /// See [`GuestSession::set_ready_tracks`]. Without a stream the set is
     /// kept and sent after the next `Welcome`.
     pub fn set_ready_tracks(&self, track_ids: Vec<String>) {

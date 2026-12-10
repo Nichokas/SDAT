@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::super::clock::{ClockSync, Sample};
 use super::super::drift::{Correction, DriftController, HOST_JUMP_MS};
-use super::super::proto::{Anchor, EndReason, FEATURE_PLAY_NEXT, FEATURE_READY, FEATURE_SEEK, GuestCommand, Msg, RejectReason};
+use super::super::proto::{Anchor, EndReason, FEATURE_PLAY_NEXT, FEATURE_QUEUE_EDIT, FEATURE_READY, FEATURE_SEEK, GuestCommand, Msg, RejectReason};
 use super::super::queue::{GuestApply, GuestQueue, QueueItem};
 use super::super::{GUEST_RETRY_NS, HOST_QUIET_NS, JOIN_TIMEOUT_NS, MAX_QUEUE, PROTO_VERSION};
 use super::{
@@ -133,6 +133,8 @@ pub struct GuestSession {
     host_seek: bool,
     /// The host advertised [`FEATURE_READY`].
     host_ready: bool,
+    /// The host advertised [`FEATURE_QUEUE_EDIT`].
+    host_queue_edit: bool,
     /// Tracks the app can start right away; `None` until it reports them.
     ready_tracks: Option<Vec<String>>,
     /// What the host last got in a [`Msg::Ready`] on this connection.
@@ -177,6 +179,7 @@ impl GuestSession {
             host_play_next: false,
             host_seek: false,
             host_ready: false,
+            host_queue_edit: false,
             ready_tracks: None,
             ready_sent: None,
             track_durations_ms: HashMap::new(),
@@ -297,6 +300,11 @@ impl GuestSession {
         self.host_seek
     }
 
+    /// Whether the host applies guest queue edits ([`FEATURE_QUEUE_EDIT`]).
+    pub fn host_supports_queue_edit(&self) -> bool {
+        self.host_queue_edit
+    }
+
     /// Play Next request for `track_ids`, with the same checks as
     /// [`Self::command`]. Hosts without [`FEATURE_PLAY_NEXT`] get a plain
     /// enqueue (the tracks are appended).
@@ -335,6 +343,7 @@ impl GuestSession {
         self.host_play_next = features.iter().any(|f| f == FEATURE_PLAY_NEXT);
         self.host_seek = features.iter().any(|f| f == FEATURE_SEEK);
         self.host_ready = features.iter().any(|f| f == FEATURE_READY);
+        self.host_queue_edit = features.iter().any(|f| f == FEATURE_QUEUE_EDIT);
     }
 
     fn set_control(&mut self, allowed: bool, ev: &mut Vec<GuestEvent>) {
