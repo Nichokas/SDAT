@@ -18,6 +18,15 @@
       "category": "entertainment",
       "versions": [
         {
+          "version": "3.6.0",
+          "buildVersion": "34",
+          "date": "2026-12-10T15:25:02Z",
+          "localizedDescription": "## What's Changed\n* feat(playback): play Dolby Atmos mixes on iPhone and Android by @Nichokas in https://github.com/Nichokas/SDAT/pull/369\n* feat(ios): bit-perfect playback by @Nichokas in https://github.com/Nichokas/SDAT/pull/372\n* feat(profile): change your TIDAL profile picture from Settings by @Nichokas in https://github.com/Nichokas/SDAT/pull/375\n* feat(android): bit-perfect playback to USB DACs by @Nichokas in https://github.com/Nichokas/SDAT/pull/371\n* fix(desktop): quit when closing without playback by @Nichokas in https://github.com/Nichokas/SDAT/pull/374\n* feat(desktop): bit-perfect playback by @Nichokas in https://github.com/Nichokas/SDAT/pull/370\n* feat(live): guests with control can reorder and remove queue songs by @Nichokas in https://github.com/Nichokas/SDAT/pull/376\n* fix(live): wait for guests to prepare new tracks by @Nichokas in https://github.com/Nichokas/SDAT/pull/377\n\n\n**Full Changelog**: https://github.com/Nichokas/SDAT/compare/v3.5.1...v3.6.0",
+          "downloadURL": "https://github.com/Nichokas/SDAT/releases/download/v3.6.0/SDAT-v3.6.0-unsigned.ipa",
+          "size": 13481528,
+          "minOSVersion": "26.0"
+        },
+        {
           "version": "3.5.1",
           "buildVersion": "33",
           "date": "2026-12-08T12:08:47Z",
@@ -288,11 +297,11 @@
           "minOSVersion": "26.0"
         }
       ],
-      "version": "3.5.1",
-      "versionDate": "2026-12-08T12:08:47Z",
-      "versionDescription": "## What's Changed\n* Add CodSpeed benchmarks for tonearm-core by @codspeed[bot] in https://github.com/Nichokas/SDAT/pull/364\n* Make iOS Rust builds work on macOS and Linux by @Nichokas in https://github.com/Nichokas/SDAT/pull/365\n* Keep network failures and handled cases out of Sentry errors by @Nichokas in https://github.com/Nichokas/SDAT/pull/366\n* Replace the iOS cover backdrop with a halo of the cover's main hues by @Nichokas in https://github.com/Nichokas/SDAT/pull/367\n* Theme the Android player and album buttons from the cover's colour by @Nichokas in https://github.com/Nichokas/SDAT/pull/368\n\n## New Contributors\n* @codspeed[bot] made their first contribution in https://github.com/Nichokas/SDAT/pull/364\n\n**Full Changelog**: https://github.com/Nichokas/SDAT/compare/v3.5.0...v3.5.1",
-      "downloadURL": "https://github.com/Nichokas/SDAT/releases/download/v3.5.1/SDAT-v3.5.1-unsigned.ipa",
-      "size": 13405279
+      "version": "3.6.0",
+      "versionDate": "2026-12-10T15:25:02Z",
+      "versionDescription": "## What's Changed\n* feat(playback): play Dolby Atmos mixes on iPhone and Android by @Nichokas in https://github.com/Nichokas/SDAT/pull/369\n* feat(ios): bit-perfect playback by @Nichokas in https://github.com/Nichokas/SDAT/pull/372\n* feat(profile): change your TIDAL profile picture from Settings by @Nichokas in https://github.com/Nichokas/SDAT/pull/375\n* feat(android): bit-perfect playback to USB DACs by @Nichokas in https://github.com/Nichokas/SDAT/pull/371\n* fix(desktop): quit when closing without playback by @Nichokas in https://github.com/Nichokas/SDAT/pull/374\n* feat(desktop): bit-perfect playback by @Nichokas in https://github.com/Nichokas/SDAT/pull/370\n* feat(live): guests with control can reorder and remove queue songs by @Nichokas in https://github.com/Nichokas/SDAT/pull/376\n* fix(live): wait for guests to prepare new tracks by @Nichokas in https://github.com/Nichokas/SDAT/pull/377\n\n\n**Full Changelog**: https://github.com/Nichokas/SDAT/compare/v3.5.1...v3.6.0",
+      "downloadURL": "https://github.com/Nichokas/SDAT/releases/download/v3.6.0/SDAT-v3.6.0-unsigned.ipa",
+      "size": 13481528
     }
   ],
   "news": []
