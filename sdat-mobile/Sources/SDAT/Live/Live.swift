@@ -319,17 +319,15 @@ final class Live {
         case .move(let itemId, let after):
             // Publish first so the ids match the player's queue as it is now.
             hostTick()
-            moveShared(itemId, after: after)
-            hostTick()
+            if moveShared(itemId, after: after) { hostTick(queueEdit: cmd) }
         case .remove(let itemId):
             hostTick()
-            if let from = editableIndex(itemId) {
-                switch Self.slot(sharedIndex: from, userCount: player.userQueue.count) {
-                case .user(let i): player.removeUserQueue(at: [i])
-                case .upNext(let i): player.removeUpNext(at: [i])
-                }
+            guard let from = editableIndex(itemId) else { return }
+            switch Self.slot(sharedIndex: from, userCount: player.userQueue.count) {
+            case .user(let i): player.removeUserQueue(at: [i])
+            case .upNext(let i): player.removeUpNext(at: [i])
             }
-            hostTick()
+            hostTick(queueEdit: cmd)
         case .enqueue: break
         }
     }
@@ -361,14 +359,14 @@ final class Live {
         return i
     }
 
-    private func moveShared(_ itemId: String, after: String?) {
-        guard let from = editableIndex(itemId) else { return }
+    private func moveShared(_ itemId: String, after: String?) -> Bool {
+        guard let from = editableIndex(itemId) else { return false }
         var to = 0
         if let after {
-            guard let i = itemIds.firstIndex(of: after) else { return }
+            guard let i = itemIds.firstIndex(of: after) else { return false }
             to = i
         }
-        guard to != from else { return }
+        guard to != from else { return false }
         let users = player.userQueue.count
         switch (Self.slot(sharedIndex: from, userCount: users), Self.moveDestination(from: from, after: to, userCount: users)) {
         case (.user(let i), .user(let j)):
@@ -384,6 +382,7 @@ final class Live {
             player.removeUpNext(at: [i])
             player.insertUpNext(track, at: j)
         }
+        return true
     }
 
     /// Host: a guest's Play Next (accepted only while control is on; defers while peerOffline).
@@ -633,14 +632,16 @@ final class Live {
         return Array(ids.prefix(500))
     }
 
-    private func hostTick() {
+    private func hostTick(queueEdit: LiveCommand? = nil) {
         guard let host else { return }
         let ids = sharedTrackIds()
         var force = false
-        if ids != sentTrackIds {
-            if let items = try? host.setQueue(trackIds: ids) {
+        if let queueEdit {
+            if let items = try? host.setQueueAfterEdit(trackIds: ids, edit: queueEdit) {
                 itemIds = items; sentTrackIds = ids; force = true
             }
+        } else if ids != sentTrackIds, let items = try? host.setQueue(trackIds: ids) {
+            itemIds = items; sentTrackIds = ids; force = true
         }
         let item = player.current == nil ? nil : itemIds.first
         // A held player still means to play (see `LiveHost.playbackHeld`).

@@ -401,7 +401,7 @@ object Live {
         val user = player.userQueueSlice
         val upcoming = player.upcomingQueueSlice
         fun slice(s: QueueSection) = if (s == QueueSection.User) user else upcoming
-        when (cmd) {
+        val applied = when (cmd) {
             is LiveCommand.Remove -> {
                 val at = sharedSpot(ids, user.tracks.size, cmd.itemId) ?: return
                 player.removeQueueTrack(slice(at.section), at.index)
@@ -412,7 +412,7 @@ object Live {
             }
             else -> return
         }
-        hostTick()
+        if (applied) hostTick(queueEdit = cmd)
     }
 
     /** Host: a guest's Play Next (accepted only while control is on; defers while peerOffline). */
@@ -666,11 +666,11 @@ object Live {
         }
     }
 
-    private fun hostTick() {
+    private fun hostTick(queueEdit: LiveCommand? = null) {
         val p = publisher ?: return
         val current = player.track
         val queue = listOfNotNull(current) + player.userQueue + player.upNext
-        p.publish(current?.id, queue.map { it.id }, player.liveEngine.livePublishedPlaying, player.liveEngine.livePublishedPositionMs)
+        p.publish(current?.id, queue.map { it.id }, player.liveEngine.livePublishedPlaying, player.liveEngine.livePublishedPositionMs, queueEdit)
     }
 
     // Guest

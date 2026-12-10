@@ -262,6 +262,10 @@ impl LiveHost {
     pub fn set_queue(&self, track_ids: Vec<String>) -> Result<Vec<String>, FfiError> {
         self.0.replace_queue(track_ids).map_err(err)
     }
+    /// Publishes the shared queue after the player applied a guest move or removal.
+    pub fn set_queue_after_edit(&self, track_ids: Vec<String>, edit: LiveCommand) -> Result<Vec<String>, FfiError> {
+        self.0.replace_queue_after_edit(track_ids, &to_core(edit)).map_err(err)
+    }
     /// Replaces the shared queue from the app's whole queue with the app's
     /// own stable entry ids (max 20000; the first 500 are shared). Prefer it
     /// over `set_queue`: Play Next tracking is then exact. Pass the same

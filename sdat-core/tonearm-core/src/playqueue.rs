@@ -212,10 +212,45 @@ impl DurableQueue {
     }
 
     pub fn take_for_gapless(&self) -> Option<HistoryEntry> {
-        let index = self.take_head()?;
+        self.take_upcoming(0)
+    }
+
+    /// Takes an upcoming row while keeping its occurrence in the repeat source.
+    pub fn take_upcoming(&self, at: usize) -> Option<HistoryEntry> {
+        let index = {
+            let mut upcoming = self.upcoming.borrow_mut();
+            if at >= upcoming.len() {
+                return None;
+            }
+            upcoming.remove(at)
+        };
         let entry = self.history_entry(index);
         self.publish();
         Some(entry)
+    }
+
+    /// Returns a user-queued row to the base queue, at its final upcoming index.
+    pub fn insert_upcoming(&self, at: usize, entry: HistoryEntry) {
+        let index = {
+            let mut source = self.source.borrow_mut();
+            if let Some(index) = entry.occurrence.as_ref().and_then(|occurrence| {
+                source.iter().position(|track| Rc::as_ptr(track) == occurrence.as_ptr())
+            }) {
+                self.taken.borrow_mut().retain(|track| !Rc::ptr_eq(track, &source[index]));
+                index
+            } else {
+                let index = source.len();
+                source.push(Rc::new(entry.track));
+                index
+            }
+        };
+        {
+            let mut upcoming = self.upcoming.borrow_mut();
+            upcoming.retain(|&i| i != index);
+            let at = at.min(upcoming.len());
+            upcoming.insert(at, index);
+        }
+        self.publish();
     }
 
     fn history_entry(&self, index: usize) -> HistoryEntry {

@@ -840,14 +840,59 @@ fn a_guest_moved_entry_keeps_its_id() {
     w.deliver(out, 0);
     w.join(0);
     let first = GuestCommand::Move { item_id: entry[1].clone(), after: Some(entry[3].clone()) };
-    w.host.on_message("g", Msg::Command { cmd: first, next: false }, S);
+    w.host.on_message("g", Msg::Command { cmd: first.clone(), next: false }, S);
     assert_eq!(w.host.take_commands().len(), 1);
     // The app applies it and republishes; the update has not reached the guest.
-    let (_, moved) = w.host.replace_queue(ids(&["1", "3", "4", "2"])).expect("replace");
+    let (_, moved) = w.host.replace_queue_after_edit(ids(&["1", "3", "4", "2"]), &first).expect("replace");
     assert_eq!(moved, [entry[0].clone(), entry[2].clone(), entry[3].clone(), entry[1].clone()]);
     let again = GuestCommand::Move { item_id: entry[1].clone(), after: Some(entry[0].clone()) };
     w.host.on_message("g", Msg::Command { cmd: again.clone(), next: false }, S + MS);
     assert_eq!(w.host.take_commands().into_iter().map(|c| c.cmd).collect::<Vec<_>>(), [again]);
+}
+
+/// Host playing the first of `q` with guest control on: the entry ids.
+fn editable_host(q: &[&str]) -> (HostSession, Vec<String>) {
+    let (mut h, e) = host_with(q, 0);
+    let secret = h.secret.clone();
+    h.on_message("g", Msg::Hello { proto: PROTO_VERSION, secret, name: "G".into() }, 0);
+    h.set_guest_control(true);
+    (h, e)
+}
+
+/// The app applied guest `cmd` and republished `q`: the new entry ids.
+fn applied(h: &mut HostSession, cmd: GuestCommand, q: &[&str], t: i64) -> Vec<String> {
+    h.on_message("g", Msg::Command { cmd, next: false }, t);
+    let edit = h.take_commands().pop().expect("accepted queue edit");
+    h.replace_queue_after_edit(ids(q), &edit.cmd).expect("replace").1
+}
+
+#[test]
+fn applied_guest_edits_keep_every_id() {
+    // A move back past its neighbour keeps the neighbour's id too.
+    let (mut h, e) = editable_host(&["1", "2", "3", "4"]);
+    let got = applied(&mut h, GuestCommand::Move { item_id: e[2].clone(), after: None }, &["1", "3", "2", "4"], S);
+    assert_eq!(got, [&e[0], &e[2], &e[1], &e[3]].map(String::clone));
+    let got = applied(&mut h, GuestCommand::Remove { item_id: e[1].clone() }, &["1", "3", "4"], S + MS);
+    assert_eq!(got, [&e[0], &e[2], &e[3]].map(String::clone));
+
+    let (mut h, e) = editable_host(&["1", "2", "2", "3"]);
+    let got = applied(&mut h, GuestCommand::Move { item_id: e[1].clone(), after: Some(e[2].clone()) }, &["1", "2", "2", "3"], S);
+    assert_eq!(got, [&e[0], &e[2], &e[1], &e[3]].map(String::clone));
+    let got = applied(&mut h, GuestCommand::Remove { item_id: e[2].clone() }, &["1", "2", "3"], S + MS);
+    assert_eq!(got, [&e[0], &e[1], &e[3]].map(String::clone));
+}
+
+#[test]
+fn guest_removal_keeps_visible_duplicates_when_the_queue_uncovers_a_track() {
+    use crate::live::MAX_QUEUE;
+
+    let (mut h, entries) = editable_host(&["1"; MAX_QUEUE]);
+    let mut tracks = vec!["1"; MAX_QUEUE - 1];
+    tracks.push("2");
+    let published = applied(&mut h, GuestCommand::Remove { item_id: entries[1].clone() }, &tracks, S);
+    assert_eq!(published[0], entries[0]);
+    assert_eq!(&published[1..MAX_QUEUE - 1], &entries[2..]);
+    assert!(!entries.contains(&published[MAX_QUEUE - 1]));
 }
 
 #[test]

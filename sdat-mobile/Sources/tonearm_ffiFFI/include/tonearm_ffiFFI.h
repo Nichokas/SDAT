@@ -995,6 +995,11 @@ void uniffi_tonearm_ffi_fn_method_livehost_set_playback(uint64_t ptr, RustBuffer
 RustBuffer uniffi_tonearm_ffi_fn_method_livehost_set_queue(uint64_t ptr, RustBuffer track_ids, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_SET_QUEUE_AFTER_EDIT
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_SET_QUEUE_AFTER_EDIT
+RustBuffer uniffi_tonearm_ffi_fn_method_livehost_set_queue_after_edit(uint64_t ptr, RustBuffer track_ids, RustBuffer edit, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_SET_QUEUE_ENTRIES
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_LIVEHOST_SET_QUEUE_ENTRIES
 void uniffi_tonearm_ffi_fn_method_livehost_set_queue_entries(uint64_t ptr, RustBuffer entries, RustCallStatus *_Nonnull out_status
@@ -2854,6 +2859,12 @@ uint16_t uniffi_tonearm_ffi_checksum_method_livehost_set_playback(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEHOST_SET_QUEUE
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEHOST_SET_QUEUE
 uint16_t uniffi_tonearm_ffi_checksum_method_livehost_set_queue(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEHOST_SET_QUEUE_AFTER_EDIT
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEHOST_SET_QUEUE_AFTER_EDIT
+uint16_t uniffi_tonearm_ffi_checksum_method_livehost_set_queue_after_edit(void
     
 );
 #endif

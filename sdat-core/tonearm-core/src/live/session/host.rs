@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::super::proto::{Anchor, EndReason, FEATURE_PLAY_NEXT, FEATURE_QUEUE_EDIT, FEATURE_READY, FEATURE_SEEK, GuestCommand, Msg, RejectReason};
-use super::super::queue::{Accepted, HostQueue, Op, OpKind, QueueError, QueueItem};
+use super::super::queue::{Accepted, HostQueue, Op, OpKind, Queue, QueueError, QueueItem};
 use super::super::{HEARTBEAT_NS, HOST_TIMEOUT_NS, PEER_SILENT_NS, PROTO_VERSION, new_id};
 use super::{
     CMD_BURST, CMD_WINDOW_NS, DEBOUNCE_NS, GuestInfo, GuestLinkInfo, HostCommand, MAX_APP_QUEUE, MAX_GUESTS, MAX_PENDING_CMDS, Out, READY_WAIT_NS,
@@ -33,9 +33,6 @@ pub struct HostSession {
     /// Recent command times per guest (rate limit).
     cmd_times: BTreeMap<String, std::collections::VecDeque<i64>>,
     pending_cmds: std::collections::VecDeque<HostCommand>,
-    /// Entries guests asked to move that the app has not republished yet;
-    /// [`Self::replace_queue`] keeps their ids (at most [`MAX_PENDING_CMDS`]).
-    guest_moves: Vec<String>,
     /// The app can insert guest Play Next tracks after the playing one.
     play_next: bool,
     /// The current Play Next run, see [`Self::play_next_offset`].
@@ -187,7 +184,6 @@ impl HostSession {
             guest_control: false,
             cmd_times: BTreeMap::new(),
             pending_cmds: std::collections::VecDeque::new(),
-            guest_moves: Vec::new(),
             play_next: false,
             run: PlayNextRun::default(),
             app_queue: None,
@@ -380,34 +376,42 @@ impl HostSession {
     /// that stay keep their id, so the playing entry and the Play Next run
     /// survive refreshes.
     pub fn replace_queue(&mut self, track_ids: Vec<String>) -> Result<(Vec<Out>, Vec<String>), QueueError> {
+        self.replace_queue_with_edit(track_ids, None)
+    }
+
+    /// Publishes the player's queue immediately after it applied a guest edit.
+    /// The edit identifies occurrences even when their track ids are identical.
+    pub fn replace_queue_after_edit(&mut self, track_ids: Vec<String>, edit: &GuestCommand) -> Result<(Vec<Out>, Vec<String>), QueueError> {
+        self.replace_queue_with_edit(track_ids, Some(edit))
+    }
+
+    fn replace_queue_with_edit(&mut self, track_ids: Vec<String>, edit: Option<&GuestCommand>) -> Result<(Vec<Out>, Vec<String>), QueueError> {
         self.sync_run();
         let track_ids: Vec<String> = track_ids.into_iter().take(super::super::MAX_QUEUE).collect();
+        let old = self.queue.queue();
+        let replayed = edit.and_then(|edit| self.replay_queue_edit(edit, &track_ids));
         if self.app_queue.is_none()
             && self.run.pending.is_empty()
-            && self.queue.queue().items.len() == track_ids.len()
-            && self.queue.queue().items.iter().zip(&track_ids).all(|(item, id)| &item.track_id == id)
+            && replayed.as_ref().is_none_or(|q| q.items == old.items)
+            && old.items.len() == track_ids.len()
+            && old.items.iter().zip(&track_ids).all(|(item, id)| &item.track_id == id)
         {
-            let ids = self.queue.queue().items.iter().map(|i| i.item_id.clone()).collect();
+            let ids = old.items.iter().map(|i| i.item_id.clone()).collect();
             return Ok((Vec::new(), ids));
         }
         // Back to inferring: the run's ids are the app's, start over. The
         // old run comes back if the queue rejects the replacement.
         let saved = self.app_queue.is_some().then(|| std::mem::replace(&mut self.run, PlayNextRun { after: self.anchor.item_id.clone(), ..PlayNextRun::default() }));
-        let old_tracks: Vec<&str> = self.queue.queue().items.iter().map(|i| i.track_id.as_str()).collect();
-        let mut ids = stable_ids(&self.queue.queue().items, &track_ids, &self.run.items, self.anchor.item_id.as_deref());
-        // The diff sees a moved entry as removed and added again: a guest's
-        // moved entry keeps its id, so the guest's next edit still finds it.
-        let mut reused = Vec::new();
-        for moved in &self.guest_moves {
-            let Some(old) = self.queue.queue().items.iter().find(|i| &i.item_id == moved) else { continue };
-            if ids.iter().any(|(i, _)| i == moved) {
-                continue;
-            }
-            if let Some(j) = ids.iter().zip(&track_ids).position(|((_, fresh), t)| *fresh && *t == old.track_id) {
-                ids[j] = (moved.clone(), false);
-                reused.push(moved.clone());
-            }
-        }
+        let old_tracks: Vec<&str> = old.items.iter().map(|i| i.track_id.as_str()).collect();
+        let exact_edit = replayed.is_some();
+        let mut ids = match replayed {
+            Some(q) => q.items.into_iter()
+                .map(|i| (i.item_id, false))
+                .chain(std::iter::repeat_with(|| (new_id(), true)))
+                .take(track_ids.len())
+                .collect(),
+            None => stable_ids(&old.items, &track_ids, &self.run.items, self.anchor.item_id.as_deref()),
+        };
         let capped = ids.len() == super::super::MAX_QUEUE;
         // Bind handed-out tracks to the entries right after the playing one
         // and the run. Pending requests inside the shared queue are consumed
@@ -429,7 +433,7 @@ impl HostSession {
             run = contiguous;
             let first = start + run.len();
             let batch = &self.run.pending;
-            let inferred = capped && !batch.is_empty() && shifted_by_insert(&old_tracks, &track_ids, first, batch);
+            let inferred = !exact_edit && capped && !batch.is_empty() && shifted_by_insert(&old_tracks, &track_ids, first, batch);
             if inferred {
                 // The whole batch landed at the cap and pushed old entries
                 // out of view: bind the visible part, keep the rest pending.
@@ -457,6 +461,9 @@ impl HostSession {
                     break;
                 }
                 if !ids[j].1 {
+                    if exact_edit {
+                        break;
+                    }
                     // Inserted before another copy of the same track: the
                     // diff gave the old id to this copy. The old entry is the
                     // nearest later copy that got a fresh id, so they swap.
@@ -486,8 +493,6 @@ impl HostSession {
         if !capped {
             self.run.hidden = 0;
         }
-        // Moves the app has not applied yet stay pending while their entry does.
-        self.guest_moves.retain(|m| !reused.contains(m) && ids.iter().any(|(i, _)| i == m));
         self.run.set_pending(beyond_cap);
         Ok((out, ids.into_iter().map(|(id, _)| id).collect()))
     }
@@ -504,6 +509,28 @@ impl HostSession {
             GuestCommand::Remove { item_id } => movable(item_id),
             _ => true,
         }
+    }
+
+    fn replay_queue_edit(&self, edit: &GuestCommand, track_ids: &[String]) -> Option<Queue> {
+        if !self.edits_shared_queue(edit) {
+            return None;
+        }
+        let old = self.queue.queue();
+        let op = match edit {
+            GuestCommand::Move { item_id, after } => OpKind::Move {
+                item_id: item_id.clone(),
+                after: after.as_ref().or(self.anchor.item_id.as_ref()).cloned(),
+            },
+            GuestCommand::Remove { item_id } => OpKind::Remove { item_id: item_id.clone() },
+            _ => return None,
+        };
+        let mut edited = old.clone();
+        edited.apply_kind(&op).ok()?;
+        // A removal at the cap can uncover one previously unshared entry.
+        let new_tail = old.items.len() == super::super::MAX_QUEUE && matches!(op, OpKind::Remove { .. });
+        let matches = (edited.items.len() == track_ids.len() || new_tail && edited.items.len() + 1 == track_ids.len())
+            && edited.items.iter().zip(track_ids).all(|(item, id)| &item.track_id == id);
+        matches.then_some(edited)
     }
 
     /// Accepted guest commands, oldest first. The app applies them through
@@ -615,12 +642,6 @@ impl HostSession {
                         self.pending_cmds.pop_front();
                     }
                     let name = self.guests.get(peer).map(|g| g.name.clone()).unwrap_or_default();
-                    if let GuestCommand::Move { item_id, .. } = &cmd {
-                        if self.guest_moves.len() >= MAX_PENDING_CMDS {
-                            self.guest_moves.remove(0);
-                        }
-                        self.guest_moves.push(item_id.clone());
-                    }
                     self.pending_cmds.push_back(HostCommand { peer: peer.to_owned(), name, cmd, next });
                 }
                 Vec::new()

@@ -8,6 +8,7 @@ import uniffi.tonearm_ffi.FfiException
 import uniffi.tonearm_ffi.LiveCorrection
 import uniffi.tonearm_ffi.LiveEnd
 import uniffi.tonearm_ffi.LiveGuestInterface
+import uniffi.tonearm_ffi.LiveCommand
 import uniffi.tonearm_ffi.LiveHostInterface
 import uniffi.tonearm_ffi.LivePath
 import uniffi.tonearm_ffi.LiveUpdate
@@ -127,14 +128,14 @@ internal class HostPublisher(
     private data class Anchor(val item: String?, val playing: Boolean, val ms: Long, val at: Long)
 
     /** [queue]: the playing track first (when there is one), then everything queued after it. */
-    fun publish(current: String?, queue: List<String>, playerPlaying: Boolean, positionMs: Long) {
+    fun publish(current: String?, queue: List<String>, playerPlaying: Boolean, positionMs: Long, queueEdit: LiveCommand? = null) {
         // A held player still means to play.
         val playing = playerPlaying || held
         val ids = queue.take(MAX_SHARED)
         var force = false
-        if (ids != sentIds) {
+        if (queueEdit != null || ids != sentIds) {
             try {
-                itemIds = host.setQueue(ids)
+                itemIds = if (queueEdit == null) host.setQueue(ids) else host.setQueueAfterEdit(ids, queueEdit)
                 sentIds = ids
                 force = true
             } catch (_: FfiException) {

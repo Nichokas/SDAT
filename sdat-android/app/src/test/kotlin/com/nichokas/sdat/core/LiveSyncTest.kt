@@ -32,6 +32,7 @@ private fun track(id: String) = Track(id, "Song $id", "", 200u, false, true, emp
 
 private class FakeHost : LiveHostInterface {
     val queues = mutableListOf<List<String>>()
+    val queueEdits = mutableListOf<LiveCommand>()
     val anchors = mutableListOf<Anchor>()
     var failQueue = false
     var held = false
@@ -42,6 +43,11 @@ private class FakeHost : LiveHostInterface {
         if (failQueue) throw FfiException.Network("down")
         queues += trackIds
         return trackIds.map { "item-$it" }
+    }
+
+    override fun setQueueAfterEdit(trackIds: List<String>, edit: LiveCommand): List<String> {
+        queueEdits += edit
+        return setQueue(trackIds)
     }
 
     override fun setPlayback(itemId: String?, trackId: String?, positionMs: Long, playing: Boolean) {
@@ -161,6 +167,15 @@ class HostPublisherTest {
         publish(1_000, 1_000, queue = listOf("b", "c"))
         assertEquals(listOf("b", "c"), host.queues.last())
         assertEquals(FakeHost.Anchor("item-b", "b", 1_000, true), host.anchors.last())
+    }
+
+    @Test fun aGuestMoveOfIdenticalTracksIsPublished() {
+        val queue = listOf("a", "b", "b")
+        publish(0, 0, queue = queue)
+        val edit = LiveCommand.Move("first-b", "second-b")
+        publisher.publish("a", queue, true, 0, queueEdit = edit)
+        assertEquals(listOf(edit), host.queueEdits)
+        assertEquals(listOf(queue, queue), host.queues)
     }
 
     @Test fun nothingPlayingAnchorsNoItem() {

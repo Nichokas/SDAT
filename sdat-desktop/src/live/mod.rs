@@ -53,6 +53,7 @@ thread_local! {
     /// Host: the shared queue as last published, entry id and where that
     /// entry is in the player, in order.
     static PUBLISHED: RefCell<Vec<(String, Slot)>> = const { RefCell::new(Vec::new()) };
+    static APPLYING_QUEUE_EDIT: Cell<bool> = const { Cell::new(false) };
     /// Host: last published (status, loading or buffering).
     static LAST_STATUS: Cell<Option<(PlaybackStatus, bool)>> = const { Cell::new(None) };
     /// Guest: track loads started to follow the host.
@@ -1032,18 +1033,25 @@ fn publish_queue() {
 }
 
 fn publish_queue_at(seek_target: Option<Duration>) {
-    share_queue();
-    publish_playback_at(seek_target);
+    if !APPLYING_QUEUE_EDIT.get() {
+        share_queue(None);
+        publish_playback_at(seek_target);
+    }
 }
 
 /// Host: shares the player's queue and remembers the entry ids it got.
-fn share_queue() {
+fn share_queue(edit: Option<&GuestCommand>) {
     let Some(h) = host() else { return };
     let current = player::current_track_id();
     let user = player::user_queue().entries().with(|t| ids(t));
     let base = player::base_queue().entries().with(|t| ids(t));
     let shared = shared_entries(current.as_deref(), &user, &base);
-    match h.replace_queue(shared.iter().map(|(_, id)| id.clone()).collect()) {
+    let tracks = shared.iter().map(|(_, id)| id.clone()).collect();
+    let result = match edit {
+        Some(edit) => h.replace_queue_after_edit(tracks, edit),
+        None => h.replace_queue(tracks),
+    };
+    match result {
         Ok(item_ids) => PUBLISHED.with(|p| *p.borrow_mut() = item_ids.into_iter().zip(shared.into_iter().map(|(slot, _)| slot)).collect()),
         Err(e) => log::warn!("failed to share the queue error={e}"),
     }
@@ -1053,9 +1061,10 @@ fn share_queue() {
 fn edit_queue(cmd: &GuestCommand) {
     // The guest named entries of the last published queue: line them up
     // with the player's queues as they are now.
-    share_queue();
+    share_queue(None);
     let Some(edit) = PUBLISHED.with(|p| queue_edit(&p.borrow(), cmd)) else { return };
-    let r = match edit {
+    APPLYING_QUEUE_EDIT.set(true);
+    let result = match edit {
         QueueEdit::Remove(QueueKind::User, i) => player::remove_from_user_queue(i),
         QueueEdit::Remove(QueueKind::Base, i) => player::base_queue().remove_at(i),
         QueueEdit::Move(QueueKind::User, from, to) => {
@@ -1066,12 +1075,14 @@ fn edit_queue(cmd: &GuestCommand) {
             player::base_queue().move_entry(from, to);
             Ok(())
         }
-        QueueEdit::Transfer(from, to) => player::move_between_queues(from, to),
+        QueueEdit::Transfer((kind, from), (_, to)) => player::move_between_queues(kind, from, to),
     };
-    if let Err(e) = r {
-        log::warn!("failed to apply a guest queue edit error={e}");
+    APPLYING_QUEUE_EDIT.set(false);
+    match result {
+        Ok(()) => share_queue(Some(cmd)),
+        Err(e) => log::warn!("failed to apply a guest queue edit error={e}"),
     }
-    publish_queue();
+    publish_playback();
 }
 
 fn publish_playback() {

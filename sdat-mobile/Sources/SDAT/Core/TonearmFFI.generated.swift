@@ -3416,6 +3416,11 @@ public protocol LiveHostProtocol: AnyObject, Sendable {
     func setQueue(trackIds: [String]) throws  -> [String]
     
     /**
+     * Publishes the shared queue after the player applied a guest move or removal.
+     */
+    func setQueueAfterEdit(trackIds: [String], edit: LiveCommand) throws  -> [String]
+    
+    /**
      * Replaces the shared queue from the app's whole queue with the app's
      * own stable entry ids (max 20000; the first 500 are shared). Prefer it
      * over `set_queue`: Play Next tracking is then exact. Pass the same
@@ -3660,6 +3665,20 @@ open func setQueue(trackIds: [String])throws  -> [String]  {
     uniffi_tonearm_ffi_fn_method_livehost_set_queue(
             self.uniffiCloneHandle(),
         FfiConverterSequenceString.lower(trackIds),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Publishes the shared queue after the player applied a guest move or removal.
+     */
+open func setQueueAfterEdit(trackIds: [String], edit: LiveCommand)throws  -> [String]  {
+    return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_method_livehost_set_queue_after_edit(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(trackIds),
+        FfiConverterTypeLiveCommand_lower(edit),uniffiCallStatus
     )
 })
 }
@@ -16650,6 +16669,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_livehost_set_queue() != 50067) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_method_livehost_set_queue_after_edit() != 60566) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_livehost_set_queue_entries() != 20825) {
