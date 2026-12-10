@@ -48,6 +48,9 @@
   <url type="vcs-browser">https://github.com/Nichokas/SDAT</url>
 
   <releases>
+    <release version="2.10.0" date="2026-12-10">
+        <url type="details">https://github.com/Nichokas/SDAT/releases/tag/desktop-v2.10.0</url>
+    </release>
     <release version="2.9.0" date="2026-12-06">
         <url type="details">https://github.com/Nichokas/SDAT/releases/tag/desktop-v2.9.0</url>
     </release>
