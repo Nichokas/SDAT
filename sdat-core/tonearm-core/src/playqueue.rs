@@ -298,20 +298,16 @@ impl DurableQueue {
     fn remove_source_at(&self, removed: usize) {
         let entry = self.source.borrow_mut().remove(removed);
         self.taken.borrow_mut().retain(|t| !Rc::ptr_eq(t, &entry));
-        let was_upcoming = {
+        {
             let mut upcoming = self.upcoming.borrow_mut();
-            let len = upcoming.len();
             upcoming.retain(|&i| i != removed);
             for index in upcoming.iter_mut() {
                 *index -= usize::from(*index > removed);
             }
-            upcoming.len() != len
-        };
+        }
         self.last_taken.set(self.last_taken.get().filter(|&index| index != removed)
             .map(|index| index - usize::from(index > removed)));
-        if was_upcoming {
-            self.publish();
-        }
+        self.publish();
     }
 
     /// Restores source order for upcoming entries that have yet to be taken.

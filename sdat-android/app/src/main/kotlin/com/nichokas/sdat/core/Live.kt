@@ -546,21 +546,22 @@ object Live {
 
     /**
      * Guest: asks the host to move [rows]' entry [from] to [to] (indices in [rows], the shown upcoming entries). The
-     * shown rows take the new order at once, until the host's queue arrives. True when sent.
+     * list updates when the host publishes its queue. True when sent.
      */
     fun userMoveShared(rows: List<LiveRow>, from: Int, to: Int): Boolean {
         if (refusesOffline() || from !in rows.indices || to !in rows.indices || from == to) return false
-        val moved = rows.toMutableList().apply { add(to, removeAt(from)) }
-        val after = if (to == 0) guest?.target(0)?.itemId else moved[to - 1].id
-        if (routed(LiveCommand.Move(rows[from].id, after)) != LiveSendOutcome.SENT) return false
-        if (upNext == rows) upNext = moved
-        return true
+        val after = when {
+            to == 0 -> guest?.target(0)?.itemId
+            from < to -> rows[to].id
+            else -> rows[to - 1].id
+        }
+        return routed(LiveCommand.Move(rows[from].id, after)) == LiveSendOutcome.SENT
     }
 
-    /** Guest: asks the host to take [row] out of the shared queue; the row goes at once. */
+    /** Guest: asks the host to take [row] out of the shared queue. */
     fun userRemoveShared(row: LiveRow) {
         if (refusesOffline()) return
-        if (routed(LiveCommand.Remove(row.id)) == LiveSendOutcome.SENT) upNext = upNext - row
+        routed(LiveCommand.Remove(row.id))
     }
 
     /** "Add to Queue": guests ask the host to append the songs; false: queue locally. */

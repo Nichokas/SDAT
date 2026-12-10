@@ -438,12 +438,11 @@ final class Live {
 
     /// Returns `true` when Listen Together handled the action (sent to the
     /// host or refused), `false` when the caller should act locally.
-    private func route(_ cmd: LiveCommand, onSent: () -> Void = {}) -> Bool {
+    private func route(_ cmd: LiveCommand) -> Bool {
         guard let guest else { return false }
         guard guestControl else { refuse(); return true }
         switch guest.sendCommand(command: cmd) {
-        case .sent: onSent()
-        case .invalid: break
+        case .sent, .invalid: break
         case .unreachable: Chrome.shared.flash("Couldn't reach the host")
         case .notAllowed: refuse()
         case .busy: Chrome.shared.flash("Too many requests, try again in a moment")
@@ -548,8 +547,7 @@ final class Live {
     /// Guest: may reorder and remove the upcoming songs of the shared queue.
     var canEditQueue: Bool { guestControl && guest?.hostSupportsQueueEdit() == true }
 
-    /// Guest: a queue-page drag. The rows keep the new order until the host's
-    /// next queue arrives, so they don't jump back meanwhile.
+    /// Guest: asks the host to apply a queue-page drag.
     func userMove(from: IndexSet, to: Int) {
         guard let guest, from.count == 1, let i = from.first, upNext.indices.contains(i) else { return }
         if refusesOffline() { return }
@@ -557,9 +555,8 @@ final class Live {
         let row = rows.remove(at: i)
         let k = min(to > i ? to - 1 : to, rows.count)
         guard k != i else { return }
-        rows.insert(row, at: k)
         let after: String? = k == 0 ? guest.target(latencyMs: 0)?.itemId : rows[k - 1].id
-        _ = route(.move(itemId: row.id, after: after)) { upNext = rows }
+        _ = route(.move(itemId: row.id, after: after))
     }
 
     /// Guest: a queue-page delete.
@@ -567,7 +564,7 @@ final class Live {
         guard guest != nil, let i = offsets.first, upNext.indices.contains(i) else { return }
         if refusesOffline() { return }
         let id = upNext[i].id
-        _ = route(.remove(itemId: id)) { upNext.removeAll { $0.id == id } }
+        _ = route(.remove(itemId: id))
     }
 
     private func send(_ tracks: [Track], next: Bool, flash: String) -> Bool {

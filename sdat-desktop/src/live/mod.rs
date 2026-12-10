@@ -99,13 +99,10 @@ thread_local! {
 }
 
 /// Guest: [`guest_up_next`] rows, in shared-queue terms.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct UpNext {
-    /// Entry id of each row.
+    playing: Option<String>,
     ids: Vec<String>,
-    /// The playing entry and the rows as the host last had them; local
-    /// edits stay shown until these change.
-    built: (Option<String>, Vec<String>),
 }
 
 const OUTPUT_DELAY_KEY: &str = "live-output-delay";
@@ -894,30 +891,11 @@ pub fn up_next_move(ids: &[String], playing: Option<&str>, src: usize, dst: usiz
     Some(GuestCommand::Move { item_id, after })
 }
 
-fn remove_item<T>(v: &mut Vec<T>, pos: usize) {
-    if pos < v.len() {
-        v.remove(pos);
-    }
-}
-
-fn move_item<T>(v: &mut Vec<T>, src: usize, dst: usize) {
-    if src < v.len() {
-        let x = v.remove(src);
-        v.insert(dst.min(v.len()), x);
-    }
-}
-
 /// Guest: sends a queue edit, or refuses it when the host does not let
 /// guests control playback or its app is too old to edit the queue.
-fn send_queue_edit(cmd: GuestCommand) -> bool {
+fn send_queue_edit(cmd: GuestCommand) {
     let allowed = guest_control().get() && guest().is_some_and(|g| g.host_supports_queue_edit());
-    match route(is_guest(), allowed, cmd) {
-        Route::Send(cmd) => send(cmd),
-        r => {
-            run(r);
-            false
-        }
-    }
+    run(route(is_guest(), allowed, cmd));
 }
 
 /// Guest queue view: takes row `pos` out of the host's queue.
@@ -926,33 +904,20 @@ pub fn user_remove_up_next(pos: usize) {
         return;
     }
     let Some(item_id) = UP_NEXT.with(|u| u.borrow().ids.get(pos).cloned()) else { return };
-    if send_queue_edit(GuestCommand::Remove { item_id }) {
-        // Shown at once; the host's next queue update confirms it.
-        UP_NEXT.with(|u| remove_item(&mut u.borrow_mut().ids, pos));
-        guest_up_next().notify(|mut t| {
-            remove_item(&mut t, pos);
-            t
-        });
-    }
+    send_queue_edit(GuestCommand::Remove { item_id });
 }
 
-/// Guest queue view: row `src` was dragged to `dst` (its index after taking
-/// it out) and already shows there.
+/// Guest queue view: row `src` was dragged to `dst` (its index after taking it out).
 pub fn user_move_up_next(src: usize, dst: usize) {
     let cmd = UP_NEXT.with(|u| {
         let u = u.borrow();
-        up_next_move(&u.ids, u.built.0.as_deref(), src, dst)
+        up_next_move(&u.ids, u.playing.as_deref(), src, dst)
     });
-    if !refuses_offline() && cmd.is_some_and(send_queue_edit) {
-        UP_NEXT.with(|u| move_item(&mut u.borrow_mut().ids, src, dst));
-        guest_up_next().notify(|mut t| {
-            move_item(&mut t, src, dst);
-            t
-        });
-    } else {
-        // Put the row back.
-        guest_up_next().notify(|t| t);
+    if !refuses_offline() && let Some(cmd) = cmd {
+        send_queue_edit(cmd);
     }
+    // The widget already moved the row. Show the host's order until it publishes the edit.
+    guest_up_next().notify(|t| t);
 }
 
 // ---------------------------------------------------------------- host
@@ -1616,9 +1581,7 @@ fn refresh_upcoming_metadata() {
     });
 }
 
-/// Guest: rebuilds [`guest_up_next`] from the host's queue, with the
-/// entries whose metadata is in. Kept as is while the host's rows did not
-/// change, so a local edit does not snap back before the host applies it.
+/// Guest: rebuilds [`guest_up_next`] from the host's queue as metadata arrives.
 fn refresh_up_next() {
     let Some(g) = guest() else { return };
     let entries = g.queue();
@@ -1628,14 +1591,13 @@ fn refresh_up_next() {
         let c = c.borrow();
         entries.iter().skip(start).take(UP_NEXT_ROWS).filter_map(|e| Some((e.item_id.clone(), c.get(&e.track_id)?.clone()))).unzip()
     });
-    let built = (playing, ids);
+    let built = UpNext { playing, ids };
     let changed = UP_NEXT.with(|u| {
         let mut u = u.borrow_mut();
-        if u.built == built {
+        if *u == built {
             return false;
         }
-        u.ids.clone_from(&built.1);
-        u.built = built;
+        *u = built;
         true
     });
     if changed {
