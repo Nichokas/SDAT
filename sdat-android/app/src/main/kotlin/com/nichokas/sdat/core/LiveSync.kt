@@ -230,9 +230,9 @@ internal class GuestFollower(
         if (target != null) follow(target, lat)
         val ready = target?.takeIf {
             !it.playing && it.trackId != null && it.trackId == player.currentId && !player.isPlaying && player.liveReady &&
-                abs(player.livePositionMs - it.positionMs) <= PAUSED_SEEK_MS
+                abs(player.livePositionMs - it.positionMs) <= pausedSeekTolerance(it)
         }
-        guest.setReadyTarget(target = ready)
+        guest.setReadyTarget(target = ready, suspended = player.systemPaused)
     }
 
     private fun follow(t: LiveTarget, lat: Long) {
@@ -305,7 +305,7 @@ internal class GuestFollower(
             return
         }
         if (!t.playing) {
-            if (abs(player.livePositionMs - t.positionMs) > PAUSED_SEEK_MS) player.seekTo(t.positionMs)
+            if (abs(player.livePositionMs - t.positionMs) > pausedSeekTolerance(t)) player.seekTo(t.positionMs)
             return
         }
         if (!player.liveAdvancing) return
@@ -333,6 +333,9 @@ internal class GuestFollower(
         player.liveSeek(seek.positionMs)
     }
 
+    private fun pausedSeekTolerance(target: LiveTarget) =
+        if (target.preparationRevision == null) PAUSED_SEEK_MS else PREPARATION_SEEK_MS
+
     /** The host's position for the track loaded here, or null when it is on another track. */
     fun hostPosition(): HostAt? {
         val lat = latencyMs()
@@ -356,6 +359,7 @@ internal class GuestFollower(
     companion object {
         /** A paused guest further than this from the host is moved there (a paused seek is inaudible). */
         const val PAUSED_SEEK_MS = 1_000L
+        const val PREPARATION_SEEK_MS = 50L
         /** Quiet time after a start or a drift seek before measuring again. */
         const val SEEK_SETTLE_MS = 3_000L
         /** Manual delay change that triggers one realigning seek; smaller ones are jitter. */

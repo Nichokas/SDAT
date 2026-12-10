@@ -452,8 +452,7 @@ object Live {
     /** Play/pause from the UI or the media notification. */
     fun userToggle() {
         if (refusesOffline()) return
-        // The held player shows paused: the button asks for play.
-        if (heldPlayPause(play = true)) return
+        if (startHeldPlayback()) return
         val playing = hostPlaying()
         if (resumeLocally(hostPlaying = playing)) return
         if (!route(if (playing) LiveCommand.Pause else LiveCommand.Play)) player.toggle()
@@ -461,7 +460,7 @@ object Live {
 
     fun userPlay() {
         if (refusesOffline()) return
-        if (heldPlayPause(play = true)) return
+        if (startHeldPlayback()) return
         if (resumeLocally(hostPlaying = hostPlaying())) return
         if (!route(LiveCommand.Play) && !player.playing) player.toggle()
     }
@@ -482,6 +481,13 @@ object Live {
         if (guest == null || !player.liveEngine.systemPaused) return false
         player.liveEngine.clearSystemPause()
         return hostPlaying || !guestControl
+    }
+
+    private fun startHeldPlayback(): Boolean {
+        val h = host ?: return false
+        if (publisher?.held != true) return false
+        h.startHeldPlayback()
+        return true
     }
 
     /** Guests with control ask the host, which moves everyone at once; false: seek locally. */

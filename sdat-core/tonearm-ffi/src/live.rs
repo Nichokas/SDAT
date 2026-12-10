@@ -270,6 +270,11 @@ impl LiveHost {
     pub fn playback_held(&self) -> bool {
         self.0.playback_held()
     }
+
+    /// Starts a held track when the host explicitly presses Play.
+    pub fn start_held_playback(&self) {
+        self.0.start_held_playback();
+    }
     /// Receives guest commands (dropped while none is installed).
     pub fn set_control_observer(&self, observer: Option<Arc<dyn LiveControlObserver>>) {
         *self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = observer;
@@ -332,6 +337,7 @@ pub struct LiveTarget {
     pub track_id: Option<String>,
     pub position_ms: i64,
     pub playing: bool,
+    pub preparation_revision: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, uniffi::Enum)]
@@ -385,7 +391,9 @@ impl LiveGuest {
     }
     /// Where the player should be now; `None` until synced.
     pub fn target(&self, latency_ms: i64) -> Option<LiveTarget> {
-        self.0.target(latency_ms).map(|t| LiveTarget { item_id: t.item_id, track_id: t.track_id, position_ms: t.position_ms, playing: t.playing })
+        self.0.target(latency_ms).map(|t| LiveTarget {
+            item_id: t.item_id, track_id: t.track_id, position_ms: t.position_ms, playing: t.playing, preparation_revision: t.preparation_revision,
+        })
     }
     /// Drift correction for a player at `actual_ms` on the target track. Only
     /// `None` or `Seek` (errors above a few seconds) are returned; `Rate` is
@@ -426,11 +434,11 @@ impl LiveGuest {
         self.0.host_supports_seek()
     }
     /// Reports the paused target the player has prepared, or `None` while loading.
-    pub fn set_ready_target(&self, target: Option<LiveTarget>) {
+    pub fn set_ready_target(&self, target: Option<LiveTarget>, suspended: bool) {
         let target = target.filter(|t| !t.playing).and_then(|t| {
-            Some(ReadyTarget { item_id: t.item_id, track_id: t.track_id?, position_ms: t.position_ms })
+            Some(ReadyTarget { track_id: t.track_id?, revision: t.preparation_revision })
         });
-        self.0.set_ready_target(target);
+        self.0.set_ready_target(target, suspended);
     }
     /// Asks the host to play these tracks next.
     pub fn send_play_next(&self, track_ids: Vec<String>) -> LiveSendOutcome {

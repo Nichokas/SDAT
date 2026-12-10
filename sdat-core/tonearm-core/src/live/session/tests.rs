@@ -1785,15 +1785,15 @@ fn hello_from(h: &mut HostSession, peer: &str, t: i64) {
 }
 
 fn ready_from(h: &mut HostSession, peer: &str, tracks: &[&str], t: i64) -> Vec<Out> {
-    h.on_message(peer, Msg::Ready { track_ids: tracks.iter().map(|s| (*s).to_owned()).collect(), target: None }, t)
+    h.on_message(peer, Msg::Ready { track_ids: tracks.iter().map(|s| (*s).to_owned()).collect(), target: None, suspended: false }, t)
 }
 
-fn prepared(item: &str, track: &str, position_ms: i64) -> ReadyTarget {
-    ReadyTarget { item_id: Some(item.into()), track_id: track.into(), position_ms }
+fn prepared(track: &str, revision: u64) -> ReadyTarget {
+    ReadyTarget { track_id: track.into(), revision: Some(revision) }
 }
 
 fn ready_at(target: ReadyTarget) -> Msg {
-    Msg::Ready { track_ids: vec![target.track_id.clone()], target: Some(target) }
+    Msg::Ready { track_ids: vec![target.track_id.clone()], target: Some(target), suspended: false }
 }
 
 fn sent_anchor(o: &[Out]) -> Option<super::super::proto::Anchor> {
@@ -1918,12 +1918,12 @@ fn reconnected_guest_must_announce_ready_tracks_again() {
     let mut h = host_with_ready_guests();
     ready_from(&mut h, "b", &["1", "2"], 2 * S);
     let mut b = GuestSession::new(h.secret.clone(), "b".into(), 2 * S);
-    assert!(b.set_ready_target(None).is_none());
+    assert!(b.set_ready_target(None, false).is_none());
     h.on_message("b", b.hello(), 2 * S);
     ready_from(&mut h, "a", &["2"], 2 * S);
     let a = sent_anchor(&h.set_playback(Some("i2".into()), Some("2".into()), 0, true, 3 * S)).expect("published");
     assert!(!a.playing && h.playback_held());
-    let out = h.on_message("b", ready_at(prepared("i2", "2", 0)), 3 * S + MS);
+    let out = h.on_message("b", ready_at(prepared("2", a.seq)), 3 * S + MS);
     assert!(sent_anchor(&out).is_some_and(|a| a.playing && a.position_ms == 0));
 }
 
@@ -1931,18 +1931,41 @@ fn reconnected_guest_must_announce_ready_tracks_again() {
 fn readiness_matches_the_paused_entry_and_position() {
     let mut h = HostSession::new("H".into(), 0);
     let mut g = GuestSession::new(h.secret.clone(), "G".into(), S);
-    assert!(g.set_ready_target(None).is_none());
+    assert!(g.set_ready_target(None, false).is_none());
     h.on_message("g", g.hello(), S);
-    h.set_playback(Some("first".into()), Some("1".into()), 0, false, S);
-    h.on_message("g", ready_at(prepared("first", "1", 0)), S);
+    let first = sent_anchor(&h.set_playback(Some("first".into()), Some("1".into()), 0, true, S)).expect("first entry");
+    h.on_message("g", ready_at(prepared("1", first.seq)), S);
     let a = sent_anchor(&h.set_playback(Some("second".into()), Some("1".into()), 0, true, 2 * S)).expect("second entry");
     assert!(!a.playing, "the first copy's ready report cannot start the second copy");
 
-    let a = sent_anchor(&h.set_playback(Some("second".into()), Some("1".into()), 3_000, true, 3 * S)).expect("new paused position");
-    assert!(!a.playing && a.position_ms == 3_000);
-    assert!(h.on_message("g", ready_at(prepared("second", "1", 0)), 3 * S).is_empty());
-    let a = sent_anchor(&h.on_message("g", ready_at(prepared("second", "1", 3_000)), 4 * S)).expect("released at prepared position");
-    assert!(a.playing && a.position_ms == 3_000);
+    let seek = sent_anchor(&h.set_playback(Some("second".into()), Some("1".into()), 3_000, true, 3 * S)).expect("new paused position");
+    assert!(!seek.playing && seek.position_ms == 3_000);
+    assert!(h.on_message("g", ready_at(prepared("1", a.seq)), 3 * S).is_empty());
+    let returned = sent_anchor(&h.set_playback(Some("second".into()), Some("1".into()), 0, true, 4 * S)).expect("returned to start");
+    assert!(h.on_message("g", ready_at(prepared("1", a.seq)), 4 * S).is_empty());
+    assert!(h.on_message("g", ready_at(prepared("1", seek.seq)), 4 * S).is_empty());
+    let a = sent_anchor(&h.on_message("g", ready_at(prepared("1", returned.seq)), 5 * S)).expect("released after fresh readiness");
+    assert!(a.playing && a.position_ms == 0);
+}
+
+#[test]
+fn suspended_guest_does_not_block_playback_and_host_can_start_a_held_track() {
+    let mut h = HostSession::new("H".into(), 0);
+    let mut g = GuestSession::new(h.secret.clone(), "G".into(), S);
+    assert!(g.set_ready_target(None, false).is_none());
+    h.on_message("g", g.hello(), S);
+    h.set_playback(Some("i1".into()), Some("1".into()), 0, true, S);
+    assert!(h.playback_held());
+    let suspended = Msg::Ready { track_ids: vec![], target: None, suspended: true };
+    let a = sent_anchor(&h.on_message("g", suspended, 2 * S)).expect("guest is suspended");
+    assert!(a.playing && !h.playback_held());
+
+    ready_from(&mut h, "g", &[], 3 * S);
+    h.set_playback(Some("i2".into()), Some("2".into()), 0, true, 3 * S);
+    assert!(h.playback_held());
+    let a = sent_anchor(&h.start_held_playback(4 * S)).expect("host pressed Play");
+    assert!(a.playing && a.position_ms == 0 && !h.playback_held());
+    assert!(h.start_held_playback(4 * S).is_empty());
 }
 
 #[test]
@@ -1954,17 +1977,17 @@ fn guest_reports_ready_tracks_to_hosts_that_read_them() {
         let out = h.on_message("g", g.hello(), t);
         g.on_message(out[0].msg.clone(), t).0
     };
-    let empty = Msg::Ready { track_ids: vec![], target: None };
-    let first = prepared("i1", "1", 0);
-    assert!(g.set_ready_target(None).is_none(), "not joined yet");
+    let empty = Msg::Ready { track_ids: vec![], target: None, suspended: false };
+    let first = prepared("1", 1);
+    assert!(g.set_ready_target(None, false).is_none(), "not joined yet");
     assert!(welcome(&mut h, &mut g, S).contains(&empty));
-    assert_eq!(g.set_ready_target(Some(first.clone())), Some(ready_at(first.clone())));
-    assert!(g.set_ready_target(Some(first.clone())).is_none(), "already reported");
+    assert_eq!(g.set_ready_target(Some(first.clone()), false), Some(ready_at(first.clone())));
+    assert!(g.set_ready_target(Some(first.clone()), false).is_none(), "already reported");
     // Rejoining sends an empty report until the player checks the new target.
     g.on_reconnect(2 * S);
-    assert!(g.set_ready_target(Some(first.clone())).is_none());
+    assert!(g.set_ready_target(Some(first.clone()), false).is_none());
     assert!(welcome(&mut h, &mut g, 3 * S).contains(&empty));
-    assert_eq!(g.set_ready_target(Some(first.clone())), Some(ready_at(first.clone())));
+    assert_eq!(g.set_ready_target(Some(first.clone()), false), Some(ready_at(first.clone())));
     // A host without the feature never gets one.
     let mut old = GuestSession::new("s".into(), "G".into(), 0);
     let mut w = h.on_message("x", Msg::Hello { proto: PROTO_VERSION, secret: h.secret.clone(), name: "x".into(), reports_ready: false }, 9 * S).remove(0).msg;
@@ -1974,7 +1997,7 @@ fn guest_reports_ready_tracks_to_hosts_that_read_them() {
     }
     old.on_message(w, 9 * S);
     assert_eq!(old.phase(), &GuestPhase::Joined);
-    assert!(old.set_ready_target(Some(first)).is_none());
+    assert!(old.set_ready_target(Some(first), false).is_none());
 }
 
 #[test]
@@ -1982,7 +2005,7 @@ fn guest_that_loads_the_new_track_releases_the_host() {
     let mut w = World::new(0, 20 * MS);
     let tracks: Vec<QueueItem> = (1..=3).map(|i| QueueItem { item_id: format!("i{i}"), track_id: i.to_string() }).collect();
     w.host.queue_op(OpKind::Replace { items: tracks }).unwrap();
-    assert!(w.guest.set_ready_target(None).is_none());
+    assert!(w.guest.set_ready_target(None, false).is_none());
     // The host starts loading another track after receiving Hello, while
     // Welcome (and therefore the first Ready) is still in flight.
     let welcome = w.host.on_message("g", w.guest.hello(), 100 * S);
@@ -1993,7 +2016,7 @@ fn guest_that_loads_the_new_track_releases_the_host() {
     w.deliver(outs, t);
     assert!(!w.guest.anchor().expect("anchor").playing);
     // The guest's player loaded track 2.
-    let msg = w.guest.set_ready_target(Some(prepared("i2", "2", 0))).expect("sent");
+    let msg = w.guest.set_ready_target(Some(prepared("2", w.host.anchor().seq)), false).expect("sent");
     w.send_guest(vec![msg], t + 500 * MS);
     assert!(!w.host.playback_held());
     assert!(w.guest.anchor().expect("anchor").playing, "the release reached the guest");

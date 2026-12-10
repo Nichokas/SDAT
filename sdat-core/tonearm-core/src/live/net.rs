@@ -414,6 +414,11 @@ impl LiveHost {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).playback_held()
     }
 
+    pub fn start_held_playback(&self) {
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        route(&self.peers, s.start_held_playback(mono_now_ns()));
+    }
+
     /// Allows or forbids guest playback commands (off by default).
     pub fn set_guest_control(&self, allowed: bool) {
         let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -667,7 +672,7 @@ impl LiveGuest {
         let ticket = Ticket::parse(url)?;
         let addr: EndpointAddr = serde_json::from_str(&ticket.addr).map_err(|_e| NetError::Ticket(super::ticket::TicketError::Malformed))?;
         let mut guest = GuestSession::new(ticket.secret, name, mono_now_ns());
-        guest.set_ready_target(None);
+        guest.set_ready_target(None, false);
         let state = Arc::new(Mutex::new(guest));
         let tx: Arc<Mutex<Option<mpsc::UnboundedSender<Msg>>>> = Arc::default();
         let stop = Arc::new(Stop::default());
@@ -856,12 +861,12 @@ impl LiveGuest {
 
     /// See [`GuestSession::set_ready_target`]. Without a stream readiness is
     /// kept and sent after the next `Welcome`.
-    pub fn set_ready_target(&self, target: Option<ReadyTarget>) {
+    pub fn set_ready_target(&self, target: Option<ReadyTarget>, suspended: bool) {
         // The transport is read under the session lock: a Welcome handled in
         // between would otherwise find the set sent while this send is lost.
         let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let tx = self.tx.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        if let Some(m) = s.set_ready_target(target)
+        if let Some(m) = s.set_ready_target(target, suspended)
             && tx.is_none_or(|tx| tx.send(m).is_err())
         {
             // Not delivered: the next Welcome sends it again.

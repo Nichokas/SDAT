@@ -61,7 +61,7 @@ thread_local! {
     /// Guest: track that finished naturally on EOS, with its known duration (ms).
     static ENDED_TRACK: RefCell<Option<(String, i64)>> = const { RefCell::new(None) };
     /// Guest: last paused seek destination issued for a track (deduplicates async seeks).
-    static LAST_PAUSED_SEEK: RefCell<Option<(String, i64)>> = const { RefCell::new(None) };
+    static LAST_PAUSED_SEEK: RefCell<Option<(String, i64, Option<u64>)>> = const { RefCell::new(None) };
     /// Guest: resolved upcoming tracks for offline tunnel transitions and duration dead-reckoning.
     static TRACK_CACHE: RefCell<HashMap<String, crate::model::Track>> = RefCell::new(HashMap::new());
     static UPCOMING_DESIRED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -723,8 +723,7 @@ pub fn user_play_pause() {
     if refuses_offline() {
         return;
     }
-    // The held player shows paused: the button asks for play.
-    if held_play_pause(true) {
+    if start_held_playback() {
         return;
     }
     let playing = guest().and_then(|g| g.target(0)).is_some_and(|t| t.playing);
@@ -737,7 +736,7 @@ pub fn user_play() {
     if refuses_offline() {
         return;
     }
-    if held_play_pause(true) {
+    if start_held_playback() {
         return;
     }
     if !run(route(is_guest(), guest_control().get(), GuestCommand::Play)) {
@@ -1004,6 +1003,14 @@ fn held_play_pause(play: bool) -> bool {
     true
 }
 
+fn start_held_playback() -> bool {
+    if let Some(h) = host().filter(|_| HELD.with(Cell::get)) {
+        h.start_held_playback();
+        return true;
+    }
+    false
+}
+
 /// Host: whether the position read right at a track change still belongs to
 /// the previous track. On a gapless switch `GStreamer` posts stream-start (and
 /// `track_changed` fires) while the sink still reports the old track's
@@ -1076,6 +1083,14 @@ fn ms(d: Duration) -> i64 {
 /// While paused, guests only seek when they are clearly elsewhere.
 pub fn paused_needs_seek(target_ms: i64, actual_ms: i64) -> bool {
     (target_ms - actual_ms).abs() > SEEK_MS
+}
+
+fn paused_target_needs_seek(target: &Target, actual_ms: i64) -> bool {
+    if target.preparation_revision.is_some() {
+        (target.position_ms - actual_ms).abs() > 50
+    } else {
+        paused_needs_seek(target.position_ms, actual_ms)
+    }
 }
 
 /// How long a track the guest's account could not play is left alone.
@@ -1501,15 +1516,15 @@ fn guest_tick() {
     }
     let ready = target.filter(|t| !t.playing).and_then(|t| {
         let ps = player::playback_state_changed().get();
-        let track_id = t.track_id?;
         let prepared = ps.status == PlaybackStatus::Paused
             && !ps.loading
             && !ps.buffering
-            && player::current_track_id().as_ref() == Some(&track_id)
-            && player::prerolled_position().is_some_and(|p| !paused_needs_seek(t.position_ms, ms(p)));
-        prepared.then_some(ReadyTarget { item_id: t.item_id, track_id, position_ms: t.position_ms })
+            && player::current_track_id() == t.track_id
+            && player::prerolled_position().is_some_and(|p| !paused_target_needs_seek(&t, ms(p)));
+        let track_id = t.track_id?;
+        prepared.then_some(ReadyTarget { track_id, revision: t.preparation_revision })
     });
-    g.set_ready_target(ready);
+    g.set_ready_target(ready, false);
 }
 
 /// Moves the local player towards the host's anchor.
@@ -1550,6 +1565,10 @@ fn follow_host(g: &LiveGuest, t: &Target, latency: i64) {
     }
     ENDED_TRACK.with(RefCell::take);
     LOADS.with(|l| l.borrow_mut().loaded());
+    if !t.playing && player::reload_paused_stream() {
+        LAST_PAUSED_SEEK.with(RefCell::take);
+        return;
+    }
     let duration_ms = Some(ms(ps.duration)).filter(|&d| d > 0);
     let step = START.with(|s| s.borrow_mut().step(track, t.position_ms, duration_ms, t.playing, !ps.loading, !ps.loading && !ps.buffering, Instant::now()));
     if step != StartStep::Wait {
@@ -1608,9 +1627,13 @@ fn follow_host(g: &LiveGuest, t: &Target, latency: i64) {
     }
     let Some(actual) = actual else { return };
     if !t.playing {
-        let already_sought = LAST_PAUSED_SEEK.with(|s| s.borrow().as_ref().is_some_and(|(id, pos)| id == track && (pos - t.position_ms).abs() <= SEEK_MS));
-        if !already_sought && paused_needs_seek(t.position_ms, actual) && player::seek_to_position(Duration::from_millis(u64::try_from(t.position_ms.max(0)).unwrap_or(0)), true) {
-            LAST_PAUSED_SEEK.with(|s| *s.borrow_mut() = Some((track.to_owned(), t.position_ms)));
+        let already_sought = LAST_PAUSED_SEEK.with(|s| {
+            s.borrow().as_ref().is_some_and(|(id, pos, revision)| {
+                id == track && *revision == t.preparation_revision && !paused_target_needs_seek(t, *pos)
+            })
+        });
+        if !already_sought && paused_target_needs_seek(t, actual) && player::seek_to_position(Duration::from_millis(u64::try_from(t.position_ms.max(0)).unwrap_or(0)), true) {
+            LAST_PAUSED_SEEK.with(|s| *s.borrow_mut() = Some((track.to_owned(), t.position_ms, t.preparation_revision)));
         }
         return;
     }

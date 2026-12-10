@@ -1413,11 +1413,7 @@ pub fn play_at(source: Option<PlaybackSource>, tracks: Vec<Track>, position: Dur
                     if with(|p| p.machine.start_pending()).unwrap_or(false) || playback_state_changed().get().loading {
                         return glib::ControlFlow::Continue;
                     }
-                    if with(|p| p.machine.paused_stream_needs_reload()).unwrap_or(false)
-                        && let Some(track) = track_changed().with(|t| t.as_ref().map(|event| event.track.clone()))
-                    {
-                        // Preroll the replacement before seeking so the beginning is never heard.
-                        restart_track(track, true);
+                    if reload_paused_stream() {
                         return glib::ControlFlow::Continue;
                     }
                     tries += 1;
@@ -1452,6 +1448,17 @@ pub fn play_at(source: Option<PlaybackSource>, tracks: Vec<Track>, position: Dur
 /// Current playback position as reported by `GStreamer`.
 pub fn position() -> Option<Duration> {
     playbin().and_then(|p| statemachine::Playbin::query_position(&*p))
+}
+
+/// Reloads an expired paused stream without starting playback.
+pub fn reload_paused_stream() -> bool {
+    if with(|p| p.machine.paused_stream_needs_reload() && !p.machine.has_queued_stop_or_start()).unwrap_or(false)
+        && let Some(track) = track_changed().with(|t| t.as_ref().map(|event| event.track.clone()))
+    {
+        restart_track(track, true);
+        return true;
+    }
+    false
 }
 
 /// The position the paused pipeline has finished preparing, including after a seek.

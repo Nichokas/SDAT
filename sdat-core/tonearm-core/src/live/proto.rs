@@ -22,6 +22,9 @@ pub struct Anchor {
     /// Host monotonic time at which `position_ms` was true.
     pub host_mono_ns: i64,
     pub playing: bool,
+    /// Guests must prepare this paused anchor before normal playback can start.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub preparing: bool,
 }
 
 impl Anchor {
@@ -95,9 +98,8 @@ pub const FEATURE_READY: &str = "ready";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadyTarget {
-    pub item_id: Option<String>,
     pub track_id: String,
-    pub position_ms: i64,
+    pub revision: Option<u64>,
 }
 
 #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde skip_serializing_if signature")]
@@ -138,6 +140,8 @@ pub enum Msg {
         /// The paused target the player has prepared, for guests that opted in at `Hello`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<ReadyTarget>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        suspended: bool,
     },
     // host -> guest
     Welcome {
@@ -211,7 +215,7 @@ mod tests {
     use crate::live::queue::QueueItem;
 
     fn anchor() -> Anchor {
-        Anchor { epoch: 1, seq: 2, queue_version: 3, item_id: Some("i".into()), track_id: Some("123".into()), position_ms: 1_000, host_mono_ns: 5_000_000_000, playing: true }
+        Anchor { epoch: 1, seq: 2, queue_version: 3, item_id: Some("i".into()), track_id: Some("123".into()), position_ms: 1_000, host_mono_ns: 5_000_000_000, playing: true, preparing: false }
     }
 
     #[test]
@@ -288,12 +292,12 @@ mod tests {
         assert!(matches!(decode(legacy).expect("legacy hello"), Msg::Hello { reports_ready: false, .. }));
         let hello = Msg::Hello { proto: 1, secret: "s".into(), name: "G".into(), reports_ready: true };
         assert_eq!(decode(&encode(&hello).expect("hello")[4..]).expect("hello"), hello);
-        let m = Msg::Ready { track_ids: vec!["1".into(), "2".into()], target: None };
+        let m = Msg::Ready { track_ids: vec!["1".into(), "2".into()], target: None, suspended: false };
         let f = encode(&m).expect("test");
         assert_eq!(serde_json::to_value(&m).expect("test"), serde_json::json!({"t":"ready","track_ids":["1","2"]}));
         assert_eq!(decode(&f[4..]).expect("test"), m);
-        let target = ReadyTarget { item_id: Some("i".into()), track_id: "1".into(), position_ms: 0 };
-        let scoped = Msg::Ready { track_ids: vec!["1".into()], target: Some(target) };
+        let target = ReadyTarget { track_id: "1".into(), revision: Some(2) };
+        let scoped = Msg::Ready { track_ids: vec!["1".into()], target: Some(target), suspended: false };
         assert_eq!(decode(&encode(&scoped).expect("test")[4..]).expect("test"), scoped);
         // An older host, whose `Msg` has no `Ready`, decodes it as unknown.
         #[derive(serde::Deserialize, Debug, PartialEq)]
@@ -322,7 +326,7 @@ mod tests {
 
     #[test]
     fn hostile_anchor_does_not_overflow() {
-        let a = Anchor { epoch: 0, seq: 0, queue_version: 0, item_id: None, track_id: None, position_ms: i64::MAX, host_mono_ns: i64::MIN, playing: true };
+        let a = Anchor { epoch: 0, seq: 0, queue_version: 0, item_id: None, track_id: None, position_ms: i64::MAX, host_mono_ns: i64::MIN, playing: true, preparing: false };
         assert_eq!(a.position_at(i64::MAX), i64::MAX);
     }
 }

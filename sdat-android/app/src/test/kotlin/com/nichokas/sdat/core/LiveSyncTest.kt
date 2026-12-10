@@ -31,6 +31,7 @@ import uniffi.tonearm_ffi.Track
 private fun track(id: String) = Track(id, "Song $id", "", 200u, false, true, emptyList(), AlbumRef("x", "Album", null, null))
 
 private class FakeHost : LiveHostInterface {
+    override fun startHeldPlayback() = Unit
     val queues = mutableListOf<List<String>>()
     val anchors = mutableListOf<Anchor>()
     var failQueue = false
@@ -97,7 +98,7 @@ private class FakeGuest : LiveGuestInterface {
     override fun sendPlayNext(trackIds: List<String>) = LiveSendOutcome.SENT
     override fun setControlObserver(observer: LiveControlObserver?) = Unit
     override fun setSeekOnly(on: Boolean) = Unit
-    override fun setReadyTarget(target: LiveTarget?) { reportedTarget = target }
+    override fun setReadyTarget(target: LiveTarget?, suspended: Boolean) { reportedTarget = target }
 }
 
 private class FakeFollower : LiveFollower {
@@ -246,7 +247,7 @@ class GuestFollowerTest {
     private val follower = GuestFollower(guest, player, CoroutineScope(Dispatchers.Unconfined), { track(it) }, { latency }, { clock }) {}
 
     private fun host(trackId: String? = "a", positionMs: Long = 60_000, playing: Boolean = true) {
-        guest.target = LiveTarget("item", trackId, positionMs, playing)
+        guest.target = LiveTarget("item", trackId, positionMs, playing, null)
     }
 
     @Test fun aSeekFromTheCoreIsTheOnlyCorrection() {
@@ -323,7 +324,7 @@ class GuestFollowerTest {
     @Test fun aRepeatedTrackIsReadyOnlyAfterItIsPreparedAtTheNewPosition() {
         player.isPlaying = false
         player.livePositionMs = 42_000
-        guest.target = LiveTarget("repeated-item", "a", 0, false)
+        guest.target = LiveTarget("repeated-item", "a", 0, false, 1uL)
         follower.tick()
         assertNull(guest.reportedTarget)
 
@@ -334,11 +335,25 @@ class GuestFollowerTest {
 
         player.liveReady = true
         follower.tick()
-        assertEquals(LiveTarget("repeated-item", "a", 0, false), guest.reportedTarget)
+        assertEquals(LiveTarget("repeated-item", "a", 0, false, 1uL), guest.reportedTarget)
 
-        guest.target = LiveTarget("repeated-item", "a", 0, true)
+        guest.target = LiveTarget("repeated-item", "a", 0, true, null)
         follower.tick()
         assertNull(guest.reportedTarget)
+    }
+
+    @Test fun aHeldSeekSmallerThanTheUsualToleranceStillPreparesTheNewPosition() {
+        player.isPlaying = false
+        player.livePositionMs = 0
+        val target = LiveTarget("item", "a", 900, false, 2uL)
+        guest.target = target
+        follower.tick()
+        assertEquals(listOf("seekTo 900"), player.calls)
+        assertNull(guest.reportedTarget)
+
+        player.livePositionMs = 900
+        follower.tick()
+        assertEquals(target, guest.reportedTarget)
     }
 
     @Test fun aHostResumeResumesHere() {

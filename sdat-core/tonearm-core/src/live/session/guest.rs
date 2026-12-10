@@ -93,6 +93,7 @@ pub struct Target {
     pub track_id: Option<String>,
     pub position_ms: i64,
     pub playing: bool,
+    pub preparation_revision: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -307,9 +308,9 @@ impl GuestSession {
 
     /// Reports the paused target the player has prepared. Call with `None`
     /// before `Hello` to opt into the wait before the player is ready.
-    pub fn set_ready_target(&mut self, target: Option<ReadyTarget>) -> Option<Msg> {
+    pub fn set_ready_target(&mut self, target: Option<ReadyTarget>, suspended: bool) -> Option<Msg> {
         let track_ids = ready_set(target.iter().map(|t| t.track_id.clone()));
-        self.ready = Some(Msg::Ready { track_ids, target });
+        self.ready = Some(Msg::Ready { track_ids, target, suspended });
         self.ready_msg()
     }
 
@@ -517,7 +518,7 @@ impl GuestSession {
                 self.set_features(&features);
                 if joining && self.ready.is_some() {
                     self.ready_sent = None;
-                    out.extend(self.set_ready_target(None));
+                    out.extend(self.set_ready_target(None, false));
                 }
                 if joining {
                     ev.insert(0, GuestEvent::Joined { host_name });
@@ -717,6 +718,7 @@ impl GuestSession {
                             track_id: Some(items[idx].track_id.clone()),
                             position_ms: dur,
                             playing: false,
+                            preparation_revision: None,
                         });
                     }
                     pos -= dur;
@@ -727,10 +729,17 @@ impl GuestSession {
                     track_id: Some(items[idx].track_id.clone()),
                     position_ms: pos,
                     playing: true,
+                    preparation_revision: None,
                 });
             }
         }
-        Some(Target { item_id: a.item_id.clone(), track_id: a.track_id.clone(), position_ms: pos, playing: a.playing })
+        Some(Target {
+            item_id: a.item_id.clone(),
+            track_id: a.track_id.clone(),
+            position_ms: pos,
+            playing: a.playing,
+            preparation_revision: a.preparing.then_some(a.seq),
+        })
     }
 
     /// The track expected to play, even while the clock cannot place it on the timeline.

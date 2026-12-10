@@ -77,7 +77,7 @@ final class LiveEngine {
     /// Where the Listen Together host is now (seconds, output latency
     /// included) for the track loaded here, and whether it plays. `nil` when
     /// unknown or when the host is on another track. Set by `Live`.
-    var liveTarget: (() -> (secs: Double, playing: Bool)?)?
+    var liveTarget: (() -> (secs: Double, playing: Bool, outputDelay: Double)?)?
 
     /// A drift seek is still running (or the item is rebuffering after one):
     /// the position is not trustworthy, so no new correction may start.
@@ -258,8 +258,8 @@ final class LiveEngine {
         guard let item = port.liveItem, let host = liveTarget?(), host.playing else { return false }
         let pos = livePosition
         let delay = pos - host.secs
-        // A start scheduled in the past skips audio, including the beginning of a freshly prepared track.
-        let isDue = port.scheduleLiveStart(after: pos <= 0 ? max(0, delay) : delay)
+        // At the intro, compensate only the listener's configured output delay.
+        let isDue = port.scheduleLiveStart(after: pos <= 0 ? -host.outputDelay : delay)
         // Polled, not slept: callers block `Live.guestTick` meanwhile, so a
         // host or system pause, or a cancelled start, has to revoke the
         // scheduled rate here, also one that arrived during the last sleep

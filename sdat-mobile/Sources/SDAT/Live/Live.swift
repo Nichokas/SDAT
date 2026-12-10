@@ -57,7 +57,7 @@ final class Live {
     private var lookup = 0
     private var loaded: (id: String, at: Date)?
     private var failedResolve: (id: String, at: Date)?
-    private var lastPausedSeek: (id: String, ms: Int64, ok: Bool, at: Date)?
+    private var lastPausedSeek: (id: String, ms: Int64, revision: UInt64?, ok: Bool, at: Date)?
     /// Guest: queue requests waiting for room in the command budget.
     private var outbox: [(ids: [String], next: Bool)] = []
     private var outboxFailures = 0
@@ -392,8 +392,7 @@ final class Live {
     /// Play/pause from the UI or the lock screen.
     func userToggle() {
         if refusesOffline() { return }
-        // The held player shows paused: the button asks for play.
-        if heldPlayPause(play: true) { return }
+        if startHeldPlayback() { return }
         let playing = hostPlaying
         if resumeLocally(hostPlaying: playing) { return }
         if !route(playing ? .pause : .play) { player.toggle() }
@@ -401,7 +400,7 @@ final class Live {
 
     func userPlay() {
         if refusesOffline() { return }
-        if heldPlayPause(play: true) { return }
+        if startHeldPlayback() { return }
         if resumeLocally(hostPlaying: hostPlaying) { return }
         if !route(.play), !player.isPlaying { player.toggle() }
     }
@@ -411,6 +410,12 @@ final class Live {
         guard guest != nil, player.liveEngine.systemPaused else { return false }
         player.liveEngine.clearSystemPause()
         return hostPlaying || !guestControl
+    }
+
+    private func startHeldPlayback() -> Bool {
+        guard held, let host else { return false }
+        host.startHeldPlayback()
+        return true
     }
     func userPause() {
         if refusesOffline() { return }
@@ -628,11 +633,11 @@ final class Live {
     private func reportReady(_ guest: LiveGuest, target: LiveTarget?) {
         guard let t = target, !t.playing,
               let id = t.trackId, player.current?.id == id, !player.isPlaying, player.liveReady,
-              abs(player.liveEngine.livePosition * 1000 - Double(t.positionMs)) <= Self.pausedSeekMs else {
-            guest.setReadyTarget(target: nil)
+              abs(player.liveEngine.livePosition * 1000 - Double(t.positionMs)) <= Self.pausedSeekTolerance(t) else {
+            guest.setReadyTarget(target: nil, suspended: player.liveEngine.systemPaused)
             return
         }
-        guest.setReadyTarget(target: t)
+        guest.setReadyTarget(target: t, suspended: false)
     }
 
     private func guestTick() {
@@ -708,17 +713,17 @@ final class Live {
                 player.liveEngine.liveResume()
             } else {
                 player.toggle()
-                pausedSeek(trackId: trackId, positionMs: t.positionMs)
+                pausedSeek(trackId: trackId, target: t)
             }
             return
         }
         guard t.playing else {
             let suppressed = lastPausedSeek.map {
-                $0.id == trackId && abs($0.ms - t.positionMs) <= 500
+                $0.id == trackId && $0.revision == t.preparationRevision && abs($0.ms - t.positionMs) <= 500
                     && ($0.ok || Date().timeIntervalSince($0.at) < Self.pausedSeekRetry)
             } ?? false
-            if !suppressed, abs(player.liveEngine.livePosition * 1000 - Double(t.positionMs)) > Self.pausedSeekMs {
-                pausedSeek(trackId: trackId, positionMs: t.positionMs)
+            if !suppressed, abs(player.liveEngine.livePosition * 1000 - Double(t.positionMs)) > Self.pausedSeekTolerance(t) {
+                pausedSeek(trackId: trackId, target: t)
             }
             return
         }
@@ -756,21 +761,21 @@ final class Live {
     }
 
     /// The host's position for the track loaded here (latency included).
-    private func hostPosition() -> (secs: Double, playing: Bool)? {
+    private func hostPosition() -> (secs: Double, playing: Bool, outputDelay: Double)? {
         let lat = latencyMs
         guard let guest, let t = guest.target(latencyMs: lat),
               let id = t.trackId, id == player.current?.id else { return nil }
         // The player aligns to this answer (start, rebuffer): it is the
         // latency the position now matches.
         alignedLatencyMs = lat
-        return (Double(t.positionMs) / 1000, t.playing)
+        return (Double(t.positionMs) / 1000, t.playing, Double(lat) / 1000)
     }
 
-    private func pausedSeek(trackId: String, positionMs: Int64) {
+    private func pausedSeek(trackId: String, target: LiveTarget) {
         let gen = generation
-        player.liveEngine.livePausedSeek(to: Double(positionMs) / 1000) { [weak self] ok in
+        player.liveEngine.livePausedSeek(to: Double(target.positionMs) / 1000) { [weak self] ok in
             guard let self, self.generation == gen else { return }
-            self.lastPausedSeek = (trackId, positionMs, ok, Date())
+            self.lastPausedSeek = (trackId, target.positionMs, target.preparationRevision, ok, Date())
         }
     }
 
@@ -779,7 +784,9 @@ final class Live {
     private static let seekSettle: TimeInterval = 3
     private static let reloadInterval: TimeInterval = 5
     private static let resolveRetry: TimeInterval = 5
-    private static let pausedSeekMs: Double = 1000
+    private static func pausedSeekTolerance(_ target: LiveTarget) -> Double {
+        target.preparationRevision == nil ? 1000 : 50
+    }
     private static let pausedSeekRetry: TimeInterval = 1.5
     private static let endGuard: Double = 5
     /// Latency change that triggers one realigning seek (smaller ones are jitter).
