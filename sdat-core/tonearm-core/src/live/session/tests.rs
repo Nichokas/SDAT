@@ -801,26 +801,26 @@ fn late_joiner_learns_permission_from_welcome() {
 fn queue_edits_reach_the_host_for_shared_entries_only() {
     let mut w = World::new(0, MS);
     w.host.set_guest_control(true);
-    let (o, e) = w.host.replace_queue(ids(&["1", "2", "3"])).expect("replace");
-    w.deliver(o, 0);
-    let o = w.host.set_playback(Some(e[0].clone()), Some("1".into()), 0, true, 0);
-    w.deliver(o, 0);
+    let (out, entry) = w.host.replace_queue(ids(&["1", "2", "3"])).expect("replace");
+    w.deliver(out, 0);
+    let out = w.host.set_playback(Some(entry[0].clone()), Some("1".into()), 0, true, 0);
+    w.deliver(out, 0);
     w.join(0);
     assert!(w.guest.host_supports_queue_edit());
     let edits = [
-        GuestCommand::Move { item_id: e[2].clone(), after: Some(e[0].clone()) },
-        GuestCommand::Move { item_id: e[1].clone(), after: None },
-        GuestCommand::Remove { item_id: e[2].clone() },
+        GuestCommand::Move { item_id: entry[2].clone(), after: Some(entry[0].clone()) },
+        GuestCommand::Move { item_id: entry[1].clone(), after: None },
+        GuestCommand::Remove { item_id: entry[2].clone() },
         // The playing entry stays put, and unknown entries are stale.
-        GuestCommand::Remove { item_id: e[0].clone() },
-        GuestCommand::Move { item_id: e[0].clone(), after: Some(e[2].clone()) },
-        GuestCommand::Move { item_id: e[1].clone(), after: Some("gone".into()) },
+        GuestCommand::Remove { item_id: entry[0].clone() },
+        GuestCommand::Move { item_id: entry[0].clone(), after: Some(entry[2].clone()) },
+        GuestCommand::Move { item_id: entry[1].clone(), after: Some("gone".into()) },
         GuestCommand::Remove { item_id: "gone".into() },
     ];
-    for (i, c) in edits.iter().enumerate() {
+    for (i, cmd) in edits.iter().enumerate() {
         // Within the guest's command budget and before the host goes quiet.
         let t = i as i64 * CMD_WINDOW_NS / 4;
-        let m = w.guest.command(c.clone(), t).expect("sent").expect("not held");
+        let m = w.guest.command(cmd.clone(), t).expect("sent").expect("not held");
         w.send_guest(vec![m], t);
     }
     let got: Vec<GuestCommand> = w.host.take_commands().into_iter().map(|c| c.cmd).collect();
