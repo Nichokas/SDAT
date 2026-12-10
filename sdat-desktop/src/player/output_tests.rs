@@ -240,14 +240,21 @@ fn exclusive_output_rejects_an_unsupported_sample_rate() {
 
     assert!(applied.fallback());
     applied.apply(&playbin);
+    // Model the non-null sink playbin exposes after automatic selection without opening the runner's audio device.
+    let default_sink = gst::ElementFactory::make("fakesink").build().unwrap();
+    playbin.set_property("audio-sink", &default_sink);
+    playbin.set_property("uri", uri(&path));
     playbin.set_state(gst::State::Paused).unwrap();
     let preroll = playbin.bus().unwrap().timed_pop_filtered(
         gst::ClockTime::from_seconds(10),
         &[gst::MessageType::AsyncDone, gst::MessageType::Error],
     );
     let preroll = preroll.expect("the default output should preroll");
-    assert_eq!(preroll.type_(), gst::MessageType::AsyncDone);
-    assert!(playbin.property::<Option<gst::Element>>("audio-sink").is_some());
+    if let gst::MessageView::Error(error) = preroll.view() {
+        playbin.set_state(gst::State::Null).unwrap();
+        panic!("the default output could not preroll: {} ({:?})", error.error(), error.debug());
+    }
+    assert_eq!(playbin.property::<gst::Element>("audio-sink"), default_sink);
     assert!(!applied.pending());
 
     applied.fallback_prerolled();
