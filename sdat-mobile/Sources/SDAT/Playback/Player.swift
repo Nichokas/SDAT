@@ -526,7 +526,8 @@ final class Player: LivePlaybackPort {
         resumedVersion = nil
         replaceQueue(tracks)
         userQueue = []
-        sourceTitle = "Listen Together"
+        // The queue page labels the session itself; a title here would outlive it, saved with the queue.
+        sourceTitle = nil
         load(i, resumeAt: secs, autoplay: playing)
     }
 
