@@ -196,8 +196,10 @@ fn content(p: &Phase) -> gtk::Widget {
         }
         Phase::Hosting { url, guests } => children.extend(hosting(url, guests)),
         Phase::Listening { .. } | Phase::Reconnecting { .. } => {
-            let note = if live::guest_control().get() {
+            let note = if live::can_edit_shared_queue() {
                 tr("The host lets you play, pause, skip, and add, reorder or remove songs. Music plays through your own TIDAL account.")
+            } else if live::guest_control().get() {
+                tr("The host lets you play, pause, skip, and add songs. Music plays through your own TIDAL account.")
             } else {
                 tr("The host controls playback. Music plays through your own TIDAL account.")
             };

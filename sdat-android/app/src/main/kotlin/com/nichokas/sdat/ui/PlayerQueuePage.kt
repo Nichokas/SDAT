@@ -65,7 +65,7 @@ internal fun QueuePage(playback: Playback) {
     val user = rememberQueueRows("user", playback.userQueueSlice, playback)
     val upcoming = rememberQueueRows("base", playback.upcomingQueueSlice, playback)
     val shared = Live.upNext
-    val editShared = guest && Live.canEditSharedQueue
+    val editShared = guest && Live.canEditShownQueue
     val sharedRows = remember(shared) {
         ReorderRows(shared.map { it.track }, shared.map { "live ${it.id}" }) { from, to -> Live.userMoveShared(shared, from, to) }
     }
@@ -174,7 +174,7 @@ private fun LazyListScope.queueRows(
     rows: ReorderRows,
     reorder: ReorderState,
     onTap: (Int) -> Unit,
-    remove: (Int) -> Unit,
+    remove: (Int) -> Boolean,
 ) {
     itemsIndexed(rows.tracks, key = { i, _ -> rows.keys[i] }) { i, track ->
         val action = "Remove ${track.displayTitle}"
@@ -222,7 +222,7 @@ private fun LazyListScope.queueRows(
                         track,
                         onClick = { onTap(i) },
                         Modifier.weight(1f).semantics {
-                            customActions = listOf(CustomAccessibilityAction(action) { remove(i); true }) + rows.accessibilityActions(i)
+                            customActions = listOf(CustomAccessibilityAction(action) { remove(i) }) + rows.accessibilityActions(i)
                         },
                     ) { TrackRow(track, Modifier.padding(vertical = 6.dp)) }
                     IconTap("minus.circle", action, 20.dp, tint = SdatTheme.colors.destructive) { remove(i) }

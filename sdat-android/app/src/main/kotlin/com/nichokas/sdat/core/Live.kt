@@ -60,6 +60,7 @@ object Live {
     val reconnecting get() = reach.reconnecting
     /** Guest view of the host's queue. */
     var upNext by mutableStateOf(emptyList<LiveRow>())
+    private var sharedUpcomingIds by mutableStateOf(emptyList<String>())
         private set
     /** Host: whether guests may play/pause, skip, add, reorder and remove songs (off by default). Guest: whether the host allows it. */
     var guestControl by mutableStateOf(false)
@@ -167,6 +168,7 @@ object Live {
     val playbackLocked get() = controlsLocked(isGuest, guestControl, peerOffline)
     /** Guest: may reorder and remove the shared queue's upcoming songs. */
     val canEditSharedQueue get() = mode == LiveMode.Joined && guestControl && guest?.hostSupportsQueueEdit() == true
+    val canEditShownQueue get() = canEditSharedQueue && upNext.map { it.id } == sharedUpcomingIds
 
     /** True, with a notice, while the peer is out of reach: user controls wait until both devices reconnect. */
     fun refusesOffline(): Boolean {
@@ -304,6 +306,7 @@ object Live {
         invite = null
         guests = emptyList()
         upNext = emptyList()
+        sharedUpcomingIds = emptyList()
         reach = LiveReach()
         mode = m
     }
@@ -549,7 +552,7 @@ object Live {
      * list updates when the host publishes its queue. True when sent.
      */
     fun userMoveShared(rows: List<LiveRow>, from: Int, to: Int): Boolean {
-        if (refusesOffline() || from !in rows.indices || to !in rows.indices || from == to) return false
+        if (refusesOffline() || !canEditShownQueue || rows != upNext || from !in rows.indices || to !in rows.indices || from == to) return false
         val after = when {
             to == 0 -> guest?.target(0)?.itemId
             from < to -> rows[to].id
@@ -559,10 +562,8 @@ object Live {
     }
 
     /** Guest: asks the host to take [row] out of the shared queue. */
-    fun userRemoveShared(row: LiveRow) {
-        if (refusesOffline()) return
-        routed(LiveCommand.Remove(row.id))
-    }
+    fun userRemoveShared(row: LiveRow): Boolean =
+        !refusesOffline() && canEditShownQueue && row in upNext && routed(LiveCommand.Remove(row.id)) == LiveSendOutcome.SENT
 
     /** "Add to Queue": guests ask the host to append the songs; false: queue locally. */
     fun userEnqueue(tracks: List<Track>) = refusesOffline() || send(tracks, next = false, "Sent to the host's queue")
@@ -720,6 +721,7 @@ object Live {
         val start = entries.indexOfFirst { it.itemId == playing }.let { if (it < 0) 1 else it + 1 }
         val next = entries.drop(start).take(30)
         val key = next.map { it.itemId }
+        sharedUpcomingIds = key
         if (key == inFlightUpNextKey) return
         if (inFlightUpNextKey == null && key == lastUpNextKey && upNext.map { it.id } == key) return
         val missing = next.map { it.trackId }.distinct().filter { it !in cache }

@@ -308,7 +308,7 @@ private struct QueuePage: View {
                 if Live.shared.isGuest {
                     // Guests follow the host's queue; the header opens the session sheet.
                     Section {
-                        let editable = Live.shared.canEditQueue
+                        let editable = Live.shared.canEditShownQueue
                         ForEach(Live.shared.upNext) { row in
                             TrackRow(track: row.track).trackMenu(row.track)
                         }

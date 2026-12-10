@@ -19,6 +19,7 @@ final class Live {
     private(set) var peersUnreachable = false
     /// Guest view of the host's queue (resolved lazily).
     private(set) var upNext: [LiveRow] = []
+    private var sharedUpcomingIds: [String] = []
     /// Host: whether guests may play/pause, skip and add, reorder or remove songs (off by default).
     /// Guest: whether the host currently allows that.
     private(set) var guestControl = false
@@ -188,6 +189,7 @@ final class Live {
         dropGuestEnqueues()
         upNextTask?.cancel(); upNextTask = nil
         lastUpNextKey = []
+        sharedUpcomingIds = []
         inFlightUpNextKey = nil
         upNextFailedAt = nil
         switching = nil
@@ -546,10 +548,11 @@ final class Live {
 
     /// Guest: may reorder and remove the upcoming songs of the shared queue.
     var canEditQueue: Bool { guestControl && guest?.hostSupportsQueueEdit() == true }
+    var canEditShownQueue: Bool { canEditQueue && upNext.map(\.id) == sharedUpcomingIds }
 
     /// Guest: asks the host to apply a queue-page drag.
     func userMove(from: IndexSet, to: Int) {
-        guard let guest, from.count == 1, let i = from.first, upNext.indices.contains(i) else { return }
+        guard canEditShownQueue, let guest, from.count == 1, let i = from.first, upNext.indices.contains(i) else { return }
         if refusesOffline() { return }
         var rows = upNext
         let row = rows.remove(at: i)
@@ -561,7 +564,7 @@ final class Live {
 
     /// Guest: a queue-page delete.
     func userRemove(at offsets: IndexSet) {
-        guard guest != nil, let i = offsets.first, upNext.indices.contains(i) else { return }
+        guard canEditShownQueue, let i = offsets.first, upNext.indices.contains(i) else { return }
         if refusesOffline() { return }
         let id = upNext[i].id
         _ = route(.remove(itemId: id))
@@ -914,6 +917,7 @@ final class Live {
         let start = playing.flatMap { p in entries.firstIndex { $0.itemId == p } }.map { $0 + 1 } ?? 1
         let next = Array(entries.dropFirst(start).prefix(30))
         let key = next.map(\.itemId)
+        if sharedUpcomingIds != key { sharedUpcomingIds = key }
         if key == inFlightUpNextKey { return }
         if inFlightUpNextKey == nil, key == lastUpNextKey, upNext.map(\.id) == key { return }
         var seen = Set<String>()

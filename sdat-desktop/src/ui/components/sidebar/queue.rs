@@ -119,11 +119,16 @@ pub fn scroll_while_dragging(sw: &gtk::ScrolledWindow) {
 }
 
 /// A guest's view of the host's queue after the playing track; edits go to the host.
-fn guest_queue_list() -> gtk::ScrolledWindow {
-    let list = removable_tracklist(crate::live::user_remove_up_next);
+fn guest_queue_list(editable: bool) -> gtk::ScrolledWindow {
+    let list = if editable {
+        let list = removable_tracklist(crate::live::user_remove_up_next);
+        list.set_reorder_callback(Some(Box::new(|src, dst, _| crate::live::user_move_up_next(src, dst))));
+        list
+    } else {
+        TrackList::new(vec![Col::cover(), Col::title_album()])
+    };
     list.set_click_handler(|_, _| {});
     list.bind_tracks(crate::live::guest_up_next());
-    list.set_reorder_callback(Some(Box::new(|src, dst, _| crate::live::user_move_up_next(src, dst))));
     let sw = gtk::ScrolledWindow::new().hmargin(12).vexp(true);
     sw.set_child(Some(list.widget()));
     scroll_while_dragging(&sw);
@@ -164,10 +169,16 @@ pub fn new_queue() -> gtk::Box {
     let bin = adw::Bin::new();
     let list: Rc<std::cell::RefCell<Option<gtk::ScrolledWindow>>> = Rc::default();
     let guest_list: Rc<std::cell::RefCell<Option<gtk::ScrolledWindow>>> = Rc::default();
+    let editable_guest_list: Rc<std::cell::RefCell<Option<gtk::ScrolledWindow>>> = Rc::default();
     let update = move |bin: &adw::Bin| {
         // A guest's own queues stay empty: it shows the host's instead.
         let (sw, make, filled): (_, fn() -> gtk::ScrolledWindow, _) = if crate::live::phase().get().is_guest() {
-            (&guest_list, guest_queue_list, crate::live::guest_up_next().with(|t| !t.is_empty()))
+            let filled = crate::live::guest_up_next().with(|t| !t.is_empty());
+            if crate::live::can_edit_shared_queue() && crate::live::guest_queue_complete().get() {
+                (&editable_guest_list, || guest_queue_list(true), filled)
+            } else {
+                (&guest_list, || guest_queue_list(false), filled)
+            }
         } else {
             (&list, queue_list, !player::user_queue().is_empty() || !player::base_queue().is_empty())
         };
@@ -187,6 +198,10 @@ pub fn new_queue() -> gtk::Box {
     on_state(player::base_queue().entries(), &bin, move |b, _| u(b));
     let u = Rc::clone(&update);
     on_state(crate::live::guest_up_next(), &bin, move |b, _| u(b));
+    let u = Rc::clone(&update);
+    on_state(crate::live::guest_control(), &bin, move |b, _| u(b));
+    let u = Rc::clone(&update);
+    on_state(crate::live::guest_queue_complete(), &bin, move |b, _| u(b));
     on_state(crate::live::phase(), &bin, move |b, _| update(b));
     let listen = super::live::new_button().hmargin(12).mtop(6);
     vstack(&[listen.upcast_ref(), mini.upcast_ref(), bin.upcast_ref()])

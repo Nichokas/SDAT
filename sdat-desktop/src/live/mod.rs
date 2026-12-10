@@ -37,6 +37,7 @@ global_signal!(pub fn guest_control() -> State<bool> = State::new(false));
 global_signal!(pub fn peer_offline() -> State<bool> = State::new(false));
 // Guest: the host's queue after the playing entry, for the queue view.
 global_signal!(pub fn guest_up_next() -> State<Vec<crate::model::Track>> = State::new(Vec::new()));
+global_signal!(pub fn guest_queue_complete() -> State<bool> = State::new(false));
 
 enum Session {
     Host(Arc<LiveHost>),
@@ -394,6 +395,9 @@ fn teardown() {
     let was_guest = matches!(SESSION.with(|s| s.borrow_mut().take()), Some(Session::Guest(_))) || phase().get().is_guest();
     PUBLISHED.with(RefCell::take);
     UP_NEXT.with(RefCell::take);
+    if guest_queue_complete().get() {
+        guest_queue_complete().set(false);
+    }
     if guest_up_next().with(|t| !t.is_empty()) {
         guest_up_next().set(Vec::new());
     }
@@ -891,11 +895,14 @@ pub fn up_next_move(ids: &[String], playing: Option<&str>, src: usize, dst: usiz
     Some(GuestCommand::Move { item_id, after })
 }
 
-/// Guest: sends a queue edit, or refuses it when the host does not let
-/// guests control playback or its app is too old to edit the queue.
+pub fn can_edit_shared_queue() -> bool {
+    guest_control().get() && guest().is_some_and(|g| g.host_supports_queue_edit())
+}
+
 fn send_queue_edit(cmd: GuestCommand) {
-    let allowed = guest_control().get() && guest().is_some_and(|g| g.host_supports_queue_edit());
-    run(route(is_guest(), allowed, cmd));
+    if guest_queue_complete().get() {
+        run(route(is_guest(), can_edit_shared_queue(), cmd));
+    }
 }
 
 /// Guest queue view: takes row `pos` out of the host's queue.
@@ -1587,11 +1594,11 @@ fn refresh_up_next() {
     let entries = g.queue();
     let playing = g.target(0).and_then(|t| t.item_id);
     let start = playing.as_deref().and_then(|p| entries.iter().position(|e| e.item_id == p)).map_or(0, |i| i + 1);
-    let (ids, tracks): (Vec<String>, Vec<crate::model::Track>) = TRACK_CACHE.with(|c| {
-        let c = c.borrow();
-        entries.iter().skip(start).take(UP_NEXT_ROWS).filter_map(|e| Some((e.item_id.clone(), c.get(&e.track_id)?.clone()))).unzip()
-    });
-    let built = UpNext { playing, ids };
+    let next = &entries[start..];
+    let (built, tracks, complete) = TRACK_CACHE.with(|c| guest_queue_rows(playing, next, &c.borrow()));
+    if !complete && guest_queue_complete().get() {
+        guest_queue_complete().set(false);
+    }
     let changed = UP_NEXT.with(|u| {
         let mut u = u.borrow_mut();
         if *u == built {
@@ -1603,6 +1610,21 @@ fn refresh_up_next() {
     if changed {
         guest_up_next().set(tracks);
     }
+    if complete && !guest_queue_complete().get() {
+        guest_queue_complete().set(true);
+    }
+}
+
+fn guest_queue_rows(
+    playing: Option<String>,
+    entries: &[QueueItem],
+    cache: &HashMap<String, crate::model::Track>,
+) -> (UpNext, Vec<crate::model::Track>, bool) {
+    let (ids, tracks): (Vec<_>, Vec<_>) = entries.iter().take(UP_NEXT_ROWS)
+        .filter_map(|entry| cache.get(&entry.track_id).map(|track| (entry.item_id.clone(), track.clone())))
+        .unzip();
+    let complete = ids.len() == entries.len().min(UP_NEXT_ROWS);
+    (UpNext { playing, ids }, tracks, complete)
 }
 
 /// Fetches the host's track with the guest's own TIDAL session, then plays it
@@ -1816,6 +1838,22 @@ fn guest_tick() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guest_cannot_edit_across_a_track_with_missing_metadata() {
+        let entries: Vec<_> = ["1", "2", "3"].map(|id| QueueItem { item_id: id.into(), track_id: id.into() }).into();
+        let mut cache = HashMap::from([
+            ("1".into(), crate::model::Track::default()),
+            ("3".into(), crate::model::Track::default()),
+        ]);
+        let (rows, _, complete) = guest_queue_rows(None, &entries, &cache);
+        assert_eq!(rows.ids, ["1", "3"]);
+        assert!(!complete);
+        cache.insert("2".into(), crate::model::Track::default());
+        let (rows, _, complete) = guest_queue_rows(None, &entries, &cache);
+        assert_eq!(rows.ids, ["1", "2", "3"]);
+        assert!(complete);
+    }
 
     #[test]
     fn track_change_publishes_zero() {
