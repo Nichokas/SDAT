@@ -306,7 +306,7 @@ internal class BitPerfectOutput(
 /** ExoPlayer's renderers with [output] behind the audio sink, and each FLAC stream's depth passed on to it. */
 @OptIn(UnstableApi::class)
 internal class BitPerfectRenderers(context: Context, private val output: BitPerfectOutput) : DefaultRenderersFactory(context) {
-    override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean): AudioSink {
+    public override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean): AudioSink {
         val sink = DefaultAudioSink.Builder(context)
             .setEnableFloatOutput(true)
             .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
