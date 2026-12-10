@@ -60,8 +60,9 @@ object Live {
     val reconnecting get() = reach.reconnecting
     /** Guest view of the host's queue. */
     var upNext by mutableStateOf(emptyList<LiveRow>())
+    private var sharedUpcomingIds by mutableStateOf(emptyList<String>())
         private set
-    /** Host: whether guests may play/pause, skip and add songs (off by default). Guest: whether the host allows it. */
+    /** Host: whether guests may play/pause, skip, add, reorder and remove songs (off by default). Guest: whether the host allows it. */
     var guestControl by mutableStateOf(false)
         private set
     var showSheet by mutableStateOf(false)
@@ -165,6 +166,9 @@ object Live {
     val peerOffline get() = reach.peerOffline(mode, Connectivity.online, guests.isNotEmpty())
     /** May not play/pause, skip, seek or add songs right now. */
     val playbackLocked get() = controlsLocked(isGuest, guestControl, peerOffline)
+    /** Guest: may reorder and remove the shared queue's upcoming songs. */
+    val canEditSharedQueue get() = mode == LiveMode.Joined && guestControl && guest?.hostSupportsQueueEdit() == true
+    val canEditShownQueue get() = canEditSharedQueue && upNext.map { it.id } == sharedUpcomingIds
 
     /** True, with a notice, while the peer is out of reach: user controls wait until both devices reconnect. */
     fun refusesOffline(): Boolean {
@@ -201,7 +205,7 @@ object Live {
                     pausePlayer = { if (player.playing) player.pause(); watchHold(gen) },
                     playPlayer = { if (!player.playing) player.toggle() },
                 )
-                player.onLiveHostChange = ::hostTick
+                player.onLiveHostChange = { hostTick() }
                 every(500) { hostTick() }
             } catch (e: CancellationException) {
                 throw e
@@ -302,6 +306,7 @@ object Live {
         invite = null
         guests = emptyList()
         upNext = emptyList()
+        sharedUpcomingIds = emptyList()
         reach = LiveReach()
         mode = m
     }
@@ -342,7 +347,7 @@ object Live {
 
     // Guest playback control
 
-    /** Host: lets guests play/pause, skip and add songs. */
+    /** Host: lets guests play/pause, skip, add, reorder and remove songs. */
     fun allowGuestControl(allowed: Boolean) {
         val h = host ?: return
         h.setGuestControl(allowed)
@@ -385,8 +390,33 @@ object Live {
                 player.seek(maxOf(cmd.positionMs, 0) / 1000.0)
                 hostTick()
             }
+            is LiveCommand.Move, is LiveCommand.Remove -> guestQueueEdit(cmd)
             is LiveCommand.Enqueue -> {}
         }
+    }
+
+    /** Host: a guest's reorder or removal, by shared queue item id; dropped when the entry is gone or playing. */
+    private fun guestQueueEdit(cmd: LiveCommand) {
+        // Publish first so the ids match the player's queue now.
+        hostTick()
+        val p = publisher ?: return
+        val ids = p.publishedItems ?: return
+        if (player.track == null) return
+        val user = player.userQueueSlice
+        val upcoming = player.upcomingQueueSlice
+        fun slice(s: QueueSection) = if (s == QueueSection.User) user else upcoming
+        val applied = when (cmd) {
+            is LiveCommand.Remove -> {
+                val at = sharedSpot(ids, user.tracks.size, cmd.itemId) ?: return
+                p.applyQueueEdit { player.removeQueueTrack(slice(at.section), at.index) }
+            }
+            is LiveCommand.Move -> {
+                val m = sharedMove(ids, user.tracks.size, cmd.itemId, cmd.after) ?: return
+                p.applyQueueEdit { player.moveQueueTrack(slice(m.from.section), m.from.index, m.to.section, m.to.index) }
+            }
+            else -> return
+        }
+        if (applied) hostTick(queueEdit = cmd)
     }
 
     /** Host: a guest's Play Next (accepted only while control is on; defers while peerOffline). */
@@ -434,16 +464,23 @@ object Live {
     }
 
     /** True when Listen Together handled the action (sent to the host or refused); false: act locally. */
-    private fun route(cmd: LiveCommand): Boolean {
-        val g = guest ?: return false
-        if (!guestControl) return refuse()
-        when (g.sendCommand(cmd)) {
+    private fun route(cmd: LiveCommand): Boolean = routed(cmd) != null
+
+    /** [route]'s outcome; null when not a guest. */
+    private fun routed(cmd: LiveCommand): LiveSendOutcome? {
+        val g = guest ?: return null
+        if (!guestControl) {
+            refuse()
+            return LiveSendOutcome.NOT_ALLOWED
+        }
+        val outcome = g.sendCommand(cmd)
+        when (outcome) {
             LiveSendOutcome.SENT, LiveSendOutcome.INVALID -> {}
             LiveSendOutcome.UNREACHABLE -> Chrome.flash("Couldn't reach the host")
             LiveSendOutcome.NOT_ALLOWED -> refuse()
             LiveSendOutcome.BUSY -> Chrome.flash("Too many requests, try again in a moment")
         }
-        return true
+        return outcome
     }
 
     private fun refuse(): Boolean {
@@ -509,6 +546,24 @@ object Live {
 
     /** Previous track or a local play: guests always follow the host, and nobody changes playback while the peer is out of reach. */
     fun guestRefuses() = refusesOffline() || guest != null && refuse()
+
+    /**
+     * Guest: asks the host to move [rows]' entry [from] to [to] (indices in [rows], the shown upcoming entries). The
+     * list updates when the host publishes its queue. True when sent.
+     */
+    fun userMoveShared(rows: List<LiveRow>, from: Int, to: Int): Boolean {
+        if (refusesOffline() || !canEditShownQueue || rows != upNext || from !in rows.indices || to !in rows.indices || from == to) return false
+        val after = when {
+            to == 0 -> guest?.target(0)?.itemId
+            from < to -> rows[to].id
+            else -> rows[to - 1].id
+        }
+        return routed(LiveCommand.Move(rows[from].id, after)) == LiveSendOutcome.SENT
+    }
+
+    /** Guest: asks the host to take [row] out of the shared queue. */
+    fun userRemoveShared(row: LiveRow): Boolean =
+        !refusesOffline() && canEditShownQueue && row in upNext && routed(LiveCommand.Remove(row.id)) == LiveSendOutcome.SENT
 
     /** "Add to Queue": guests ask the host to append the songs; false: queue locally. */
     fun userEnqueue(tracks: List<Track>) = refusesOffline() || send(tracks, next = false, "Sent to the host's queue")
@@ -614,11 +669,11 @@ object Live {
         }
     }
 
-    private fun hostTick() {
+    private fun hostTick(queueEdit: LiveCommand? = null) {
         val p = publisher ?: return
         val current = player.track
         val queue = listOfNotNull(current) + player.userQueue + player.upNext
-        p.publish(current?.id, queue.map { it.id }, player.liveEngine.livePublishedPlaying, player.liveEngine.livePublishedPositionMs)
+        p.publish(current?.id, queue.map { it.id }, player.liveEngine.livePublishedPlaying, player.liveEngine.livePublishedPositionMs, queueEdit)
     }
 
     // Guest
@@ -666,6 +721,7 @@ object Live {
         val start = entries.indexOfFirst { it.itemId == playing }.let { if (it < 0) 1 else it + 1 }
         val next = entries.drop(start).take(30)
         val key = next.map { it.itemId }
+        sharedUpcomingIds = key
         if (key == inFlightUpNextKey) return
         if (inFlightUpNextKey == null && key == lastUpNextKey && upNext.map { it.id } == key) return
         val missing = next.map { it.trackId }.distinct().filter { it !in cache }

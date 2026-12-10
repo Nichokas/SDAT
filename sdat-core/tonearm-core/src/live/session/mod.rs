@@ -7,6 +7,7 @@ mod host;
 mod tests;
 
 use super::proto::{GuestCommand, Msg};
+use super::queue::valid_id;
 
 pub use guest::{DRIFT_FRESH_NS, GuestEvent, GuestLink, GuestPhase, GuestSession, LinkState, Refusal, Target};
 pub use host::HostSession;
@@ -94,8 +95,9 @@ fn ready_set(track_ids: impl IntoIterator<Item = String>) -> Vec<String> {
     out
 }
 
-/// Whether `cmd` is well formed: known, and for `Enqueue` 1..=[`MAX_ENQUEUE`]
-/// TIDAL track ids (ASCII digits, at most [`MAX_TRACK_ID_LEN`]).
+/// Whether `cmd` is well formed: known, for `Enqueue` 1..=[`MAX_ENQUEUE`]
+/// TIDAL track ids (ASCII digits, at most [`MAX_TRACK_ID_LEN`]), and for
+/// queue edits well-formed entry ids.
 pub fn valid_command(cmd: &GuestCommand) -> bool {
     match cmd {
         GuestCommand::Play | GuestCommand::Pause | GuestCommand::Next => true,
@@ -103,6 +105,8 @@ pub fn valid_command(cmd: &GuestCommand) -> bool {
             !track_ids.is_empty() && track_ids.len() <= MAX_ENQUEUE && track_ids.iter().all(|t| valid_track_id(t))
         }
         GuestCommand::Seek { position_ms } => (0..=MAX_SEEK_MS).contains(position_ms),
+        GuestCommand::Move { item_id, after } => valid_id(item_id) && after.as_ref().is_none_or(|a| valid_id(a) && a != item_id),
+        GuestCommand::Remove { item_id } => valid_id(item_id),
         GuestCommand::Unknown => false,
     }
 }

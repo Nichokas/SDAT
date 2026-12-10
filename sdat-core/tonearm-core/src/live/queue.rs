@@ -16,7 +16,7 @@ use super::MAX_QUEUE;
 pub const MAX_ID_LEN: usize = 40;
 
 /// Ids are short ASCII tokens (no JSON escaping, bounded size).
-fn valid_id(s: &str) -> bool {
+pub(super) fn valid_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= MAX_ID_LEN && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.'))
 }
 

@@ -296,6 +296,18 @@ class PlayQueueTest {
         assertEquals("v", q.advance(manual = true))
     }
 
+    @Test fun insertUpcomingPlacesTheTrackInUpNextAndKeepsItWhenShuffleTurnsOff() {
+        val q = queue()
+        q.play(abcd, startAt = 1)
+        q.insertUpcoming("z", 1)
+        q.insertUpcoming("w", 0)
+        q.insertUpcoming("v", 9)
+        assertEquals(listOf("w", "c", "z", "d", "v"), q.upNext)
+        q.setShuffle(true, reorder = true)
+        q.setShuffle(false, reorder = true)
+        assertEquals(listOf("a", "b", "w", "c", "z", "d", "v"), q.tracks)
+    }
+
     @Test fun nextStopsAtTheEndAndWrapsOnRepeatAll() {
         val q = queue()
         q.play(abcd, startAt = 3)

@@ -41,6 +41,13 @@ pub enum LiveCommand {
     Enqueue { track_ids: Vec<String> },
     /// Move the shared playback to this position (ms).
     Seek { position_ms: i64 },
+    /// Move a shared queue entry right after `after` (`None`: the front).
+    /// Entries are the `item_id`s of the shared queue. The host checked
+    /// that both are in the queue it last published and that `item_id` is
+    /// not the playing entry.
+    Move { item_id: String, after: Option<String> },
+    /// Take a shared queue entry out (never the playing one).
+    Remove { item_id: String },
 }
 
 fn command_of(c: GuestCommand) -> Option<LiveCommand> {
@@ -50,6 +57,8 @@ fn command_of(c: GuestCommand) -> Option<LiveCommand> {
         GuestCommand::Next => LiveCommand::Next,
         GuestCommand::Enqueue { track_ids } => LiveCommand::Enqueue { track_ids },
         GuestCommand::Seek { position_ms } => LiveCommand::Seek { position_ms },
+        GuestCommand::Move { item_id, after } => LiveCommand::Move { item_id, after },
+        GuestCommand::Remove { item_id } => LiveCommand::Remove { item_id },
         GuestCommand::Unknown => return None,
     })
 }
@@ -61,6 +70,8 @@ fn to_core(c: LiveCommand) -> GuestCommand {
         LiveCommand::Next => GuestCommand::Next,
         LiveCommand::Enqueue { track_ids } => GuestCommand::Enqueue { track_ids },
         LiveCommand::Seek { position_ms } => GuestCommand::Seek { position_ms },
+        LiveCommand::Move { item_id, after } => GuestCommand::Move { item_id, after },
+        LiveCommand::Remove { item_id } => GuestCommand::Remove { item_id },
     }
 }
 
@@ -251,6 +262,10 @@ impl LiveHost {
     pub fn set_queue(&self, track_ids: Vec<String>) -> Result<Vec<String>, FfiError> {
         self.0.replace_queue(track_ids).map_err(err)
     }
+    /// Publishes the shared queue after the player applied a guest move or removal.
+    pub fn set_queue_after_edit(&self, track_ids: Vec<String>, edit: LiveCommand) -> Result<Vec<String>, FfiError> {
+        self.0.replace_queue_after_edit(track_ids, &to_core(edit)).map_err(err)
+    }
     /// Replaces the shared queue from the app's whole queue with the app's
     /// own stable entry ids (max 20000; the first 500 are shared). Prefer it
     /// over `set_queue`: Play Next tracking is then exact. Pass the same
@@ -274,7 +289,7 @@ impl LiveHost {
     pub fn set_control_observer(&self, observer: Option<Arc<dyn LiveControlObserver>>) {
         *self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = observer;
     }
-    /// Lets guests play/pause, skip and add tracks (off by default).
+    /// Lets guests play/pause, skip, add, reorder and remove tracks (off by default).
     pub fn set_guest_control(&self, allowed: bool) {
         self.0.set_guest_control(allowed);
     }
@@ -425,6 +440,10 @@ impl LiveGuest {
     pub fn host_supports_seek(&self) -> bool {
         self.0.host_supports_seek()
     }
+    /// Whether the host applies `LiveCommand::Move` and `Remove` (older hosts ignore them).
+    pub fn host_supports_queue_edit(&self) -> bool {
+        self.0.host_supports_queue_edit()
+    }
     /// Tracks this device can start right away: the one loaded in the player
     /// and ready to play, and upcoming ones cached on disk (at most 8 are
     /// kept). The host waits briefly for them before starting a new track.
@@ -524,7 +543,14 @@ mod tests {
 
     #[test]
     fn commands_map_both_ways() {
-        for c in [LiveCommand::Play, LiveCommand::Pause, LiveCommand::Next, LiveCommand::Enqueue { track_ids: vec!["1".into()] }] {
+        for c in [
+            LiveCommand::Play,
+            LiveCommand::Pause,
+            LiveCommand::Next,
+            LiveCommand::Enqueue { track_ids: vec!["1".into()] },
+            LiveCommand::Move { item_id: "a".into(), after: Some("b".into()) },
+            LiveCommand::Remove { item_id: "a".into() },
+        ] {
             assert_eq!(command_of(to_core(c.clone())), Some(c));
         }
         assert_eq!(command_of(GuestCommand::Unknown), None);

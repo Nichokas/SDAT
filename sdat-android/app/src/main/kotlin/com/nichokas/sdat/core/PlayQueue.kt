@@ -163,12 +163,23 @@ class PlayQueue<T>(private val random: Random = Random.Default, private val id: 
      * Next find it again and turning shuffle off keeps it there. */
     private fun join(t: T): T {
         val at = index?.plus(1) ?: 0
+        insertBase(at, t)
+        return tracks[at].also { index = at; current = it }
+    }
+
+    /** Inserts [t] at [offset] in up next (clamped). */
+    fun insertUpcoming(t: T, offset: Int) {
+        val start = futureStart
+        insertBase(start + offset.coerceIn(0, tracks.size - start), t)
+    }
+
+    /** In [original] right after the track it follows in playing order. */
+    private fun insertBase(at: Int, t: T) {
         val o = order.getOrNull(at - 1)?.plus(1) ?: 0
         setBase(
             original.toMutableList().apply { add(o, t) },
             order.map { if (it >= o) it + 1 else it }.toMutableList().apply { add(at, o) },
         )
-        return tracks[at].also { index = at; current = it }
     }
 
     internal fun move(slice: QueueSlice<T>, from: Int, to: Int): Boolean {

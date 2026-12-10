@@ -48,7 +48,7 @@ struct LiveSheet: View {
             Section {
                 Toggle("Allow guests to control playback", isOn: Binding(
                     get: { live.guestControl }, set: { live.setGuestControl($0) }))
-            } footer: { Text("Play, pause, skip and add songs to the queue.") }
+            } footer: { Text("Play, pause, skip, and add, reorder or remove songs in the queue.") }
             Section("Listening (\(live.guests.count))") {
                 if live.guests.isEmpty { Text("Nobody yet").foregroundStyle(.secondary) }
                 ForEach(live.guests, id: \.peer) { Text($0.name) }
@@ -59,9 +59,9 @@ struct LiveSheet: View {
             if live.peerOffline { LiveOfflineNotice() }
             Section {
                 LabeledContent("Host", value: live.hostName)
-                Text(live.guestControl
-                     ? "The host lets you play, pause, skip and add songs."
-                     : "The host controls playback.")
+                Text(!live.guestControl ? "The host controls playback."
+                     : live.canEditQueue ? "The host lets you play, pause, skip, and add, reorder or remove songs."
+                     : "The host lets you play, pause, skip and add songs.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Section {

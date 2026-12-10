@@ -19,7 +19,8 @@ final class Live {
     private(set) var peersUnreachable = false
     /// Guest view of the host's queue (resolved lazily).
     private(set) var upNext: [LiveRow] = []
-    /// Host: whether guests may play/pause, skip and add songs (off by default).
+    private var sharedUpcomingIds: [String] = []
+    /// Host: whether guests may play/pause, skip and add, reorder or remove songs (off by default).
     /// Guest: whether the host currently allows that.
     private(set) var guestControl = false
     var showSheet = false
@@ -188,6 +189,7 @@ final class Live {
         dropGuestEnqueues()
         upNextTask?.cancel(); upNextTask = nil
         lastUpNextKey = []
+        sharedUpcomingIds = []
         inFlightUpNextKey = nil
         upNextFailedAt = nil
         switching = nil
@@ -276,7 +278,7 @@ final class Live {
         return true
     }
 
-    /// Host: lets guests play/pause, skip and add songs.
+    /// Host: lets guests play/pause, skip and add, reorder or remove songs.
     func setGuestControl(_ allowed: Bool) {
         guard let host else { return }
         host.setGuestControl(allowed: allowed)
@@ -316,8 +318,73 @@ final class Live {
         case .seek(let ms):
             player.seek(to: Double(max(ms, 0)) / 1000)
             hostTick()
+        case .move(let itemId, let after):
+            // Publish first so the ids match the player's queue as it is now.
+            hostTick()
+            if moveShared(itemId, after: after) { hostTick(queueEdit: cmd) }
+        case .remove(let itemId):
+            hostTick()
+            guard let from = editableIndex(itemId) else { return }
+            switch Self.slot(sharedIndex: from, userCount: player.userQueue.count) {
+            case .user(let i): player.removeUserQueue(at: [i])
+            case .upNext(let i): player.removeUpNext(at: [i])
+            }
+            hostTick(queueEdit: cmd)
         case .enqueue: break
         }
+    }
+
+    /// Where a shared-queue entry after the current one sits in the host's player.
+    enum QueueSlot: Equatable { case user(Int), upNext(Int) }
+
+    /// Host: maps an index of the shared list (current track first, then the
+    /// user queue, then up next) past the current track to the player's queue.
+    static func slot(sharedIndex i: Int, userCount: Int) -> QueueSlot {
+        i - 1 < userCount ? .user(i - 1) : .upNext(i - 1 - userCount)
+    }
+
+    /// Host: where the entry at shared index `from` lands once moved right
+    /// after shared index `after` (0: the current track), as an index of its
+    /// section with the entry already taken out. Up to the end of the user
+    /// queue it joins the user queue, past it up next.
+    static func moveDestination(from: Int, after: Int, userCount: Int) -> QueueSlot {
+        let position = after - (after > from ? 1 : 0)
+        let users = userCount - (from - 1 < userCount ? 1 : 0)
+        return position <= users ? .user(position) : .upNext(position - users)
+    }
+
+    /// Host: the shared index of a guest-editable entry: published, in step
+    /// with the player, and not the current track.
+    private func editableIndex(_ itemId: String) -> Int? {
+        guard player.current != nil, player.index != nil, sharedTrackIds() == sentTrackIds,
+              let i = itemIds.firstIndex(of: itemId), i > 0 else { return nil }
+        return i
+    }
+
+    private func moveShared(_ itemId: String, after: String?) -> Bool {
+        guard let from = editableIndex(itemId) else { return false }
+        var to = 0
+        if let after {
+            guard let i = itemIds.firstIndex(of: after) else { return false }
+            to = i
+        }
+        guard to != from else { return false }
+        let users = player.userQueue.count
+        switch (Self.slot(sharedIndex: from, userCount: users), Self.moveDestination(from: from, after: to, userCount: users)) {
+        case (.user(let i), .user(let j)):
+            player.moveUserQueue(from: [i], to: j > i ? j + 1 : j)
+        case (.upNext(let i), .upNext(let j)):
+            player.moveUpNext(from: [i], to: j > i ? j + 1 : j)
+        case (.user(let i), .upNext(let j)):
+            let track = player.userQueue[i]
+            player.removeUserQueue(at: [i])
+            player.insertBaseUpNext(track, at: j)
+        case (.upNext(let i), .user(let j)):
+            let track = player.upNext[i]
+            player.removeUpNext(at: [i])
+            player.insertUpNext(track, at: j)
+        }
+        return true
     }
 
     /// Host: a guest's Play Next (accepted only while control is on; defers while peerOffline).
@@ -479,6 +546,30 @@ final class Live {
         return send(tracks, next: supported, flash: supported ? "Sent to play next on the host" : "The host's app is too old for Play Next, added to the end of the queue")
     }
 
+    /// Guest: may reorder and remove the upcoming songs of the shared queue.
+    var canEditQueue: Bool { guestControl && guest?.hostSupportsQueueEdit() == true }
+    var canEditShownQueue: Bool { canEditQueue && upNext.map(\.id) == sharedUpcomingIds }
+
+    /// Guest: asks the host to apply a queue-page drag.
+    func userMove(from: IndexSet, to: Int) {
+        guard canEditShownQueue, let guest, from.count == 1, let i = from.first, upNext.indices.contains(i) else { return }
+        if refusesOffline() { return }
+        var rows = upNext
+        let row = rows.remove(at: i)
+        let k = min(to > i ? to - 1 : to, rows.count)
+        guard k != i else { return }
+        let after: String? = k == 0 ? guest.target(latencyMs: 0)?.itemId : rows[k - 1].id
+        _ = route(.move(itemId: row.id, after: after))
+    }
+
+    /// Guest: a queue-page delete.
+    func userRemove(at offsets: IndexSet) {
+        guard canEditShownQueue, let i = offsets.first, upNext.indices.contains(i) else { return }
+        if refusesOffline() { return }
+        let id = upNext[i].id
+        _ = route(.remove(itemId: id))
+    }
+
     private func send(_ tracks: [Track], next: Bool, flash: String) -> Bool {
         guard guest != nil else { return false }
         guard guestControl else { refuse(); return true }
@@ -533,18 +624,24 @@ final class Live {
 
     private static let hostRefresh: TimeInterval = 5
 
-    private func hostTick() {
-        guard let host else { return }
+    private func sharedTrackIds() -> [String] {
         var ids: [String] = []
         if let c = player.current { ids.append(c.id) }
         ids += player.userQueue.map(\.id)
         ids += player.upNext.map(\.id)
-        ids = Array(ids.prefix(500))
+        return Array(ids.prefix(500))
+    }
+
+    private func hostTick(queueEdit: LiveCommand? = nil) {
+        guard let host else { return }
+        let ids = sharedTrackIds()
         var force = false
-        if ids != sentTrackIds {
-            if let items = try? host.setQueue(trackIds: ids) {
+        if let queueEdit {
+            if let items = try? host.setQueueAfterEdit(trackIds: ids, edit: queueEdit) {
                 itemIds = items; sentTrackIds = ids; force = true
             }
+        } else if ids != sentTrackIds, let items = try? host.setQueue(trackIds: ids) {
+            itemIds = items; sentTrackIds = ids; force = true
         }
         let item = player.current == nil ? nil : itemIds.first
         // A held player still means to play (see `LiveHost.playbackHeld`).
@@ -820,6 +917,7 @@ final class Live {
         let start = playing.flatMap { p in entries.firstIndex { $0.itemId == p } }.map { $0 + 1 } ?? 1
         let next = Array(entries.dropFirst(start).prefix(30))
         let key = next.map(\.itemId)
+        if sharedUpcomingIds != key { sharedUpcomingIds = key }
         if key == inFlightUpNextKey { return }
         if inFlightUpNextKey == nil, key == lastUpNextKey, upNext.map(\.id) == key { return }
         var seen = Set<String>()

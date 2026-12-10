@@ -8,6 +8,7 @@ import uniffi.tonearm_ffi.FfiException
 import uniffi.tonearm_ffi.LiveCorrection
 import uniffi.tonearm_ffi.LiveEnd
 import uniffi.tonearm_ffi.LiveGuestInterface
+import uniffi.tonearm_ffi.LiveCommand
 import uniffi.tonearm_ffi.LiveHostInterface
 import uniffi.tonearm_ffi.LivePath
 import uniffi.tonearm_ffi.LiveUpdate
@@ -119,25 +120,42 @@ internal class HostPublisher(
         private set
     private var sentIds: List<String>? = null
     private var itemIds = emptyList<String>()
+    /** Item ids of the last [publish]'s queue, in its order; null while that queue could not be sent. */
+    var publishedItems: List<String>? = null
+        private set
     private var sent: Anchor? = null
 
     private data class Anchor(val item: String?, val playing: Boolean, val ms: Long, val at: Long)
 
+    private var applyingQueueEdit = false
+
+    /** The player saves synchronously during an edit. Publish once the edit is available. */
+    fun applyQueueEdit(apply: () -> Boolean): Boolean {
+        applyingQueueEdit = true
+        return try {
+            apply()
+        } finally {
+            applyingQueueEdit = false
+        }
+    }
+
     /** [queue]: the playing track first (when there is one), then everything queued after it. */
-    fun publish(current: String?, queue: List<String>, playerPlaying: Boolean, positionMs: Long) {
+    fun publish(current: String?, queue: List<String>, playerPlaying: Boolean, positionMs: Long, queueEdit: LiveCommand? = null) {
+        if (applyingQueueEdit) return
         // A held player still means to play.
         val playing = playerPlaying || held
         val ids = queue.take(MAX_SHARED)
         var force = false
-        if (ids != sentIds) {
+        if (queueEdit != null || ids != sentIds) {
             try {
-                itemIds = host.setQueue(ids)
+                itemIds = if (queueEdit == null) host.setQueue(ids) else host.setQueueAfterEdit(ids, queueEdit)
                 sentIds = ids
                 force = true
             } catch (_: FfiException) {
                 // Sent again on the next tick.
             }
         }
+        publishedItems = itemIds.takeIf { sentIds == ids }
         val item = if (current == null) null else itemIds.firstOrNull()
         val at = now()
         val s = sent
@@ -185,6 +203,37 @@ internal class HostPublisher(
         /** How often a held new track checks whether it may start. */
         const val HOLD_POLL_MS = 50L
     }
+}
+
+/** A place in the host's queues: [index] in the user queue or in up next. */
+internal data class QueueSpot(val section: QueueSection, val index: Int)
+
+internal data class SharedMove(val from: QueueSpot, val to: QueueSpot)
+
+/**
+ * Where shared-queue entry [itemId] sits in the host's queues. [ids]: the published item ids, the playing entry first,
+ * then the user queue ([userCount] entries), then up next. Null when the entry is gone or playing.
+ */
+internal fun sharedSpot(ids: List<String>, userCount: Int, itemId: String): QueueSpot? {
+    val i = ids.indexOf(itemId)
+    if (i < 1) return null
+    return if (i - 1 < userCount) QueueSpot(QueueSection.User, i - 1) else QueueSpot(QueueSection.UpNext, i - 1 - userCount)
+}
+
+/**
+ * A guest's move of [itemId] to right after [after] (null or the playing entry: the front, never before the playing
+ * entry), on the queue [sharedSpot] reads. It lands in the user queue when at or before its end, else in up next;
+ * the destination index is counted with the entry already taken out. Null when either entry is gone, or nothing moves.
+ */
+internal fun sharedMove(ids: List<String>, userCount: Int, itemId: String, after: String?): SharedMove? {
+    val from = sharedSpot(ids, userCount, itemId) ?: return null
+    val gap = if (after == null) 0 else ids.indexOf(after).takeIf { it >= 0 } ?: return null
+    val fromAt = ids.indexOf(itemId) - 1
+    val at = if (fromAt < gap) gap - 1 else gap
+    if (at == fromAt) return null
+    val users = if (from.section == QueueSection.User) userCount - 1 else userCount
+    val to = if (at <= users) QueueSpot(QueueSection.User, at) else QueueSpot(QueueSection.UpNext, at - users)
+    return SharedMove(from, to)
 }
 
 /**

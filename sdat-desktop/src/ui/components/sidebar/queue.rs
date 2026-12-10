@@ -23,28 +23,36 @@ fn entries(kind: QueueKind) -> &'static crate::signals::State<Vec<crate::model::
     }
 }
 
-fn queue_tracklist(kind: QueueKind) -> TrackList {
-    let list = TrackList::new(vec![
+/// Queue rows: cover, title and a remove button that calls `remove` with the row.
+fn removable_tracklist(remove: impl Fn(usize) + Copy + 'static) -> TrackList {
+    TrackList::new(vec![
         Col::cover(),
         Col::title_album(),
         Col::custom_widget_button(move |_, pos| {
             let b = gtk::Button::from_icon_name("user-trash-symbolic").tooltip(&tr("Remove Track from Queue")).class("flat").mend(10);
             b.connect_clicked(move |_| {
-                let Some(pos) = pos.get() else { return };
-                if crate::live::refuses_offline() {
-                    return;
-                }
-                let r = match kind {
-                    QueueKind::User => player::remove_from_user_queue(pos),
-                    QueueKind::Base => player::base_queue().remove_at(pos),
-                };
-                if let Err(e) = r {
-                    log::warn!("failed to remove track from queue: {e}");
+                if let Some(pos) = pos.get() {
+                    remove(pos);
                 }
             });
             b.upcast()
         }),
-    ]);
+    ])
+}
+
+fn queue_tracklist(kind: QueueKind) -> TrackList {
+    let list = removable_tracklist(move |pos| {
+        if crate::live::refuses_offline() {
+            return;
+        }
+        let r = match kind {
+            QueueKind::User => player::remove_from_user_queue(pos),
+            QueueKind::Base => player::base_queue().remove_at(pos),
+        };
+        if let Err(e) = r {
+            log::warn!("failed to remove track from queue: {e}");
+        }
+    });
     list.set_click_handler(move |_, pos| player::skip_through_queue(kind, pos));
     list.bind_tracks(entries(kind));
     list.set_reorder_callback(Some(Box::new(move |src, dst, _| {
@@ -110,6 +118,26 @@ pub fn scroll_while_dragging(sw: &gtk::ScrolledWindow) {
     sw.add_controller(motion);
 }
 
+/// A guest's view of the host's queue after the playing track; edits go to the host.
+fn guest_queue_list(editable: bool) -> gtk::ScrolledWindow {
+    let list = if editable {
+        let list = removable_tracklist(crate::live::user_remove_up_next);
+        list.set_reorder_callback(Some(Box::new(|src, dst, _| crate::live::user_move_up_next(src, dst))));
+        list
+    } else {
+        TrackList::new(vec![Col::cover(), Col::title_album()])
+    };
+    list.set_click_handler(|_, _| {});
+    list.bind_tracks(crate::live::guest_up_next());
+    let sw = gtk::ScrolledWindow::new().hmargin(12).vexp(true);
+    sw.set_child(Some(list.widget()));
+    scroll_while_dragging(&sw);
+    sw.connect_destroy(move |_| {
+        let _keep_alive = &list;
+    });
+    sw
+}
+
 fn queue_list() -> gtk::ScrolledWindow {
     let user = queue_tracklist(QueueKind::User);
     let base = queue_tracklist(QueueKind::Base);
@@ -140,10 +168,22 @@ pub fn new_queue() -> gtk::Box {
     on_state(player::track_changed(), &mini, |m, t| m.set_visible(t.is_some()));
     let bin = adw::Bin::new();
     let list: Rc<std::cell::RefCell<Option<gtk::ScrolledWindow>>> = Rc::default();
+    let guest_list: Rc<std::cell::RefCell<Option<gtk::ScrolledWindow>>> = Rc::default();
+    let editable_guest_list: Rc<std::cell::RefCell<Option<gtk::ScrolledWindow>>> = Rc::default();
     let update = move |bin: &adw::Bin| {
-        let filled = !player::user_queue().is_empty() || !player::base_queue().is_empty();
+        // A guest's own queues stay empty: it shows the host's instead.
+        let (sw, make, filled): (_, fn() -> gtk::ScrolledWindow, _) = if crate::live::phase().get().is_guest() {
+            let filled = crate::live::guest_up_next().with(|t| !t.is_empty());
+            if crate::live::can_edit_shared_queue() && crate::live::guest_queue_complete().get() {
+                (&editable_guest_list, || guest_queue_list(true), filled)
+            } else {
+                (&guest_list, || guest_queue_list(false), filled)
+            }
+        } else {
+            (&list, queue_list, !player::user_queue().is_empty() || !player::base_queue().is_empty())
+        };
         if filled {
-            let sw = list.borrow_mut().get_or_insert_with(queue_list).clone();
+            let sw = sw.borrow_mut().get_or_insert_with(make).clone();
             if bin.child().as_ref() != Some(sw.upcast_ref()) {
                 bin.set_child(Some(&sw));
             }
@@ -154,7 +194,15 @@ pub fn new_queue() -> gtk::Box {
     let update = Rc::new(update);
     let u = Rc::clone(&update);
     on_state(player::user_queue().entries(), &bin, move |b, _| u(b));
-    on_state(player::base_queue().entries(), &bin, move |b, _| update(b));
+    let u = Rc::clone(&update);
+    on_state(player::base_queue().entries(), &bin, move |b, _| u(b));
+    let u = Rc::clone(&update);
+    on_state(crate::live::guest_up_next(), &bin, move |b, _| u(b));
+    let u = Rc::clone(&update);
+    on_state(crate::live::guest_control(), &bin, move |b, _| u(b));
+    let u = Rc::clone(&update);
+    on_state(crate::live::guest_queue_complete(), &bin, move |b, _| u(b));
+    on_state(crate::live::phase(), &bin, move |b, _| update(b));
     let listen = super::live::new_button().hmargin(12).mtop(6);
     vstack(&[listen.upcast_ref(), mini.upcast_ref(), bin.upcast_ref()])
 }
