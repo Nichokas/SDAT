@@ -17,8 +17,8 @@ use gtk::gio;
 use gtk::gio::prelude::*;
 use tonearm_core::live::drift::{Correction, HOST_JUMP_MS, SEEK_MS};
 use tonearm_core::live::net::{LiveEvent, LiveGuest, LiveHost, LiveListener, NetConfig};
-use tonearm_core::live::proto::GuestCommand;
-use tonearm_core::live::session::{GuestEvent, HostCommand, Refusal};
+use tonearm_core::live::proto::{GuestCommand, ReadyTarget};
+use tonearm_core::live::session::{GuestEvent, HostCommand, Refusal, Target};
 use tonearm_core::live::queue::QueueItem;
 use tonearm_core::live::MAX_QUEUE;
 
@@ -956,7 +956,7 @@ fn publish(seek_target: Option<Duration>, paused: bool) {
 }
 
 /// Host: pauses the player while a new track waits for the guests to have
-/// it ready (a few seconds at most), then plays it for everyone at once.
+/// it ready, then plays it for everyone at once.
 fn hold_player(local_playing: bool) {
     if HELD.with(|h| h.replace(true)) {
         // A replacement track (Next while held) stays paused too.
@@ -1492,43 +1492,45 @@ fn cancel_start_timer() {
     }
 }
 
-/// Guest: tells the host which tracks can start right away (the loaded
-/// one and cached upcoming ones), so a new track waits for us only when needed.
-fn report_ready(g: &LiveGuest, not_playable: bool) {
-    let loaded = player::current_track_id().filter(|_| !not_playable);
-    let cached = if settings::audio_cache_limit() > 0 {
-        let quality = settings::audio_quality();
-        upcoming_track_ids(3).into_iter().filter(|id| tonearm_core::audio_cache::has(id, quality.into())).collect()
-    } else {
-        Vec::new()
-    };
-    g.set_ready_tracks(loaded.into_iter().chain(cached).collect());
+fn guest_tick() {
+    let Some(g) = guest() else { return };
+    let latency = i64::from(output_delay_ms());
+    let target = g.target(latency);
+    if let Some(t) = &target {
+        follow_host(&g, t, latency);
+    }
+    let ready = target.filter(|t| !t.playing).and_then(|t| {
+        let ps = player::playback_state_changed().get();
+        let track_id = t.track_id?;
+        let prepared = ps.status == PlaybackStatus::Paused
+            && !ps.loading
+            && !ps.buffering
+            && player::current_track_id().as_ref() == Some(&track_id)
+            && player::prerolled_position().is_some_and(|p| !paused_needs_seek(t.position_ms, ms(p)));
+        prepared.then_some(ReadyTarget { item_id: t.item_id, track_id, position_ms: t.position_ms })
+    });
+    g.set_ready_target(ready);
 }
 
 /// Moves the local player towards the host's anchor.
-fn guest_tick() {
-    let Some(g) = guest() else { return };
+fn follow_host(g: &LiveGuest, t: &Target, latency: i64) {
     let ps = player::playback_state_changed().get();
-    // Loaded but still filling its buffer cannot start yet.
-    report_ready(&g, ps.loading || ps.buffering);
-    let latency = i64::from(output_delay_ms());
-    let Some(t) = g.target(latency) else { return };
     let local_playing = ps.status == PlaybackStatus::Playing;
-    let Some(track) = t.track_id else {
+    let Some(track) = t.track_id.as_deref() else {
         cancel_start_timer();
         if local_playing {
             player::pause();
         }
         return;
     };
-    if player::current_track_id().as_deref() != Some(track.as_str()) {
+    if player::current_track_id().as_deref() != Some(track) {
         cancel_start_timer();
         // Our copy ended slightly ahead of the host within drift tolerance: wait for the next track.
         if player::current_track_id().is_none()
             && ENDED_TRACK.with(|e| {
                 e.borrow()
                     .as_ref()
-                    .is_some_and(|(id, dur)| id == &track && *dur > 0 && t.position_ms > 0 && t.position_ms >= dur - END_GUARD_MS.min(*dur / 2))
+                    .is_some_and(|(id, dur)| id == track && *dur > 0 && t.position_ms > 0 && t.position_ms >= dur - END_GUARD_MS.min(*dur / 2))
             })
         {
             return;
@@ -1539,17 +1541,17 @@ fn guest_tick() {
         LAST_PAUSED_SEEK.with(RefCell::take);
         let started = LOADS.with(|l| {
             let mut l = l.borrow_mut();
-            l.begin_while(&track, Instant::now(), ps.loading).then(|| l.attempt())
+            l.begin_while(track, Instant::now(), ps.loading).then(|| l.attempt())
         });
         if let Some(attempt) = started {
-            load_host_track(track, attempt);
+            load_host_track(track.to_owned(), attempt);
         }
         return;
     }
     ENDED_TRACK.with(RefCell::take);
     LOADS.with(|l| l.borrow_mut().loaded());
     let duration_ms = Some(ms(ps.duration)).filter(|&d| d > 0);
-    let step = START.with(|s| s.borrow_mut().step(&track, t.position_ms, duration_ms, t.playing, !ps.loading, !ps.loading && !ps.buffering, Instant::now()));
+    let step = START.with(|s| s.borrow_mut().step(track, t.position_ms, duration_ms, t.playing, !ps.loading, !ps.loading && !ps.buffering, Instant::now()));
     if step != StartStep::Wait {
         cancel_start_timer();
     }
@@ -1606,9 +1608,9 @@ fn guest_tick() {
     }
     let Some(actual) = actual else { return };
     if !t.playing {
-        let already_sought = LAST_PAUSED_SEEK.with(|s| s.borrow().as_ref().is_some_and(|(id, pos)| id == &track && (pos - t.position_ms).abs() <= SEEK_MS));
+        let already_sought = LAST_PAUSED_SEEK.with(|s| s.borrow().as_ref().is_some_and(|(id, pos)| id == track && (pos - t.position_ms).abs() <= SEEK_MS));
         if !already_sought && paused_needs_seek(t.position_ms, actual) && player::seek_to_position(Duration::from_millis(u64::try_from(t.position_ms.max(0)).unwrap_or(0)), true) {
-            LAST_PAUSED_SEEK.with(|s| *s.borrow_mut() = Some((track, t.position_ms)));
+            LAST_PAUSED_SEEK.with(|s| *s.borrow_mut() = Some((track.to_owned(), t.position_ms)));
         }
         return;
     }

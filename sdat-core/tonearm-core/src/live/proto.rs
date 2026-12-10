@@ -93,6 +93,13 @@ pub const FEATURE_PLAY_NEXT: &str = "play_next";
 /// guests have it ready. Guests send `Ready` only to hosts advertising it.
 pub const FEATURE_READY: &str = "ready";
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadyTarget {
+    pub item_id: Option<String>,
+    pub track_id: String,
+    pub position_ms: i64,
+}
+
 #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde skip_serializing_if signature")]
 fn is_false(b: &bool) -> bool {
     !*b
@@ -102,7 +109,14 @@ fn is_false(b: &bool) -> bool {
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Msg {
     // guest -> host
-    Hello { proto: u32, secret: String, name: String },
+    Hello {
+        proto: u32,
+        secret: String,
+        name: String,
+        /// This guest reports readiness, even if it has nothing prepared yet.
+        #[serde(default, skip_serializing_if = "is_false")]
+        reports_ready: bool,
+    },
     Ping { id: u64, t0: i64 },
     /// Guest has queue `have`; host answers with `Ops` or `Snapshot`.
     Resync { have: u64 },
@@ -118,12 +132,13 @@ pub enum Msg {
         next: bool,
     },
     Bye,
-    /// Tracks this guest can start right away (loaded in its player or
-    /// cached on disk), at most [`super::session::MAX_READY_TRACKS`]. Sent
-    /// whenever the set changes and after every `Welcome`; a host waits only
-    /// for guests that sent one since their last `Hello`. Older hosts decode
-    /// it as [`Msg::Unknown`].
-    Ready { track_ids: Vec<String> },
+    Ready {
+        /// Track IDs for older hosts. Older guests can include cached tracks.
+        track_ids: Vec<String>,
+        /// The paused target the player has prepared, for guests that opted in at `Hello`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<ReadyTarget>,
+    },
     // host -> guest
     Welcome {
         proto: u32,
@@ -269,10 +284,17 @@ mod tests {
 
     #[test]
     fn ready_round_trip_and_compat() {
-        let m = Msg::Ready { track_ids: vec!["1".into(), "2".into()] };
+        let legacy = br#"{"t":"hello","proto":1,"secret":"s","name":"G"}"#;
+        assert!(matches!(decode(legacy).expect("legacy hello"), Msg::Hello { reports_ready: false, .. }));
+        let hello = Msg::Hello { proto: 1, secret: "s".into(), name: "G".into(), reports_ready: true };
+        assert_eq!(decode(&encode(&hello).expect("hello")[4..]).expect("hello"), hello);
+        let m = Msg::Ready { track_ids: vec!["1".into(), "2".into()], target: None };
         let f = encode(&m).expect("test");
         assert_eq!(serde_json::to_value(&m).expect("test"), serde_json::json!({"t":"ready","track_ids":["1","2"]}));
         assert_eq!(decode(&f[4..]).expect("test"), m);
+        let target = ReadyTarget { item_id: Some("i".into()), track_id: "1".into(), position_ms: 0 };
+        let scoped = Msg::Ready { track_ids: vec!["1".into()], target: Some(target) };
+        assert_eq!(decode(&encode(&scoped).expect("test")[4..]).expect("test"), scoped);
         // An older host, whose `Msg` has no `Ready`, decodes it as unknown.
         #[derive(serde::Deserialize, Debug, PartialEq)]
         #[serde(tag = "t", rename_all = "snake_case")]

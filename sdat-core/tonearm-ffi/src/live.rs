@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use tonearm_core::live::drift::Correction;
 use tonearm_core::live::net::{self, LiveEvent, LiveListener, NetConfig};
-use tonearm_core::live::proto::{EndReason, GuestCommand, RejectReason};
+use tonearm_core::live::proto::{EndReason, GuestCommand, ReadyTarget, RejectReason};
 use tonearm_core::live::session::{GuestEvent, LinkState, Refusal};
 
 use crate::FfiError;
@@ -263,9 +263,9 @@ impl LiveHost {
     pub fn set_playback(&self, item_id: Option<String>, track_id: Option<String>, position_ms: i64, playing: bool) {
         self.0.set_playback(item_id, track_id, position_ms, playing);
     }
-    /// Whether a new track waits for the guests to have it ready (a few
-    /// seconds at most): keep the player paused while it does, and resume
-    /// once it is `false`. Meanwhile keep calling `set_playback` with
+    /// Whether a new track is waiting for reachable guests to be ready.
+    /// Keep the player paused while it waits and resume once it is `false`.
+    /// Meanwhile keep calling `set_playback` with
     /// `playing: true`; `playing: false` (the user paused) ends the wait.
     pub fn playback_held(&self) -> bool {
         self.0.playback_held()
@@ -425,12 +425,12 @@ impl LiveGuest {
     pub fn host_supports_seek(&self) -> bool {
         self.0.host_supports_seek()
     }
-    /// Tracks this device can start right away: the one loaded in the player
-    /// and ready to play, and upcoming ones cached on disk (at most 8 are
-    /// kept). The host waits briefly for them before starting a new track.
-    /// Cheap to call on every tick; only changes are sent.
-    pub fn set_ready_tracks(&self, track_ids: Vec<String>) {
-        self.0.set_ready_tracks(track_ids);
+    /// Reports the paused target the player has prepared, or `None` while loading.
+    pub fn set_ready_target(&self, target: Option<LiveTarget>) {
+        let target = target.filter(|t| !t.playing).and_then(|t| {
+            Some(ReadyTarget { item_id: t.item_id, track_id: t.track_id?, position_ms: t.position_ms })
+        });
+        self.0.set_ready_target(target);
     }
     /// Asks the host to play these tracks next.
     pub fn send_play_next(&self, track_ids: Vec<String>) -> LiveSendOutcome {

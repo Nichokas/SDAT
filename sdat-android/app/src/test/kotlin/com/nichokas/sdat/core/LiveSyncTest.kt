@@ -68,6 +68,8 @@ private class FakeHost : LiveHostInterface {
 private class FakeGuest : LiveGuestInterface {
     var target: LiveTarget? = null
     var answer: LiveCorrection = LiveCorrection.None
+    var reportedTarget: LiveTarget? = null
+        private set
     val targetLatencies = mutableListOf<Long>()
     val measured = mutableListOf<Pair<Long, Long>>()
 
@@ -95,7 +97,7 @@ private class FakeGuest : LiveGuestInterface {
     override fun sendPlayNext(trackIds: List<String>) = LiveSendOutcome.SENT
     override fun setControlObserver(observer: LiveControlObserver?) = Unit
     override fun setSeekOnly(on: Boolean) = Unit
-    override fun setReadyTracks(trackIds: List<String>) = Unit
+    override fun setReadyTarget(target: LiveTarget?) { reportedTarget = target }
 }
 
 private class FakeFollower : LiveFollower {
@@ -103,6 +105,7 @@ private class FakeFollower : LiveFollower {
     override var isPlaying = true
     override var loading = false
     override var liveHasItem = true
+    override var liveReady = true
     override var liveEnded = false
     override var liveDurationMs = 200_000L
     override var liveSeeking = false
@@ -315,6 +318,27 @@ class GuestFollowerTest {
         player.livePositionMs = 40_000
         follower.tick()
         assertEquals(listOf("seekTo 42000"), player.calls)
+    }
+
+    @Test fun aRepeatedTrackIsReadyOnlyAfterItIsPreparedAtTheNewPosition() {
+        player.isPlaying = false
+        player.livePositionMs = 42_000
+        guest.target = LiveTarget("repeated-item", "a", 0, false)
+        follower.tick()
+        assertNull(guest.reportedTarget)
+
+        player.livePositionMs = 0
+        player.liveReady = false
+        follower.tick()
+        assertNull(guest.reportedTarget)
+
+        player.liveReady = true
+        follower.tick()
+        assertEquals(LiveTarget("repeated-item", "a", 0, false), guest.reportedTarget)
+
+        guest.target = LiveTarget("repeated-item", "a", 0, true)
+        follower.tick()
+        assertNull(guest.reportedTarget)
     }
 
     @Test fun aHostResumeResumesHere() {

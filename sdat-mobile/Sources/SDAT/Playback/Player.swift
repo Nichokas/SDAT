@@ -453,6 +453,11 @@ final class Player: LivePlaybackPort {
     var liveHasItem: Bool { liveEngine.liveHasItem }
     var liveHostPosition: Double { liveEngine.liveHostPosition }
     var liveItem: (any LivePlaybackItem)? { playbackItem }
+    var liveReady: Bool {
+        guard let item = playbackItem, item.status == .readyToPlay,
+              !loading, !seeking, !liveEngine.liveSeeking, !liveEngine.systemPaused else { return false }
+        return origin != .network || !item.isPlaybackBufferEmpty
+    }
     var isAdvancing: Bool { avPlayer.timeControlStatus == .playing }
     var needsLiveLoad: Bool { needsStart }
     // A guest can reload after a media reset only when Play lifts the local system pause.

@@ -256,7 +256,10 @@ final class LiveEngine {
     /// leaving the player paused.
     private func startInSync() async -> Bool {
         guard let item = port.liveItem, let host = liveTarget?(), host.playing else { return false }
-        let isDue = port.scheduleLiveStart(after: livePosition - host.secs)
+        let pos = livePosition
+        let delay = pos - host.secs
+        // A start scheduled in the past skips audio, including the beginning of a freshly prepared track.
+        let isDue = port.scheduleLiveStart(after: pos <= 0 ? max(0, delay) : delay)
         // Polled, not slept: callers block `Live.guestTick` meanwhile, so a
         // host or system pause, or a cancelled start, has to revoke the
         // scheduled rate here, also one that arrived during the last sleep

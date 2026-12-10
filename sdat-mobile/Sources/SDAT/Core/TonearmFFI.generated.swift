@@ -2970,12 +2970,9 @@ public protocol LiveGuestProtocol: AnyObject, Sendable {
     func setControlObserver(observer: LiveControlObserver?) 
     
     /**
-     * Tracks this device can start right away: the one loaded in the player
-     * and ready to play, and upcoming ones cached on disk (at most 8 are
-     * kept). The host waits briefly for them before starting a new track.
-     * Cheap to call on every tick; only changes are sent.
+     * Reports the paused target the player has prepared, or `None` while loading.
      */
-    func setReadyTracks(trackIds: [String]) 
+    func setReadyTarget(target: LiveTarget?)
     
     /**
      * No effect any more: the drift policy never changes the rate. Kept for
@@ -3225,16 +3222,13 @@ open func setControlObserver(observer: LiveControlObserver?)  {try! rustCall() {
 }
     
     /**
-     * Tracks this device can start right away: the one loaded in the player
-     * and ready to play, and upcoming ones cached on disk (at most 8 are
-     * kept). The host waits briefly for them before starting a new track.
-     * Cheap to call on every tick; only changes are sent.
+     * Reports the paused target the player has prepared, or `None` while loading.
      */
-open func setReadyTracks(trackIds: [String])  {try! rustCall() {
+open func setReadyTarget(target: LiveTarget?)  {try! rustCall() {
         uniffiCallStatus in
-    uniffi_tonearm_ffi_fn_method_liveguest_set_ready_tracks(
+    uniffi_tonearm_ffi_fn_method_liveguest_set_ready_target(
             self.uniffiCloneHandle(),
-        FfiConverterSequenceString.lower(trackIds),uniffiCallStatus
+        FfiConverterOptionTypeLiveTarget.lower(target),uniffiCallStatus
     )
 }
 }
@@ -3365,9 +3359,9 @@ public protocol LiveHostProtocol: AnyObject, Sendable {
     func playNextOffset(trackIds: [String])  -> UInt32
     
     /**
-     * Whether a new track waits for the guests to have it ready (a few
-     * seconds at most): keep the player paused while it does, and resume
-     * once it is `false`. Meanwhile keep calling `set_playback` with
+     * Whether a new track is waiting for reachable guests to be ready.
+     * Keep the player paused while it waits and resume once it is `false`.
+     * Meanwhile keep calling `set_playback` with
      * `playing: true`; `playing: false` (the user paused) ends the wait.
      */
     func playbackHeld()  -> Bool
@@ -3568,9 +3562,9 @@ open func playNextOffset(trackIds: [String]) -> UInt32  {
 }
     
     /**
-     * Whether a new track waits for the guests to have it ready (a few
-     * seconds at most): keep the player paused while it does, and resume
-     * once it is `false`. Meanwhile keep calling `set_playback` with
+     * Whether a new track is waiting for reachable guests to be ready.
+     * Keep the player paused while it waits and resume once it is `false`.
+     * Meanwhile keep calling `set_playback` with
      * `playing: true`; `playing: false` (the user paused) ends the wait.
      */
 open func playbackHeld() -> Bool  {
@@ -16548,7 +16542,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_method_liveguest_set_control_observer() != 13492) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_method_liveguest_set_ready_tracks() != 10625) {
+    if (uniffi_tonearm_ffi_checksum_method_liveguest_set_ready_target() != 8966) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_liveguest_set_seek_only() != 26510) {
@@ -16584,7 +16578,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_method_livehost_play_next_offset() != 29675) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_method_livehost_playback_held() != 1268) {
+    if (uniffi_tonearm_ffi_checksum_method_livehost_playback_held() != 61237) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_livehost_set_control_observer() != 1340) {

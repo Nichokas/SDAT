@@ -1454,5 +1454,16 @@ pub fn position() -> Option<Duration> {
     playbin().and_then(|p| statemachine::Playbin::query_position(&*p))
 }
 
+/// The position the paused pipeline has finished preparing, including after a seek.
+pub fn prerolled_position() -> Option<Duration> {
+    let p = playbin()?;
+    let (result, current, pending) = p.element.state(gst::ClockTime::ZERO);
+    if result == Ok(gst::StateChangeSuccess::Success) && current == gst::State::Paused && pending == gst::State::VoidPending {
+        statemachine::Playbin::query_position(&*p)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests;

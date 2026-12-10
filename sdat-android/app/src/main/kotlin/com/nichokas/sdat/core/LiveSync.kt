@@ -10,6 +10,7 @@ import uniffi.tonearm_ffi.LiveEnd
 import uniffi.tonearm_ffi.LiveGuestInterface
 import uniffi.tonearm_ffi.LiveHostInterface
 import uniffi.tonearm_ffi.LivePath
+import uniffi.tonearm_ffi.LiveTarget
 import uniffi.tonearm_ffi.LiveUpdate
 import uniffi.tonearm_ffi.Track
 
@@ -78,6 +79,8 @@ interface LiveFollower {
     val loading: Boolean
     /** False once the local copy of the track ended, so the host's next anchor reloads it even for the same song. */
     val liveHasItem: Boolean
+    /** The current item is prepared and can play from its present position. */
+    val liveReady: Boolean
     /** True when the local copy ended naturally (as opposed to never loaded or errored). */
     val liveEnded: Boolean get() = false
     /** Known duration (ms) of the current track, or <= 0 when unknown. */
@@ -223,7 +226,16 @@ internal class GuestFollower(
     fun tick() {
         logDiagnostics()
         val lat = latencyMs()
-        val t = guest.target(lat) ?: return
+        val target = guest.target(lat)
+        if (target != null) follow(target, lat)
+        val ready = target?.takeIf {
+            !it.playing && it.trackId != null && it.trackId == player.currentId && !player.isPlaying && player.liveReady &&
+                abs(player.livePositionMs - it.positionMs) <= PAUSED_SEEK_MS
+        }
+        guest.setReadyTarget(target = ready)
+    }
+
+    private fun follow(t: LiveTarget, lat: Long) {
         val trackId = t.trackId ?: run {
             if (player.isPlaying) player.pause()
             return

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::super::clock::{ClockSync, Sample};
 use super::super::drift::{Correction, DriftController, HOST_JUMP_MS};
-use super::super::proto::{Anchor, EndReason, FEATURE_PLAY_NEXT, FEATURE_READY, FEATURE_SEEK, GuestCommand, Msg, RejectReason};
+use super::super::proto::{Anchor, EndReason, FEATURE_PLAY_NEXT, FEATURE_READY, FEATURE_SEEK, GuestCommand, Msg, ReadyTarget, RejectReason};
 use super::super::queue::{GuestApply, GuestQueue, QueueItem};
 use super::super::{GUEST_RETRY_NS, HOST_QUIET_NS, JOIN_TIMEOUT_NS, MAX_QUEUE, PROTO_VERSION};
 use super::{
@@ -133,10 +133,8 @@ pub struct GuestSession {
     host_seek: bool,
     /// The host advertised [`FEATURE_READY`].
     host_ready: bool,
-    /// Tracks the app can start right away; `None` until it reports them.
-    ready_tracks: Option<Vec<String>>,
-    /// What the host last got in a [`Msg::Ready`] on this connection.
-    ready_sent: Option<Vec<String>>,
+    ready: Option<Msg>,
+    ready_sent: Option<Msg>,
     /// Known track durations (ms), supplied by the client for offline
     /// dead-reckoning through the shared queue when the host goes unreachable.
     track_durations_ms: HashMap<String, i64>,
@@ -177,7 +175,7 @@ impl GuestSession {
             host_play_next: false,
             host_seek: false,
             host_ready: false,
-            ready_tracks: None,
+            ready: None,
             ready_sent: None,
             track_durations_ms: HashMap::new(),
             clock_unchecked: false,
@@ -307,12 +305,11 @@ impl GuestSession {
         Ok(Msg::Command { cmd, next: self.host_play_next })
     }
 
-    /// Reports the tracks the player can start right away: the one loaded
-    /// and ready to play, and upcoming ones cached on disk. A host with
-    /// [`FEATURE_READY`] waits (briefly) for them before starting a new
-    /// track. Returns the message to send when the host's copy is stale.
-    pub fn set_ready_tracks(&mut self, track_ids: Vec<String>) -> Option<Msg> {
-        self.ready_tracks = Some(ready_set(track_ids));
+    /// Reports the paused target the player has prepared. Call with `None`
+    /// before `Hello` to opt into the wait before the player is ready.
+    pub fn set_ready_target(&mut self, target: Option<ReadyTarget>) -> Option<Msg> {
+        let track_ids = ready_set(target.iter().map(|t| t.track_id.clone()));
+        self.ready = Some(Msg::Ready { track_ids, target });
         self.ready_msg()
     }
 
@@ -323,12 +320,12 @@ impl GuestSession {
 
     fn ready_msg(&mut self) -> Option<Msg> {
         let rejoining = self.hello_sent_ns.is_some();
-        if self.phase != GuestPhase::Joined || rejoining || !self.host_ready || self.ready_sent == self.ready_tracks {
+        if self.phase != GuestPhase::Joined || rejoining || !self.host_ready || self.ready_sent == self.ready {
             return None;
         }
-        let tracks = self.ready_tracks.clone()?;
-        self.ready_sent = Some(tracks.clone());
-        Some(Msg::Ready { track_ids: tracks })
+        let msg = self.ready.clone()?;
+        self.ready_sent = Some(msg.clone());
+        Some(msg)
     }
 
     fn set_features(&mut self, features: &[String]) {
@@ -345,7 +342,7 @@ impl GuestSession {
     }
 
     pub fn hello(&self) -> Msg {
-        Msg::Hello { proto: PROTO_VERSION, secret: self.secret.clone(), name: self.name.clone() }
+        Msg::Hello { proto: PROTO_VERSION, secret: self.secret.clone(), name: self.name.clone(), reports_ready: self.ready.is_some() }
     }
 
     /// New connection to the same host (network change, app resumed): the
@@ -518,9 +515,10 @@ impl GuestSession {
                 }
                 self.set_control(guest_control, &mut ev);
                 self.set_features(&features);
-                // The host forgets ready tracks with every new connection.
-                self.ready_sent = None;
-                out.extend(self.ready_msg());
+                if joining && self.ready.is_some() {
+                    self.ready_sent = None;
+                    out.extend(self.set_ready_target(None));
+                }
                 if joining {
                     ev.insert(0, GuestEvent::Joined { host_name });
                 }
