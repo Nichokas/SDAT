@@ -453,6 +453,15 @@ impl LiveHost {
         Ok(ids)
     }
 
+    /// See [`HostSession::replace_queue_after_edit`].
+    pub fn replace_queue_after_edit(&self, track_ids: Vec<String>, edit: &GuestCommand) -> Result<Vec<String>, NetError> {
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let (outs, ids) = s.replace_queue_after_edit(track_ids, edit).map_err(net)?;
+        route(&self.peers, outs);
+        drop(s);
+        Ok(ids)
+    }
+
     /// See [`HostSession::replace_queue_entries`].
     pub fn replace_queue_entries(&self, entries: Vec<QueueItem>) -> Result<(), NetError> {
         let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -857,6 +866,11 @@ impl LiveGuest {
     /// Whether the host applies [`GuestCommand::Seek`].
     pub fn host_supports_seek(&self) -> bool {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).host_supports_seek()
+    }
+
+    /// Whether the host applies [`GuestCommand::Move`] and [`GuestCommand::Remove`].
+    pub fn host_supports_queue_edit(&self) -> bool {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).host_supports_queue_edit()
     }
 
     /// See [`GuestSession::set_ready_target`]. Without a stream readiness is

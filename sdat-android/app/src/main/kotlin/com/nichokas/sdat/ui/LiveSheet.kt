@@ -95,7 +95,7 @@ private fun LiveContent() {
             GroupedList {
                 ListRow("Allow guests to control playback", showTopSeparator = false, trailing = { Switch(Live.guestControl, Live::allowGuestControl) })
             }
-            GroupedFooter("Play, pause, skip and add songs to the queue.")
+            GroupedFooter("Play, pause, skip, and add, reorder and remove songs in the queue.")
             SectionTitle("Listening (${Live.guests.size})")
             GroupedList {
                 if (Live.guests.isEmpty()) ListRow("Nobody yet", titleColor = colors.secondaryContent, showTopSeparator = false)
@@ -109,7 +109,11 @@ private fun LiveContent() {
             GroupedList {
                 ListRow("Host", detail = Live.hostName, showTopSeparator = false)
                 Text(
-                    if (Live.guestControl) "The host lets you play, pause, skip and add songs." else "The host controls playback.",
+                    when {
+                        Live.canEditSharedQueue -> "The host lets you play, pause, skip, and add, reorder and remove songs."
+                        Live.guestControl -> "The host lets you play, pause, skip and add songs."
+                        else -> "The host controls playback."
+                    },
                     style = SdatType.footnote,
                     color = colors.secondaryContent,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),

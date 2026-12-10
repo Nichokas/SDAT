@@ -335,6 +335,19 @@ final class Player: LivePlaybackPort {
         invalidatePreload()
     }
 
+    /// Inserts `track` into the base queue `offset` entries after the current
+    /// one; in the unshuffled order it follows the same track it follows now.
+    func insertBaseUpNext(_ track: Track, at offset: Int) {
+        defer { persist() }
+        guard let i = index else { return }
+        let at = min(i + 1 + max(offset, 0), queue.count)
+        let entry = QueueEntry(track: track)
+        let previous = queue[safe: at - 1]?.id
+        queue.insert(entry, at: at)
+        original.insert(entry, at: original.firstIndex { $0.id == previous }.map { $0 + 1 } ?? original.count)
+        invalidatePreload()
+    }
+
     func removeUpNext(at offsets: IndexSet) {
         if Live.shared.refusesOffline() { return }
         defer { persist() }

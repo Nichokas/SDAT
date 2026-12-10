@@ -2930,6 +2930,11 @@ public protocol LiveGuestProtocol: AnyObject, Sendable {
     func hostSupportsPlayNext()  -> Bool
     
     /**
+     * Whether the host applies `LiveCommand::Move` and `Remove` (older hosts ignore them).
+     */
+    func hostSupportsQueueEdit()  -> Bool
+    
+    /**
      * Whether the host applies `LiveCommand::Seek` (older hosts ignore it).
      */
     func hostSupportsSeek()  -> Bool
@@ -3120,6 +3125,18 @@ open func hostSupportsPlayNext() -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_tonearm_ffi_fn_method_liveguest_host_supports_play_next(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Whether the host applies `LiveCommand::Move` and `Remove` (older hosts ignore them).
+     */
+open func hostSupportsQueueEdit() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_method_liveguest_host_supports_queue_edit(
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
@@ -3373,7 +3390,7 @@ public protocol LiveHostProtocol: AnyObject, Sendable {
     func setControlObserver(observer: LiveControlObserver?) 
     
     /**
-     * Lets guests play/pause, skip and add tracks (off by default).
+     * Lets guests play/pause, skip, add, reorder and remove tracks (off by default).
      */
     func setGuestControl(allowed: Bool) 
     
@@ -3392,6 +3409,11 @@ public protocol LiveHostProtocol: AnyObject, Sendable {
      * Replaces the shared queue (max 500); returns one entry id per track.
      */
     func setQueue(trackIds: [String]) throws  -> [String]
+    
+    /**
+     * Publishes the shared queue after the player applied a guest move or removal.
+     */
+    func setQueueAfterEdit(trackIds: [String], edit: LiveCommand) throws  -> [String]
     
     /**
      * Replaces the shared queue from the app's whole queue with the app's
@@ -3595,7 +3617,7 @@ open func setControlObserver(observer: LiveControlObserver?)  {try! rustCall() {
 }
     
     /**
-     * Lets guests play/pause, skip and add tracks (off by default).
+     * Lets guests play/pause, skip, add, reorder and remove tracks (off by default).
      */
 open func setGuestControl(allowed: Bool)  {try! rustCall() {
         uniffiCallStatus in
@@ -3643,6 +3665,20 @@ open func setQueue(trackIds: [String])throws  -> [String]  {
     uniffi_tonearm_ffi_fn_method_livehost_set_queue(
             self.uniffiCloneHandle(),
         FfiConverterSequenceString.lower(trackIds),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Publishes the shared queue after the player applied a guest move or removal.
+     */
+open func setQueueAfterEdit(trackIds: [String], edit: LiveCommand)throws  -> [String]  {
+    return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_method_livehost_set_queue_after_edit(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(trackIds),
+        FfiConverterTypeLiveCommand_lower(edit),uniffiCallStatus
     )
 })
 }
@@ -11623,6 +11659,19 @@ public enum LiveCommand: Equatable, Hashable {
      */
     case seek(positionMs: Int64
     )
+    /**
+     * Move a shared queue entry right after `after` (`None`: the front).
+     * Entries are the `item_id`s of the shared queue. The host checked
+     * that both are in the queue it last published and that `item_id` is
+     * not the playing entry.
+     */
+    case move(itemId: String, after: String?
+    )
+    /**
+     * Take a shared queue entry out (never the playing one).
+     */
+    case remove(itemId: String
+    )
 
 
 
@@ -11656,6 +11705,12 @@ public struct FfiConverterTypeLiveCommand: FfiConverterRustBuffer {
         case 5: return .seek(positionMs: try FfiConverterInt64.read(from: &buf)
         )
         
+        case 6: return .move(itemId: try FfiConverterString.read(from: &buf), after: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 7: return .remove(itemId: try FfiConverterString.read(from: &buf)
+        )
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -11684,6 +11739,17 @@ public struct FfiConverterTypeLiveCommand: FfiConverterRustBuffer {
         case let .seek(positionMs):
             writeInt(&buf, Int32(5))
             FfiConverterInt64.write(positionMs, into: &buf)
+            
+        
+        case let .move(itemId,after):
+            writeInt(&buf, Int32(6))
+            FfiConverterString.write(itemId, into: &buf)
+            FfiConverterOptionString.write(after, into: &buf)
+            
+        
+        case let .remove(itemId):
+            writeInt(&buf, Int32(7))
+            FfiConverterString.write(itemId, into: &buf)
             
         }
     }
@@ -16563,6 +16629,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_method_liveguest_host_supports_play_next() != 7492) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_tonearm_ffi_checksum_method_liveguest_host_supports_queue_edit() != 11199) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_tonearm_ffi_checksum_method_liveguest_host_supports_seek() != 28248) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -16629,7 +16698,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_method_livehost_set_control_observer() != 1340) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_method_livehost_set_guest_control() != 3579) {
+    if (uniffi_tonearm_ffi_checksum_method_livehost_set_guest_control() != 36658) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_livehost_set_play_next_observer() != 44169) {
@@ -16639,6 +16708,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_livehost_set_queue() != 50067) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_method_livehost_set_queue_after_edit() != 60566) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_livehost_set_queue_entries() != 20825) {

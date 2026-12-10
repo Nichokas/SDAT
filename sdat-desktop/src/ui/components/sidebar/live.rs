@@ -169,11 +169,11 @@ fn hosting(url: &str, guests: &[String]) -> Vec<gtk::Widget> {
     ]
 }
 
-/// Host toggle: guests may play/pause, skip and add tracks. Off by default.
+/// Host toggle: guests may play/pause, skip, and add, reorder or remove tracks. Off by default.
 fn guest_control_row() -> adw::SwitchRow {
     let row = adw::SwitchRow::new();
     row.set_title(&tr("Allow guests to control playback"));
-    row.set_subtitle(&tr("Play, pause, skip and add songs to the queue"));
+    row.set_subtitle(&tr("Play, pause, skip, and add, reorder or remove songs in the queue"));
     row.set_active(live::guest_control().get());
     row.connect_active_notify(|r| live::set_allow_guest_control(r.is_active()));
     row
@@ -196,8 +196,10 @@ fn content(p: &Phase) -> gtk::Widget {
         }
         Phase::Hosting { url, guests } => children.extend(hosting(url, guests)),
         Phase::Listening { .. } | Phase::Reconnecting { .. } => {
-            let note = if live::guest_control().get() {
-                tr("The host lets you play, pause, skip and add songs. Music plays through your own TIDAL account.")
+            let note = if live::can_edit_shared_queue() {
+                tr("The host lets you play, pause, skip, and add, reorder or remove songs. Music plays through your own TIDAL account.")
+            } else if live::guest_control().get() {
+                tr("The host lets you play, pause, skip, and add songs. Music plays through your own TIDAL account.")
             } else {
                 tr("The host controls playback. Music plays through your own TIDAL account.")
             };

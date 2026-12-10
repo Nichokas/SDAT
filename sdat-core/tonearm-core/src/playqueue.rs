@@ -212,10 +212,45 @@ impl DurableQueue {
     }
 
     pub fn take_for_gapless(&self) -> Option<HistoryEntry> {
-        let index = self.take_head()?;
+        self.take_upcoming(0)
+    }
+
+    /// Takes an upcoming row while keeping its occurrence in the repeat source.
+    pub fn take_upcoming(&self, at: usize) -> Option<HistoryEntry> {
+        let index = {
+            let mut upcoming = self.upcoming.borrow_mut();
+            if at >= upcoming.len() {
+                return None;
+            }
+            upcoming.remove(at)
+        };
         let entry = self.history_entry(index);
         self.publish();
         Some(entry)
+    }
+
+    /// Returns a user-queued row to the base queue, at its final upcoming index.
+    pub fn insert_upcoming(&self, at: usize, entry: HistoryEntry) {
+        let index = {
+            let mut source = self.source.borrow_mut();
+            if let Some(index) = entry.occurrence.as_ref().and_then(|occurrence| {
+                source.iter().position(|track| Rc::as_ptr(track) == occurrence.as_ptr())
+            }) {
+                self.taken.borrow_mut().retain(|track| !Rc::ptr_eq(track, &source[index]));
+                index
+            } else {
+                let index = source.len();
+                source.push(Rc::new(entry.track));
+                index
+            }
+        };
+        {
+            let mut upcoming = self.upcoming.borrow_mut();
+            upcoming.retain(|&i| i != index);
+            let at = at.min(upcoming.len());
+            upcoming.insert(at, index);
+        }
+        self.publish();
     }
 
     fn history_entry(&self, index: usize) -> HistoryEntry {
@@ -247,20 +282,32 @@ impl DurableQueue {
     }
 
     pub fn remove_at(&self, i: usize) -> Result<()> {
+        let Some(index) = self.upcoming.borrow().get(i).copied() else { bail!("track not found") };
+        self.remove_source_at(index);
+        Ok(())
+    }
+
+    /// Removes a source occurrence even while it is queued outside the base queue.
+    pub fn remove_occurrence(&self, occurrence: &Weak<Track>) {
+        let index = self.source.borrow().iter().position(|track| Rc::as_ptr(track) == occurrence.as_ptr());
+        if let Some(index) = index {
+            self.remove_source_at(index);
+        }
+    }
+
+    fn remove_source_at(&self, removed: usize) {
+        let entry = self.source.borrow_mut().remove(removed);
+        self.taken.borrow_mut().retain(|t| !Rc::ptr_eq(t, &entry));
         {
             let mut upcoming = self.upcoming.borrow_mut();
-            if i >= upcoming.len() { bail!("track not found"); }
-            let removed = upcoming.remove(i);
-            let entry = self.source.borrow_mut().remove(removed);
-            self.taken.borrow_mut().retain(|t| !Rc::ptr_eq(t, &entry));
+            upcoming.retain(|&i| i != removed);
             for index in upcoming.iter_mut() {
                 *index -= usize::from(*index > removed);
             }
-            self.last_taken.set(self.last_taken.get().filter(|&index| index != removed)
-                .map(|index| index - usize::from(index > removed)));
         }
+        self.last_taken.set(self.last_taken.get().filter(|&index| index != removed)
+            .map(|index| index - usize::from(index > removed)));
         self.publish();
-        Ok(())
     }
 
     /// Restores source order for upcoming entries that have yet to be taken.
@@ -422,12 +469,11 @@ impl UserQueue {
         Some(self.edit(|rows| rows.remove(0)))
     }
 
-    pub fn remove_at(&self, i: usize) -> Result<()> {
+    pub fn remove_at(&self, i: usize) -> Result<HistoryEntry> {
         if i >= self.rows.borrow().len() {
             bail!("track not found");
         }
-        self.edit(|rows| rows.remove(i));
-        Ok(())
+        Ok(self.edit(|rows| rows.remove(i)))
     }
 
     pub fn skip(&self, n: usize) -> Result<Vec<HistoryEntry>> {

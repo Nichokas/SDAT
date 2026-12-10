@@ -33,6 +33,7 @@ private fun track(id: String) = Track(id, "Song $id", "", 200u, false, true, emp
 private class FakeHost : LiveHostInterface {
     override fun startHeldPlayback() = Unit
     val queues = mutableListOf<List<String>>()
+    val queueEdits = mutableListOf<LiveCommand>()
     val anchors = mutableListOf<Anchor>()
     var failQueue = false
     var held = false
@@ -43,6 +44,11 @@ private class FakeHost : LiveHostInterface {
         if (failQueue) throw FfiException.Network("down")
         queues += trackIds
         return trackIds.map { "item-$it" }
+    }
+
+    override fun setQueueAfterEdit(trackIds: List<String>, edit: LiveCommand): List<String> {
+        queueEdits += edit
+        return setQueue(trackIds)
     }
 
     override fun setPlayback(itemId: String?, trackId: String?, positionMs: Long, playing: Boolean) {
@@ -89,6 +95,7 @@ private class FakeGuest : LiveGuestInterface {
     override fun hostName() = "Host"
     override fun hostSupportsPlayNext() = true
     override fun hostSupportsSeek() = true
+    override fun hostSupportsQueueEdit() = true
     override fun leave() = Unit
     override fun networkChange() = Unit
     override fun queue() = emptyList<LiveQueueEntry>()
@@ -166,6 +173,31 @@ class HostPublisherTest {
         assertEquals(FakeHost.Anchor("item-b", "b", 1_000, true), host.anchors.last())
     }
 
+    @Test fun aGuestMoveOfIdenticalTracksIsPublished() {
+        val queue = listOf("a", "b", "b")
+        publish(0, 0, queue = queue)
+        val edit = LiveCommand.Move("first-b", "second-b")
+        publisher.publish("a", queue, true, 0, queueEdit = edit)
+        assertEquals(listOf(edit), host.queueEdits)
+        assertEquals(listOf(queue, queue), host.queues)
+    }
+
+    @Test fun aGuestEditIsPublishedBeforeAnyQueueSaveCallback() {
+        val before = listOf("a", "b", "c", "d")
+        val after = listOf("a", "c", "d", "b")
+        publish(0, 0, queue = before)
+        assertTrue(publisher.applyQueueEdit {
+            publish(1_000, 1_000, queue = after)
+            true
+        })
+        assertEquals(listOf(before), host.queues)
+
+        val edit = LiveCommand.Move("item-b", "item-d")
+        publisher.publish("a", after, true, 1_000, queueEdit = edit)
+        assertEquals(listOf(before, after), host.queues)
+        assertEquals(listOf(edit), host.queueEdits)
+    }
+
     @Test fun nothingPlayingAnchorsNoItem() {
         publish(0, 0, playing = false, queue = emptyList())
         assertEquals(FakeHost.Anchor(null, null, 0, false), host.anchors.single())
@@ -236,6 +268,71 @@ class HostPublisherTest {
         publish(500, 500)
         assertEquals(1, host.queues.size)
         assertEquals("item-a", host.anchors.last().itemId)
+    }
+
+    @Test fun publishedItemsFollowTheQueueOnlyWhileItWasSent() {
+        publish(0, 0)
+        assertEquals(listOf("item-a", "item-b"), publisher.publishedItems)
+        host.failQueue = true
+        publish(500, 500, queue = listOf("a", "b", "c"))
+        assertNull(publisher.publishedItems)
+        publish(1_000, 1_000)
+        assertEquals(listOf("item-a", "item-b"), publisher.publishedItems)
+    }
+}
+
+class SharedQueueEditTest {
+    // Playing p, user queue u1 u2, up next n1 n2.
+    private val ids = listOf("p", "u1", "u2", "n1", "n2")
+    private fun user(i: Int) = QueueSpot(QueueSection.User, i)
+    private fun upNext(i: Int) = QueueSpot(QueueSection.UpNext, i)
+    private fun move(id: String, after: String?) = sharedMove(ids, 2, id, after)
+
+    @Test fun spotsMapToTheirSection() {
+        assertEquals(user(0), sharedSpot(ids, 2, "u1"))
+        assertEquals(user(1), sharedSpot(ids, 2, "u2"))
+        assertEquals(upNext(0), sharedSpot(ids, 2, "n1"))
+        assertEquals(upNext(1), sharedSpot(ids, 2, "n2"))
+        assertEquals(upNext(0), sharedSpot(listOf("p", "n1"), 0, "n1"))
+    }
+
+    @Test fun thePlayingEntryAndUnknownIdsAreDropped() {
+        assertNull(sharedSpot(ids, 2, "p"))
+        assertNull(sharedSpot(ids, 2, "gone"))
+        assertNull(move("p", null))
+        assertNull(move("gone", "u1"))
+        assertNull(move("u1", "gone"))
+    }
+
+    @Test fun movesWithinASection() {
+        assertEquals(SharedMove(user(1), user(0)), move("u2", "p"))
+        assertEquals(SharedMove(user(1), user(0)), move("u2", null))
+        assertEquals(SharedMove(upNext(0), upNext(1)), move("n1", "n2"))
+    }
+
+    @Test fun aMoveThatChangesNothingIsDropped() {
+        assertNull(move("u1", "p"))
+        assertNull(move("u2", "u1"))
+        assertNull(move("n1", "u2"))
+        assertNull(move("n2", "n2"))
+    }
+
+    @Test fun upToTheEndOfTheUserQueueLandsInIt() {
+        assertEquals(SharedMove(upNext(0), user(0)), move("n1", "p"))
+        assertEquals(SharedMove(upNext(1), user(1)), move("n2", "u1"))
+        assertEquals(SharedMove(upNext(1), user(2)), move("n2", "u2"))
+    }
+
+    @Test fun pastTheUserQueueLandsInUpNext() {
+        assertEquals(SharedMove(user(0), upNext(1)), move("u1", "n1"))
+        assertEquals(SharedMove(user(1), upNext(2)), move("u2", "n2"))
+    }
+
+    @Test fun withoutAUserQueueTheFrontStartsOne() {
+        val ids = listOf("p", "n1", "n2", "n3")
+        assertEquals(SharedMove(upNext(2), user(0)), sharedMove(ids, 0, "n3", null))
+        assertEquals(SharedMove(upNext(0), upNext(1)), sharedMove(ids, 0, "n1", "n2"))
+        assertEquals(SharedMove(upNext(2), upNext(1)), sharedMove(ids, 0, "n3", "n1"))
     }
 }
 

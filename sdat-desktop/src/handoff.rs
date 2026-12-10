@@ -535,6 +535,39 @@ mod tests {
     }
 
     #[test]
+    fn queue_removal_reports_the_updated_repeat_source() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let track = |id: &str| {
+            let mut track = crate::model::Track::default();
+            track.info.id = id.into();
+            track
+        };
+        player::track_changed().set(Some(player::statemachine::TrackChangedEvent { track: track("1"), skip_history: true }));
+        player::set_repeat_mode(RepeatMode::Queue);
+        let base = player::base_queue();
+        let user = player::user_queue();
+        base.set(vec![track("2"), track("3")]);
+        player::move_between_queues(player::QueueKind::Base, 0, 0).unwrap();
+
+        let latest = Rc::new(RefCell::new(local_now(None)));
+        let capture = |latest: Rc<RefCell<LocalPlayback>>| move |_: &Vec<crate::model::Track>| {
+            *latest.borrow_mut() = local_now(None);
+            CONTINUE
+        };
+        let user_sub = user.entries().on_lazy(capture(Rc::clone(&latest)));
+        let base_sub = base.entries().on_lazy(capture(Rc::clone(&latest)));
+        player::remove_from_user_queue(0).unwrap();
+        user.entries().unsubscribe(user_sub);
+        base.entries().unsubscribe(base_sub);
+
+        let report = latest.borrow();
+        assert_eq!(report.future, ["3"]);
+        assert!(report.past.is_empty());
+    }
+
+    #[test]
     fn repeat_round_trips() {
         for m in [RepeatMode::None, RepeatMode::Track, RepeatMode::Queue] {
             assert_eq!(repeat_mode(local(None, vec![], vec![], vec![], Duration::ZERO, false, m).repeat), m);

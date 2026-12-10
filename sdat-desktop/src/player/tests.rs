@@ -75,6 +75,49 @@ fn consuming_another_user_track_preserves_the_moved_gapless_entry() {
 }
 
 #[test]
+fn transferring_between_queues_preserves_duplicate_occurrences_on_shuffle_and_repeat() {
+    let q = base_queue();
+    q.set(vec![track("A", Some("first")), track("B", None), track("A", Some("second"))]);
+
+    move_between_queues(QueueKind::Base, 0, 0).unwrap();
+    set_shuffle(true, "");
+    assert_eq!(q.entries().with(Vec::len), 2);
+    assert!(q.entries().with(|rows| rows.iter().all(|t| t.playlist_item_id.as_deref() != Some("first"))));
+
+    let second = q.entries().with(|rows| rows.iter().position(|t| t.playlist_item_id.as_deref() == Some("second"))).unwrap();
+    move_between_queues(QueueKind::User, 0, second).unwrap();
+    assert!(user_queue().is_empty());
+    q.entries().with(|rows| {
+        assert_eq!(rows[second].playlist_item_id.as_deref(), Some("first"));
+        assert_eq!(rows[second + 1].playlist_item_id.as_deref(), Some("second"));
+    });
+
+    q.rewind();
+    q.entries().with(|rows| {
+        let occurrences: Vec<_> = rows.iter().filter_map(|t| t.playlist_item_id.as_deref()).collect();
+        assert_eq!(occurrences, ["first", "second"]);
+    });
+}
+
+#[test]
+fn removing_a_transferred_song_keeps_it_out_of_shuffle_and_repeat() {
+    let q = base_queue();
+    q.set(vec![track("A", Some("first")), track("B", None), track("A", Some("second"))]);
+    move_between_queues(QueueKind::Base, 0, 0).unwrap();
+    remove_from_user_queue(0).unwrap();
+
+    set_shuffle(true, "");
+    assert_eq!(q.entries().with(Vec::len), 2);
+    assert!(q.entries().with(|rows| rows.iter().any(|t| t.playlist_item_id.as_deref() == Some("second"))));
+
+    q.rewind();
+    q.entries().with(|rows| {
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].playlist_item_id.as_deref(), Some("second"));
+    });
+}
+
+#[test]
 fn previous_then_next_preserves_the_requeued_tracks_occurrence() {
     let q = base_queue();
     q.set(vec![track("A", None), track("B", Some("first")), track("C", None), track("B", Some("later"))]);
