@@ -308,9 +308,12 @@ private struct QueuePage: View {
                 if Live.shared.isGuest {
                     // Guests follow the host's queue; the header opens the session sheet.
                     Section {
+                        let editable = Live.shared.canEditQueue
                         ForEach(Live.shared.upNext) { row in
                             TrackRow(track: row.track).trackMenu(row.track)
                         }
+                        .onMove(perform: editable ? { (from: IndexSet, to: Int) in Live.shared.userMove(from: from, to: to) } : nil)
+                        .onDelete(perform: editable ? { (offsets: IndexSet) in Live.shared.userRemove(at: offsets) } : nil)
                         .listRowBackground(Color.primary.opacity(0.06))
                     } header: {
                         Button { Live.shared.showSheet = true } label: {
