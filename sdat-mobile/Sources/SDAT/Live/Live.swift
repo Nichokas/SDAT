@@ -47,10 +47,11 @@ final class Live {
     // host bookkeeping
     private var sentTrackIds: [String] = []
     private var itemIds: [String] = []
-    private var sent: (item: String?, playing: Bool, pos: Double, at: TimeInterval)?
+    private var sent: (item: String?, playing: Bool, pos: Double, at: TimeInterval, hostReady: Bool)?
     /// Host: the player is paused only because a new track waits for the
     /// guests to have it ready (see `holdForGuests`).
     private var held = false
+    var playbackHeld: Bool { held }
 
     // guest bookkeeping
     private var cache: [String: Track] = [:]
@@ -58,7 +59,7 @@ final class Live {
     private var lookup = 0
     private var loaded: (id: String, at: Date)?
     private var failedResolve: (id: String, at: Date)?
-    private var lastPausedSeek: (id: String, ms: Int64, ok: Bool, at: Date)?
+    private var lastPausedSeek: (id: String, ms: Int64, revision: UInt64?, ok: Bool, at: Date)?
     /// Guest: queue requests waiting for room in the command budget.
     private var outbox: [(ids: [String], next: Bool)] = []
     private var outboxFailures = 0
@@ -454,38 +455,34 @@ final class Live {
 
     private func refuse() { Chrome.shared.flash("The host controls playback") }
 
+    private var hostPlaying: Bool { guest?.target(latencyMs: 0)?.playing ?? false }
+
     /// Play/pause from the UI or the lock screen.
     func userToggle() {
         if refusesOffline() { return }
-        // The held player shows paused: the button asks for play.
-        if heldPlayPause(play: true) { return }
-        let hostPlaying = guest?.target(latencyMs: 0)?.playing ?? false
-        if hostPlaying, resumeLocally() { return }
-        let handled = hostPlaying ? route(.pause) : requestPlay()
-        if !handled { player.toggle() }
+        if startHeldPlayback() { return }
+        let playing = hostPlaying
+        if resumeLocally(hostPlaying: playing) { return }
+        if !route(playing ? .pause : .play) { player.toggle() }
     }
 
     func userPlay() {
         if refusesOffline() { return }
-        if heldPlayPause(play: true) { return }
-        if guest?.target(latencyMs: 0)?.playing == true, resumeLocally() { return }
-        if !requestPlay(), !player.isPlaying { player.toggle() }
+        if startHeldPlayback() { return }
+        if resumeLocally(hostPlaying: hostPlaying) { return }
+        if !route(.play), !player.isPlaying { player.toggle() }
     }
 
-    /// Asks the host to play. An explicit play also lifts a local system
-    /// pause, otherwise the guest would stay silent once the host resumes.
-    /// Returns `false` when the caller should act locally (not a guest).
-    private func requestPlay() -> Bool {
-        guard route(.play) else { return false }
-        if guestControl, player.liveEngine.systemPaused { player.liveEngine.clearSystemPause() }
-        return true
-    }
-
-    /// Guest paused by the system (call, headphones unplugged) while the host
-    /// plays: "play" means resume here, not change the host.
-    private func resumeLocally() -> Bool {
-        guard guest != nil, player.liveEngine.systemPaused else { return false }
+    /// Clears the guest's system pause. A guest with control can also start a paused host.
+    private func resumeLocally(hostPlaying: Bool) -> Bool {
+        guard guest != nil, player.liveEngine.systemPaused, hostPlaying || guestControl else { return false }
         player.liveEngine.clearSystemPause()
+        return hostPlaying
+    }
+
+    private func startHeldPlayback() -> Bool {
+        guard held, let host else { return false }
+        host.startHeldPlayback()
         return true
     }
     func userPause() {
@@ -646,22 +643,27 @@ final class Live {
         let item = player.current == nil ? nil : itemIds.first
         // A held player still means to play (see `LiveHost.playbackHeld`).
         let playing = player.liveEngine.liveHostPlaying || held
-        let pos = player.liveEngine.liveHostPosition
+        let seekTarget = held ? player.liveSeekTarget : nil
+        let starting = playing && (sent?.item != item || sent?.playing != true)
+        let hostReady = (!held && !starting) || player.liveReady
+        let pos = seekTarget ?? player.liveEngine.liveHostPosition
+        let positionMs = Int64(pos * 1000)
         let now = ProcessInfo.processInfo.systemUptime
-        if !force, let s = sent, s.item == item, s.playing == playing {
+        if !force, let s = sent, s.item == item, s.playing == playing, s.hostReady == hostReady {
             let elapsed = now - s.at
-            let expected = s.pos + (playing ? elapsed : 0)
-            if elapsed < Self.hostRefresh, abs(expected - pos) < 0.25 { return }
+            let expected = s.pos + (playing && !held ? elapsed : 0)
+            let unchanged = held ? positionMs == Int64(s.pos * 1000) : abs(expected - pos) < 0.25
+            if elapsed < Self.hostRefresh, unchanged { return }
         }
-        host.setPlayback(itemId: item, trackId: player.current?.id, positionMs: Int64(pos * 1000), playing: playing)
-        sent = (item, playing, pos, now)
+        host.setPlayback(itemId: item, trackId: player.current?.id, positionMs: positionMs, playing: playing, hostReady: hostReady)
+        sent = (item, playing, pos, now, hostReady)
         if host.playbackHeld() { holdForGuests() }
     }
 
     private static let holdPoll: Duration = .milliseconds(50)
 
     /// Host: pauses the player while a new track waits for the guests to have
-    /// it ready (a few seconds at most), then plays it for everyone at once.
+    /// it ready, then plays it for everyone at once.
     private func holdForGuests() {
         let first = !held
         // Set first: pausing publishes again, and a held player still means to play.
@@ -731,22 +733,23 @@ final class Live {
         Self.log.notice("path=\(String(describing: d.path), privacy: .public) pathRttMs=\(Self.ms(d.pathRttMs), privacy: .public) clockOffsetMs=\(Self.ms(d.clockOffsetMs), privacy: .public) clockRttMs=\(Self.ms(d.clockRttMs), privacy: .public) latencyMs=\(self.latencyMs)")
     }
 
-    /// Tells the host which tracks can start right away (the loaded one and
-    /// cached upcoming ones), so a new track waits for us only when needed.
-    private func reportReady(_ guest: LiveGuest) {
-        var ids: [String] = []
-        if let c = player.current, player.liveEngine.liveHasItem, !player.loading { ids.append(c.id) }
-        let request = Preferences.shared.streamRequest
-        ids += upNext.prefix(3).map(\.track.id).filter { audioCacheHas(trackId: $0, request: request) }
-        guest.setReadyTracks(trackIds: ids)
+    private func reportReady(_ guest: LiveGuest, target: LiveTarget?) {
+        guard let t = target, !t.playing,
+              let id = t.trackId, player.current?.id == id, !player.isPlaying, player.liveReady,
+              abs(player.liveEngine.livePosition * 1000 - Double(t.positionMs)) <= Self.pausedSeekTolerance(t) else {
+            guest.setReadyTarget(target: nil, suspended: player.liveEngine.systemPaused)
+            return
+        }
+        guest.setReadyTarget(target: t, suspended: false)
     }
 
     private func guestTick() {
         guard let guest, mode == .joined else { return }
+        let target = guest.target(latencyMs: latencyMs)
+        defer { reportReady(guest, target: target) }
         logDiagnostics(guest)
-        reportReady(guest)
         guard !player.awaitingLivePlay else { return }
-        guard let t = guest.target(latencyMs: latencyMs) else { return }
+        guard let t = target else { return }
         guard let trackId = t.trackId else {
             if player.isPlaying { player.toggle() }
             return
@@ -813,17 +816,17 @@ final class Live {
                 player.liveEngine.liveResume()
             } else {
                 player.toggle()
-                pausedSeek(trackId: trackId, positionMs: t.positionMs)
+                pausedSeek(trackId: trackId, target: t)
             }
             return
         }
         guard t.playing else {
             let suppressed = lastPausedSeek.map {
-                $0.id == trackId && abs($0.ms - t.positionMs) <= 500
+                $0.id == trackId && $0.revision == t.preparationRevision && abs($0.ms - t.positionMs) <= 500
                     && ($0.ok || Date().timeIntervalSince($0.at) < Self.pausedSeekRetry)
             } ?? false
-            if !suppressed, abs(player.liveEngine.livePosition * 1000 - Double(t.positionMs)) > 1000 {
-                pausedSeek(trackId: trackId, positionMs: t.positionMs)
+            if !suppressed, abs(player.liveEngine.livePosition * 1000 - Double(t.positionMs)) > Self.pausedSeekTolerance(t) {
+                pausedSeek(trackId: trackId, target: t)
             }
             return
         }
@@ -861,21 +864,26 @@ final class Live {
     }
 
     /// The host's position for the track loaded here (latency included).
-    private func hostPosition() -> (secs: Double, playing: Bool)? {
+    private func hostPosition() -> (secs: Double, playing: Bool, outputDelay: Double, unadjustedSecs: Double?)? {
         let lat = latencyMs
         guard let guest, let t = guest.target(latencyMs: lat),
               let id = t.trackId, id == player.current?.id else { return nil }
         // The player aligns to this answer (start, rebuffer): it is the
         // latency the position now matches.
         alignedLatencyMs = lat
-        return (Double(t.positionMs) / 1000, t.playing)
+        let unadjusted = lat == 0 ? t : guest.target(latencyMs: 0)
+        let unadjustedSecs: Double? = unadjusted.flatMap {
+            guard $0.itemId == t.itemId, $0.trackId == t.trackId, $0.playing == t.playing else { return nil }
+            return Double($0.positionMs) / 1000
+        }
+        return (Double(t.positionMs) / 1000, t.playing, Double(lat) / 1000, unadjustedSecs)
     }
 
-    private func pausedSeek(trackId: String, positionMs: Int64) {
+    private func pausedSeek(trackId: String, target: LiveTarget) {
         let gen = generation
-        player.liveEngine.livePausedSeek(to: Double(positionMs) / 1000) { [weak self] ok in
+        player.liveEngine.livePausedSeek(to: Double(target.positionMs) / 1000) { [weak self] ok in
             guard let self, self.generation == gen else { return }
-            self.lastPausedSeek = (trackId, positionMs, ok, Date())
+            self.lastPausedSeek = (trackId, target.positionMs, target.preparationRevision, ok, Date())
         }
     }
 
@@ -884,6 +892,9 @@ final class Live {
     private static let seekSettle: TimeInterval = 3
     private static let reloadInterval: TimeInterval = 5
     private static let resolveRetry: TimeInterval = 5
+    private static func pausedSeekTolerance(_ target: LiveTarget) -> Double {
+        target.preparationRevision == nil ? 1000 : 50
+    }
     private static let pausedSeekRetry: TimeInterval = 1.5
     private static let endGuard: Double = 5
     /// Latency change that triggers one realigning seek (smaller ones are jitter).

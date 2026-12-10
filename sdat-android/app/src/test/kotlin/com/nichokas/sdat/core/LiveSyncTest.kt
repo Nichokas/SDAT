@@ -31,13 +31,14 @@ import uniffi.tonearm_ffi.Track
 private fun track(id: String) = Track(id, "Song $id", "", 200u, false, true, emptyList(), AlbumRef("x", "Album", null, null))
 
 private class FakeHost : LiveHostInterface {
+    override fun startHeldPlayback() = Unit
     val queues = mutableListOf<List<String>>()
     val queueEdits = mutableListOf<LiveCommand>()
     val anchors = mutableListOf<Anchor>()
     var failQueue = false
     var held = false
 
-    data class Anchor(val itemId: String?, val trackId: String?, val positionMs: Long, val playing: Boolean)
+    data class Anchor(val itemId: String?, val trackId: String?, val positionMs: Long, val playing: Boolean, val hostReady: Boolean = true)
 
     override fun setQueue(trackIds: List<String>): List<String> {
         if (failQueue) throw FfiException.Network("down")
@@ -50,8 +51,8 @@ private class FakeHost : LiveHostInterface {
         return setQueue(trackIds)
     }
 
-    override fun setPlayback(itemId: String?, trackId: String?, positionMs: Long, playing: Boolean) {
-        anchors += Anchor(itemId, trackId, positionMs, playing)
+    override fun setPlayback(itemId: String?, trackId: String?, positionMs: Long, playing: Boolean, hostReady: Boolean) {
+        anchors += Anchor(itemId, trackId, positionMs, playing, hostReady)
         // A pause ends the core's hold.
         if (!playing) held = false
     }
@@ -74,6 +75,8 @@ private class FakeHost : LiveHostInterface {
 private class FakeGuest : LiveGuestInterface {
     var target: LiveTarget? = null
     var answer: LiveCorrection = LiveCorrection.None
+    var reportedTarget: LiveTarget? = null
+        private set
     val targetLatencies = mutableListOf<Long>()
     val measured = mutableListOf<Pair<Long, Long>>()
 
@@ -102,7 +105,7 @@ private class FakeGuest : LiveGuestInterface {
     override fun sendPlayNext(trackIds: List<String>) = LiveSendOutcome.SENT
     override fun setControlObserver(observer: LiveControlObserver?) = Unit
     override fun setSeekOnly(on: Boolean) = Unit
-    override fun setReadyTracks(trackIds: List<String>) = Unit
+    override fun setReadyTarget(target: LiveTarget?, suspended: Boolean) { reportedTarget = target }
 }
 
 private class FakeFollower : LiveFollower {
@@ -110,6 +113,7 @@ private class FakeFollower : LiveFollower {
     override var isPlaying = true
     override var loading = false
     override var liveHasItem = true
+    override var liveReady = true
     override var liveEnded = false
     override var liveDurationMs = 200_000L
     override var liveSeeking = false
@@ -160,6 +164,27 @@ class HostPublisherTest {
         publish(1_000, 30_000, playing = false)
         assertEquals(listOf(false, false), host.anchors.drop(1).map { it.playing })
         assertEquals(30_000L, host.anchors.last().positionMs)
+    }
+
+    @Test fun aHeldSeekPublishesEvenAtThePositionPlayingAudioWouldHaveReached() {
+        host.held = true
+        publish(0, 0)
+        publish(400, 400, playing = false)
+
+        assertEquals(listOf(0L, 400L), host.anchors.map { it.positionMs })
+        assertTrue(host.anchors.all { it.playing })
+    }
+
+    @Test fun completingASeekPublishesHostReadinessAtTheSamePosition() {
+        host.held = true
+        publish(0, 0)
+        clock = 400
+        publisher.publish("a", listOf("a", "b"), false, 400, hostReady = false)
+        clock = 500
+        publisher.publish("a", listOf("a", "b"), false, 400)
+
+        assertEquals(listOf(400L, 400L), host.anchors.takeLast(2).map { it.positionMs })
+        assertEquals(listOf(false, true), host.anchors.takeLast(2).map { it.hostReady })
     }
 
     @Test fun aQueueChangeIsSharedWithAFreshAnchor() {
@@ -237,7 +262,7 @@ class HostPublisherTest {
         publish(1_200, 0, playing = false, queue = listOf("c"))
         // It starts where the held anchor already puts it: no new anchor goes out.
         val sent = host.anchors.size
-        publish(1_250, 50, playing = true, queue = listOf("c"))
+        publish(1_250, 0, playing = true, queue = listOf("c"))
         assertEquals(sent, host.anchors.size)
         assertEquals(listOf("pause", "pause"), player)
     }
@@ -340,7 +365,7 @@ class GuestFollowerTest {
     private val follower = GuestFollower(guest, player, CoroutineScope(Dispatchers.Unconfined), { track(it) }, { latency }, { clock }) {}
 
     private fun host(trackId: String? = "a", positionMs: Long = 60_000, playing: Boolean = true) {
-        guest.target = LiveTarget("item", trackId, positionMs, playing)
+        guest.target = LiveTarget("item", trackId, positionMs, playing, null)
     }
 
     @Test fun aSeekFromTheCoreIsTheOnlyCorrection() {
@@ -412,6 +437,41 @@ class GuestFollowerTest {
         player.livePositionMs = 40_000
         follower.tick()
         assertEquals(listOf("seekTo 42000"), player.calls)
+    }
+
+    @Test fun aRepeatedTrackIsReadyOnlyAfterItIsPreparedAtTheNewPosition() {
+        player.isPlaying = false
+        player.livePositionMs = 42_000
+        guest.target = LiveTarget("repeated-item", "a", 0, false, 1uL)
+        follower.tick()
+        assertNull(guest.reportedTarget)
+
+        player.livePositionMs = 0
+        player.liveReady = false
+        follower.tick()
+        assertNull(guest.reportedTarget)
+
+        player.liveReady = true
+        follower.tick()
+        assertEquals(LiveTarget("repeated-item", "a", 0, false, 1uL), guest.reportedTarget)
+
+        guest.target = LiveTarget("repeated-item", "a", 0, true, null)
+        follower.tick()
+        assertNull(guest.reportedTarget)
+    }
+
+    @Test fun aHeldSeekSmallerThanTheUsualToleranceStillPreparesTheNewPosition() {
+        player.isPlaying = false
+        player.livePositionMs = 0
+        val target = LiveTarget("item", "a", 900, false, 2uL)
+        guest.target = target
+        follower.tick()
+        assertEquals(listOf("seekTo 900"), player.calls)
+        assertNull(guest.reportedTarget)
+
+        player.livePositionMs = 900
+        follower.tick()
+        assertEquals(target, guest.reportedTarget)
     }
 
     @Test fun aHostResumeResumesHere() {

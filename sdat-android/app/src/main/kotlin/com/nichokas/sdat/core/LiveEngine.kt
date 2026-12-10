@@ -74,6 +74,7 @@ internal class LiveEngine(private val port: LivePlaybackPort, private val scope:
     override val liveEnded get() = port.ended
     override val liveDurationMs get() = port.durationMs
     override val liveAdvancing get() = port.advancing
+    override val liveReady get() = port.engineId == currentId && port.ready && !loading && !liveSeeking && !systemPaused && !port.suppressed
     val livePublishedPositionMs get() =
         loadResumeAtMs ?: if (port.engineId == currentId) port.positionMs else port.logicalPositionMs
     val livePublishedPlaying get() = isPlaying && !loading && !port.suppressed && loadResumeAtMs == null && !port.hasError

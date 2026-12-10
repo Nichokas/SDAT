@@ -421,6 +421,7 @@ final class Player: LivePlaybackPort {
 
     func seek(to secs: Double) {
         guard secs.isFinite else { return }
+        let secs = heldSeekPosition(secs, item: playbackItem)
         if loading {
             guard !liveEngine.liveFollowing else { return }
             if liveEngine.loadResumeAt != nil {
@@ -439,11 +440,15 @@ final class Player: LivePlaybackPort {
             advanceTask?.cancel(); advanceTask = nil
             schedulePreload()
         }
+        position = secs
         if playbackItem != nil {
             seekGeneration += 1
             let generation = seekGeneration
             seeking = true
-            avPlayer.seek(to: CMTime(seconds: secs, preferredTimescale: 600)) { [weak self] _ in
+            Live.shared.notifyHostChange()
+            let tolerance: CMTime = Live.shared.playbackHeld ? .zero : .positiveInfinity
+            avPlayer.seek(to: CMTime(seconds: secs, preferredTimescale: 600),
+                          toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] _ in
                 Task { @MainActor in
                     if self?.seekGeneration == generation {
                         self?.seeking = false
@@ -452,8 +457,16 @@ final class Player: LivePlaybackPort {
                 }
             }
         }
-        position = secs
         updateNowPlaying()
+    }
+
+    private func heldSeekPosition(_ secs: Double, item: AVPlayerItem?) -> Double {
+        guard Live.shared.playbackHeld else { return secs }
+        let itemDuration = item?.duration.seconds ?? .nan
+        let end = itemDuration.isFinite && itemDuration > 0 ? itemDuration : duration
+        guard end.isFinite, end > 0 else { return secs }
+        // Keep audio ahead of the seek so the paused item can prepare.
+        return min(secs, max(0, end - 0.25))
     }
 
     /// True while a `seek(to:)` is in flight: the time observer still reports
@@ -465,7 +478,13 @@ final class Player: LivePlaybackPort {
 
     var liveHasItem: Bool { liveEngine.liveHasItem }
     var liveHostPosition: Double { liveEngine.liveHostPosition }
+    var liveSeekTarget: Double? { seeking ? position : nil }
     var liveItem: (any LivePlaybackItem)? { playbackItem }
+    var liveReady: Bool {
+        guard let item = playbackItem, item.status == .readyToPlay,
+              !loading, !seeking, !liveEngine.liveSeeking, !liveEngine.systemPaused else { return false }
+        return origin != .network || (!item.isPlaybackBufferEmpty && item.liveBufferedAhead(from: liveEngine.livePosition) > 0)
+    }
     var isAdvancing: Bool { avPlayer.timeControlStatus == .playing }
     var needsLiveLoad: Bool { needsStart }
     // A guest can reload after a media reset only when Play lifts the local system pause.
@@ -872,8 +891,14 @@ final class Player: LivePlaybackPort {
                     return
                 }
                 var itemPosition = 0.0
-                while let target = liveEngine.loadResumeAt, target != itemPosition {
-                    let tol: CMTime = liveEngine.liveFollowing || exact ? .zero : .positiveInfinity
+                while let requested = liveEngine.loadResumeAt {
+                    let target = heldSeekPosition(requested, item: item)
+                    if target != requested {
+                        liveEngine.loadResumeAt = target
+                        position = target
+                    }
+                    guard target != itemPosition else { break }
+                    let tol: CMTime = liveEngine.liveFollowing || exact || Live.shared.playbackHeld ? .zero : .positiveInfinity
                     await avPlayer.seek(to: CMTime(seconds: target, preferredTimescale: 600),
                                         toleranceBefore: tol, toleranceAfter: tol)
                     guard !Task.isCancelled, starts == mine else { return }

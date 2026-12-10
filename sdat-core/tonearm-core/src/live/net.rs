@@ -18,7 +18,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 
 use super::drift::Correction;
-use super::proto::{self, EndReason, GuestCommand, Msg, RejectReason};
+use super::proto::{self, EndReason, GuestCommand, Msg, ReadyTarget, RejectReason};
 use super::queue::QueueItem;
 use super::session::{GuestEvent, GuestInfo, GuestLink, GuestLinkInfo, GuestPhase, GuestSession, HostCommand, HostSession, Refusal, Target, To};
 use super::ticket::Ticket;
@@ -404,14 +404,23 @@ impl LiveHost {
     }
 
     pub fn set_playback(&self, item_id: Option<String>, track_id: Option<String>, position_ms: i64, playing: bool) {
+        self.set_playback_with_readiness(item_id, track_id, position_ms, playing, true);
+    }
+
+    pub fn set_playback_with_readiness(&self, item_id: Option<String>, track_id: Option<String>, position_ms: i64, playing: bool, host_ready: bool) {
         let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let outs = s.set_playback(item_id, track_id, position_ms, playing, mono_now_ns());
+        let outs = s.set_playback_with_readiness(item_id, track_id, position_ms, playing, host_ready, mono_now_ns());
         route(&self.peers, outs);
     }
 
     /// See [`HostSession::playback_held`].
     pub fn playback_held(&self) -> bool {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).playback_held()
+    }
+
+    pub fn start_held_playback(&self) {
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        route(&self.peers, s.start_held_playback(mono_now_ns()));
     }
 
     /// Allows or forbids guest playback commands (off by default).
@@ -675,7 +684,9 @@ impl LiveGuest {
     pub fn join(url: &str, name: String, cfg: &NetConfig, listener: Arc<dyn LiveListener>) -> Result<Self, NetError> {
         let ticket = Ticket::parse(url)?;
         let addr: EndpointAddr = serde_json::from_str(&ticket.addr).map_err(|_e| NetError::Ticket(super::ticket::TicketError::Malformed))?;
-        let state = Arc::new(Mutex::new(GuestSession::new(ticket.secret, name, mono_now_ns())));
+        let mut guest = GuestSession::new(ticket.secret, name, mono_now_ns());
+        guest.set_ready_target(None, false);
+        let state = Arc::new(Mutex::new(guest));
         let tx: Arc<Mutex<Option<mpsc::UnboundedSender<Msg>>>> = Arc::default();
         let stop = Arc::new(Stop::default());
         let path = PathSlot::default();
@@ -866,14 +877,14 @@ impl LiveGuest {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).host_supports_queue_edit()
     }
 
-    /// See [`GuestSession::set_ready_tracks`]. Without a stream the set is
+    /// See [`GuestSession::set_ready_target`]. Without a stream readiness is
     /// kept and sent after the next `Welcome`.
-    pub fn set_ready_tracks(&self, track_ids: Vec<String>) {
+    pub fn set_ready_target(&self, target: Option<ReadyTarget>, suspended: bool) {
         // The transport is read under the session lock: a Welcome handled in
         // between would otherwise find the set sent while this send is lost.
         let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let tx = self.tx.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        if let Some(m) = s.set_ready_tracks(track_ids)
+        if let Some(m) = s.set_ready_target(target, suspended)
             && tx.is_none_or(|tx| tx.send(m).is_err())
         {
             // Not delivered: the next Welcome sends it again.
@@ -1033,7 +1044,7 @@ async fn run_guest_conn(
                         out.extend(ping_out);
                         ev.extend(ping_ev);
                     }
-                    // Queued under the lock, like `LiveGuest::set_ready_tracks`,
+                    // Queued under the lock, like `LiveGuest::set_ready_target`,
                     // so a newer `Ready` can never be overtaken by this one.
                     for m in out {
                         drop(tx.send(m));
@@ -1183,7 +1194,7 @@ mod tests {
     fn guest_list_is_reported_once_per_change() {
         let state = Mutex::new(HostSession::new("Host".into(), 0));
         let secret = state.lock().unwrap().secret.clone();
-        let hello = |name: &str| Msg::Hello { proto: PROTO_VERSION, secret: secret.clone(), name: name.into() };
+        let hello = |name: &str| Msg::Hello { proto: PROTO_VERSION, secret: secret.clone(), name: name.into(), reports_ready: false };
         let (reported, rec) = (Reported::default(), Rec::default());
         let names = || -> Vec<Vec<String>> {
             let evs = rec.0.lock().unwrap();
@@ -1214,7 +1225,7 @@ mod tests {
         use super::super::session::{HELLO_RETRY_NS, RESYNC_MIN_NS};
         let state = Mutex::new(HostSession::new("Host".into(), 0));
         let secret = state.lock().expect("state").secret.clone();
-        let hello = || Msg::Hello { proto: PROTO_VERSION, secret: secret.clone(), name: "Guest".into() };
+        let hello = || Msg::Hello { proto: PROTO_VERSION, secret: secret.clone(), name: "Guest".into(), reports_ready: false };
         let peers: Peers = Arc::default();
 
         let t0 = HEARTBEAT_NS;
@@ -1263,7 +1274,7 @@ mod tests {
         use super::super::session::RESYNC_MIN_NS;
         let state = Mutex::new(HostSession::new("Host".into(), 0));
         let secret = state.lock().expect("state").secret.clone();
-        let hello = |s: &str| Msg::Hello { proto: PROTO_VERSION, secret: s.into(), name: "Guest".into() };
+        let hello = |s: &str| Msg::Hello { proto: PROTO_VERSION, secret: s.into(), name: "Guest".into(), reports_ready: false };
         let peers: Peers = Arc::default();
 
         let (tx1, mut rx1) = Outbox::new();
@@ -1305,7 +1316,7 @@ mod tests {
     #[test]
     fn stale_connection_bye_does_not_remove_reconnected_guest() {
         use super::super::session::RESYNC_MIN_NS;
-        let hello = |s: &str| Msg::Hello { proto: super::super::PROTO_VERSION, secret: s.into(), name: "g".into() };
+        let hello = |s: &str| Msg::Hello { proto: super::super::PROTO_VERSION, secret: s.into(), name: "g".into(), reports_ready: false };
         let state = Arc::new(Mutex::new(HostSession::new("H".into(), 0)));
         let secret = state.lock().expect("state").secret.clone();
         let peers: Peers = Arc::default();

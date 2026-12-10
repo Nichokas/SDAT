@@ -28,7 +28,7 @@ fn welcome(n: usize) -> Msg {
         session_id: "session-6f1d2c".into(),
         host_name: "Living room".into(),
         snapshot: host_with(n).snapshot(),
-        anchor: Anchor { epoch: 1, seq: 42, queue_version: 1, item_id: Some("item-00000000-4c1f-9a2b".into()), track_id: Some("100000000".into()), position_ms: 61_250, host_mono_ns: 5_000_000_000, playing: true },
+        anchor: Anchor { epoch: 1, seq: 42, queue_version: 1, item_id: Some("item-00000000-4c1f-9a2b".into()), track_id: Some("100000000".into()), position_ms: 61_250, host_mono_ns: 5_000_000_000, playing: true, preparing: false },
         guest_control: true,
         features: vec!["play_next".into()],
     }

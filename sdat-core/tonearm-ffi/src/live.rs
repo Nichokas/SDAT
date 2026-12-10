@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use tonearm_core::live::drift::Correction;
 use tonearm_core::live::net::{self, LiveEvent, LiveListener, NetConfig};
-use tonearm_core::live::proto::{EndReason, GuestCommand, RejectReason};
+use tonearm_core::live::proto::{EndReason, GuestCommand, ReadyTarget, RejectReason};
 use tonearm_core::live::session::{GuestEvent, LinkState, Refusal};
 
 use crate::FfiError;
@@ -274,16 +274,22 @@ impl LiveHost {
         let items = entries.into_iter().map(|e| tonearm_core::live::queue::QueueItem { item_id: e.item_id, track_id: e.track_id }).collect();
         self.0.replace_queue_entries(items).map_err(err)
     }
-    /// Call on play, pause, seek and track change.
-    pub fn set_playback(&self, item_id: Option<String>, track_id: Option<String>, position_ms: i64, playing: bool) {
-        self.0.set_playback(item_id, track_id, position_ms, playing);
+    /// Call on play, pause, seek and track change. `host_ready` is false
+    /// when the host is still preparing the position of a held track.
+    pub fn set_playback(&self, item_id: Option<String>, track_id: Option<String>, position_ms: i64, playing: bool, host_ready: bool) {
+        self.0.set_playback_with_readiness(item_id, track_id, position_ms, playing, host_ready);
     }
-    /// Whether a new track waits for the guests to have it ready (a few
-    /// seconds at most): keep the player paused while it does, and resume
-    /// once it is `false`. Meanwhile keep calling `set_playback` with
+    /// Whether a new track is waiting for reachable guests to be ready.
+    /// Keep the player paused while it waits and resume once it is `false`.
+    /// Meanwhile keep calling `set_playback` with
     /// `playing: true`; `playing: false` (the user paused) ends the wait.
     pub fn playback_held(&self) -> bool {
         self.0.playback_held()
+    }
+
+    /// Starts a held track when the host explicitly presses Play.
+    pub fn start_held_playback(&self) {
+        self.0.start_held_playback();
     }
     /// Receives guest commands (dropped while none is installed).
     pub fn set_control_observer(&self, observer: Option<Arc<dyn LiveControlObserver>>) {
@@ -347,6 +353,7 @@ pub struct LiveTarget {
     pub track_id: Option<String>,
     pub position_ms: i64,
     pub playing: bool,
+    pub preparation_revision: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, uniffi::Enum)]
@@ -400,7 +407,9 @@ impl LiveGuest {
     }
     /// Where the player should be now; `None` until synced.
     pub fn target(&self, latency_ms: i64) -> Option<LiveTarget> {
-        self.0.target(latency_ms).map(|t| LiveTarget { item_id: t.item_id, track_id: t.track_id, position_ms: t.position_ms, playing: t.playing })
+        self.0.target(latency_ms).map(|t| LiveTarget {
+            item_id: t.item_id, track_id: t.track_id, position_ms: t.position_ms, playing: t.playing, preparation_revision: t.preparation_revision,
+        })
     }
     /// Drift correction for a player at `actual_ms` on the target track. Only
     /// `None` or `Seek` (errors above a few seconds) are returned; `Rate` is
@@ -444,12 +453,12 @@ impl LiveGuest {
     pub fn host_supports_queue_edit(&self) -> bool {
         self.0.host_supports_queue_edit()
     }
-    /// Tracks this device can start right away: the one loaded in the player
-    /// and ready to play, and upcoming ones cached on disk (at most 8 are
-    /// kept). The host waits briefly for them before starting a new track.
-    /// Cheap to call on every tick; only changes are sent.
-    pub fn set_ready_tracks(&self, track_ids: Vec<String>) {
-        self.0.set_ready_tracks(track_ids);
+    /// Reports the paused target the player has prepared, or `None` while loading.
+    pub fn set_ready_target(&self, target: Option<LiveTarget>, suspended: bool) {
+        let target = target.filter(|t| !t.playing).and_then(|t| {
+            Some(ReadyTarget { track_id: t.track_id?, revision: t.preparation_revision })
+        });
+        self.0.set_ready_target(target, suspended);
     }
     /// Asks the host to play these tracks next.
     pub fn send_play_next(&self, track_ids: Vec<String>) -> LiveSendOutcome {

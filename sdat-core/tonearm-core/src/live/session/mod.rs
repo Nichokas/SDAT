@@ -70,13 +70,8 @@ pub struct HostCommand {
 /// Longest position a guest may ask to seek to (24 h).
 pub const MAX_SEEK_MS: i64 = 24 * 3_600_000;
 
-/// Most track ids one [`Msg::Ready`] carries (the loaded track and the next
-/// few cached ones).
+/// Most track IDs accepted in a legacy [`Msg::Ready`].
 pub const MAX_READY_TRACKS: usize = 8;
-/// Longest a new track waits for guests to have it ready before it starts
-/// anyway, so one slow guest cannot stall everyone.
-pub const READY_WAIT_NS: i64 = 4_000_000_000;
-
 fn valid_track_id(t: &str) -> bool {
     !t.is_empty() && t.len() <= MAX_TRACK_ID_LEN && t.bytes().all(|b| b.is_ascii_digit())
 }

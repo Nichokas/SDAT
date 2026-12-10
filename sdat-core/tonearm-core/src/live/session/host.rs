@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 
-use super::super::proto::{Anchor, EndReason, FEATURE_PLAY_NEXT, FEATURE_QUEUE_EDIT, FEATURE_READY, FEATURE_SEEK, GuestCommand, Msg, RejectReason};
+use super::super::proto::{Anchor, EndReason, FEATURE_PLAY_NEXT, FEATURE_QUEUE_EDIT, FEATURE_READY, FEATURE_SEEK, GuestCommand, Msg, ReadyTarget, RejectReason};
 use super::super::queue::{Accepted, HostQueue, Op, OpKind, Queue, QueueError, QueueItem};
 use super::super::{HEARTBEAT_NS, HOST_TIMEOUT_NS, PEER_SILENT_NS, PROTO_VERSION, new_id};
 use super::{
-    CMD_BURST, CMD_WINDOW_NS, DEBOUNCE_NS, GuestInfo, GuestLinkInfo, HostCommand, MAX_APP_QUEUE, MAX_GUESTS, MAX_PENDING_CMDS, Out, READY_WAIT_NS,
-    RESYNC_MIN_NS, all, fits_frame, ready_set, to, valid_command,
+    CMD_BURST, CMD_WINDOW_NS, DEBOUNCE_NS, GuestInfo, GuestLinkInfo, HostCommand, MAX_APP_QUEUE, MAX_GUESTS, MAX_PENDING_CMDS, Out, RESYNC_MIN_NS,
+    all, fits_frame, ready_set, to, valid_command,
 };
 
 #[derive(Debug)]
@@ -40,23 +40,19 @@ pub struct HostSession {
     /// The app's whole queue with its own entry ids, when it uses
     /// [`Self::replace_queue_entries`]; `None` on the inferring path.
     app_queue: Option<Vec<QueueItem>>,
-    /// Tracks each guest can start right away, for guests that sent
-    /// [`Msg::Ready`] since their last `Hello`; only those are waited for.
-    ready: BTreeMap<String, Vec<String>>,
+    ready: BTreeMap<String, GuestReady>,
     /// Whether the anchor's track was published playing since it became
     /// the anchor's. Until then, playing it first waits for the guests (see
     /// [`Self::playback_held`]).
     started: bool,
-    /// A new track waiting for guests; `anchor` holds it paused meanwhile.
-    gate: Option<Gate>,
+    host_ready: bool,
+    skip_guest_wait: bool,
 }
 
-/// A new track held until reachable guests have it ready.
 #[derive(Debug)]
-struct Gate {
-    since_ns: i64,
-    /// Where the host's held player stands; playback starts there.
-    position_ms: i64,
+enum GuestReady {
+    Target { target: Option<ReadyTarget>, suspended: bool },
+    LegacyTracks(Vec<String>),
 }
 
 /// Guest Play Next tracks inserted after one playing entry, by identity.
@@ -173,7 +169,7 @@ impl HostSession {
             // Distinct per run so a restarted host always wins over stale state.
             epoch: u64::try_from(now_ns.max(0)).unwrap_or(0) ^ u64::from(rand::random::<u32>()) | 1,
             queue: HostQueue::new(),
-            anchor: Anchor { epoch: 0, seq: 0, queue_version: 0, item_id: None, track_id: None, position_ms: 0, host_mono_ns: now_ns, playing: false },
+            anchor: Anchor { epoch: 0, seq: 0, queue_version: 0, item_id: None, track_id: None, position_ms: 0, host_mono_ns: now_ns, playing: false, preparing: false },
             pending_anchor: false,
             last_anchor_sent_ns: i64::MIN / 2,
             last_heartbeat_ns: now_ns,
@@ -189,7 +185,8 @@ impl HostSession {
             app_queue: None,
             ready: BTreeMap::new(),
             started: false,
-            gate: None,
+            host_ready: true,
+            skip_guest_wait: false,
         }
         .with_epoch()
     }
@@ -567,7 +564,7 @@ impl HostSession {
 
     pub fn on_message(&mut self, peer: &str, msg: Msg, now_ns: i64) -> Vec<Out> {
         match msg {
-            Msg::Hello { proto, secret, name } => {
+            Msg::Hello { proto, secret, name, reports_ready } => {
                 if proto != PROTO_VERSION {
                     return vec![to(peer, Msg::Reject { reason: RejectReason::IncompatibleVersion, proto: PROTO_VERSION })];
                 }
@@ -588,7 +585,11 @@ impl HostSession {
                 self.peer_last_heard_ns.insert(peer.to_owned(), now_ns);
                 self.grace_peers.remove(peer);
                 // A new connection announces its ready tracks afresh.
-                self.ready.remove(peer);
+                if reports_ready {
+                    self.ready.insert(peer.to_owned(), GuestReady::Target { target: None, suspended: false });
+                } else {
+                    self.ready.remove(peer);
+                }
                 let mut anchor = self.anchor.clone();
                 anchor.position_ms = anchor.position_at(now_ns);
                 anchor.host_mono_ns = now_ns;
@@ -646,9 +647,14 @@ impl HostSession {
                 }
                 Vec::new()
             }
-            Msg::Ready { track_ids } => {
+            Msg::Ready { track_ids, target, suspended } => {
                 self.peer_last_heard_ns.insert(peer.to_owned(), now_ns);
-                self.ready.insert(peer.to_owned(), ready_set(track_ids));
+                let ready = if matches!(self.ready.get(peer), Some(GuestReady::Target { .. })) {
+                    GuestReady::Target { target, suspended }
+                } else {
+                    GuestReady::LegacyTracks(ready_set(track_ids))
+                };
+                self.ready.insert(peer.to_owned(), ready);
                 self.release_if_ready(now_ns)
             }
             Msg::Bye => {
@@ -709,12 +715,11 @@ impl HostSession {
         joined.chain(dropped).collect()
     }
 
-    /// Whether the app must keep its player paused: a new track is waiting
-    /// for its guests (at most [`READY_WAIT_NS`]). While held, keep calling
-    /// [`Self::set_playback`] with `playing: true` (the user still wants it
-    /// to play); `playing: false` means the user paused and ends the hold.
+    /// Whether a new track is waiting for reachable guests to be ready.
+    /// While held, report the user's intent in [`Self::set_playback`]:
+    /// `playing: true` keeps waiting and `playing: false` cancels the hold.
     pub fn playback_held(&self) -> bool {
-        self.gate.is_some()
+        self.anchor.preparing
     }
 
     #[cfg(test)]
@@ -724,26 +729,43 @@ impl HostSession {
 
     /// Joined guests that announced ready tracks, are reachable, and cannot
     /// start `track` right away. Unreachable guests are never waited for.
-    fn waits_for(&self, track: &str, now_ns: i64) -> bool {
-        self.ready.iter().any(|(peer, tracks)| {
-            self.guests.contains_key(peer)
-                && self.peer_last_heard_ns.get(peer).is_some_and(|t| now_ns.saturating_sub(*t) < PEER_SILENT_NS)
-                && !tracks.iter().any(|t| t == track)
+    fn waits_for(&self, track: &str, revision: Option<u64>, now_ns: i64) -> bool {
+        self.ready.iter().any(|(peer, ready)| {
+            let prepared = match ready {
+                GuestReady::Target { target, suspended } => {
+                    *suspended || (revision.is_some() && target.as_ref().is_some_and(|t| t.revision == revision && t.track_id == track))
+                }
+                GuestReady::LegacyTracks(tracks) => tracks.iter().any(|t| t == track),
+            };
+            !prepared && self.peer_last_heard_ns.get(peer).is_some_and(|t| now_ns.saturating_sub(*t) < PEER_SILENT_NS)
         })
     }
 
-    /// Starts the held track once nobody is waited for or [`READY_WAIT_NS`] passed.
+    /// Starts the held track once the host is ready and the guest wait is over.
     fn release_if_ready(&mut self, now_ns: i64) -> Vec<Out> {
-        let Some(gate) = &self.gate else { return Vec::new() };
-        let waiting = self.anchor.track_id.as_deref().is_some_and(|t| self.waits_for(t, now_ns));
-        if waiting && now_ns.saturating_sub(gate.since_ns) < READY_WAIT_NS {
+        if !self.playback_held() || !self.host_ready {
             return Vec::new();
         }
-        let position_ms = gate.position_ms;
-        self.gate = None;
+        if !self.skip_guest_wait && self.anchor.track_id.as_deref().is_some_and(|t| self.waits_for(t, Some(self.anchor.seq), now_ns)) {
+            return Vec::new();
+        }
+        self.skip_guest_wait = false;
+        self.anchor.preparing = false;
         self.started = true;
-        self.anchor = Anchor { seq: self.anchor.seq + 1, queue_version: self.queue.queue().version, position_ms, host_mono_ns: now_ns, playing: true, ..self.anchor.clone() };
+        self.anchor.seq += 1;
+        self.anchor.queue_version = self.queue.queue().version;
+        self.anchor.host_mono_ns = now_ns;
+        self.anchor.playing = true;
         self.flush_anchor(now_ns)
+    }
+
+    /// Ends the guest wait when the host explicitly presses Play.
+    pub fn start_held_playback(&mut self, now_ns: i64) -> Vec<Out> {
+        if !self.playback_held() {
+            return Vec::new();
+        }
+        self.skip_guest_wait = true;
+        self.release_if_ready(now_ns)
     }
 
     /// Host player state changed (play, pause, seek, new track). Coalesced
@@ -754,24 +776,26 @@ impl HostSession {
     /// start it yet, it is published paused and [`Self::playback_held`]
     /// tells the app to wait.
     pub fn set_playback(&mut self, item_id: Option<String>, track_id: Option<String>, position_ms: i64, playing: bool, now_ns: i64) -> Vec<Out> {
+        self.set_playback_with_readiness(item_id, track_id, position_ms, playing, true, now_ns)
+    }
+
+    /// `host_ready` is false while the host is still preparing the reported position.
+    pub fn set_playback_with_readiness(&mut self, item_id: Option<String>, track_id: Option<String>, position_ms: i64, playing: bool, host_ready: bool, now_ns: i64) -> Vec<Out> {
+        self.host_ready = host_ready;
         let track_changed = item_id != self.anchor.item_id || track_id != self.anchor.track_id;
-        if let Some(gate) = &mut self.gate {
-            if !track_changed && playing {
-                gate.position_ms = position_ms.max(0);
-                return Vec::new();
-            }
-            // Paused by the user, or another track: the hold ends. A resume of
-            // the same track does not wait again.
-            self.gate = None;
-            self.started = !track_changed;
+        let position_ms = position_ms.max(0);
+        let still_held = self.playback_held() && !track_changed && playing;
+        if still_held && position_ms == self.anchor.position_ms {
+            return self.release_if_ready(now_ns);
+        }
+        if !still_held {
+            self.skip_guest_wait = false;
         }
         if track_changed {
             self.started = false;
         }
-        let held = playing && !self.started && track_id.as_deref().is_some_and(|t| self.waits_for(t, now_ns));
-        if held {
-            self.gate = Some(Gate { since_ns: now_ns, position_ms: position_ms.max(0) });
-        } else if playing {
+        let held = still_held || (playing && track_id.as_deref().is_some_and(|t| !host_ready || (!self.started && self.waits_for(t, None, now_ns))));
+        if playing && !held {
             self.started = true;
         }
         self.anchor = Anchor {
@@ -780,9 +804,10 @@ impl HostSession {
             queue_version: self.queue.queue().version,
             item_id,
             track_id,
-            position_ms: position_ms.max(0),
+            position_ms,
             host_mono_ns: now_ns,
             playing: playing && !held,
+            preparing: held,
         };
         self.sync_run();
         if track_changed || held || now_ns - self.last_anchor_sent_ns >= DEBOUNCE_NS {
@@ -846,7 +871,7 @@ impl HostSession {
         self.grace_peers.clear();
         self.pending_cmds.clear();
         self.ready.clear();
-        self.gate = None;
+        self.anchor.preparing = false;
         vec![all(Msg::End { reason: EndReason::HostEnded })]
     }
 }

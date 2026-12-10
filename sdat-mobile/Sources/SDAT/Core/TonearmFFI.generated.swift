@@ -2975,12 +2975,9 @@ public protocol LiveGuestProtocol: AnyObject, Sendable {
     func setControlObserver(observer: LiveControlObserver?) 
     
     /**
-     * Tracks this device can start right away: the one loaded in the player
-     * and ready to play, and upcoming ones cached on disk (at most 8 are
-     * kept). The host waits briefly for them before starting a new track.
-     * Cheap to call on every tick; only changes are sent.
+     * Reports the paused target the player has prepared, or `None` while loading.
      */
-    func setReadyTracks(trackIds: [String]) 
+    func setReadyTarget(target: LiveTarget?, suspended: Bool)
     
     /**
      * No effect any more: the drift policy never changes the rate. Kept for
@@ -3242,16 +3239,14 @@ open func setControlObserver(observer: LiveControlObserver?)  {try! rustCall() {
 }
     
     /**
-     * Tracks this device can start right away: the one loaded in the player
-     * and ready to play, and upcoming ones cached on disk (at most 8 are
-     * kept). The host waits briefly for them before starting a new track.
-     * Cheap to call on every tick; only changes are sent.
+     * Reports the paused target the player has prepared, or `None` while loading.
      */
-open func setReadyTracks(trackIds: [String])  {try! rustCall() {
+open func setReadyTarget(target: LiveTarget?, suspended: Bool)  {try! rustCall() {
         uniffiCallStatus in
-    uniffi_tonearm_ffi_fn_method_liveguest_set_ready_tracks(
+    uniffi_tonearm_ffi_fn_method_liveguest_set_ready_target(
             self.uniffiCloneHandle(),
-        FfiConverterSequenceString.lower(trackIds),uniffiCallStatus
+        FfiConverterOptionTypeLiveTarget.lower(target),
+        FfiConverterBool.lower(suspended),uniffiCallStatus
     )
 }
 }
@@ -3382,9 +3377,9 @@ public protocol LiveHostProtocol: AnyObject, Sendable {
     func playNextOffset(trackIds: [String])  -> UInt32
     
     /**
-     * Whether a new track waits for the guests to have it ready (a few
-     * seconds at most): keep the player paused while it does, and resume
-     * once it is `false`. Meanwhile keep calling `set_playback` with
+     * Whether a new track is waiting for reachable guests to be ready.
+     * Keep the player paused while it waits and resume once it is `false`.
+     * Meanwhile keep calling `set_playback` with
      * `playing: true`; `playing: false` (the user paused) ends the wait.
      */
     func playbackHeld()  -> Bool
@@ -3406,9 +3401,10 @@ public protocol LiveHostProtocol: AnyObject, Sendable {
     func setPlayNextObserver(observer: LivePlayNextObserver?) 
     
     /**
-     * Call on play, pause, seek and track change.
+     * Call on play, pause, seek and track change. `host_ready` is false
+     * when the host is still preparing the position of a held track.
      */
-    func setPlayback(itemId: String?, trackId: String?, positionMs: Int64, playing: Bool) 
+    func setPlayback(itemId: String?, trackId: String?, positionMs: Int64, playing: Bool, hostReady: Bool)
     
     /**
      * Replaces the shared queue (max 500); returns one entry id per track.
@@ -3428,6 +3424,11 @@ public protocol LiveHostProtocol: AnyObject, Sendable {
      */
     func setQueueEntries(entries: [LiveQueueEntry]) throws 
     
+    /**
+     * Starts a held track when the host explicitly presses Play.
+     */
+    func startHeldPlayback()
+
 }
 /**
  * A session this device hosts.
@@ -3590,9 +3591,9 @@ open func playNextOffset(trackIds: [String]) -> UInt32  {
 }
     
     /**
-     * Whether a new track waits for the guests to have it ready (a few
-     * seconds at most): keep the player paused while it does, and resume
-     * once it is `false`. Meanwhile keep calling `set_playback` with
+     * Whether a new track is waiting for reachable guests to be ready.
+     * Keep the player paused while it waits and resume once it is `false`.
+     * Meanwhile keep calling `set_playback` with
      * `playing: true`; `playing: false` (the user paused) ends the wait.
      */
 open func playbackHeld() -> Bool  {
@@ -3642,16 +3643,18 @@ open func setPlayNextObserver(observer: LivePlayNextObserver?)  {try! rustCall()
 }
     
     /**
-     * Call on play, pause, seek and track change.
+     * Call on play, pause, seek and track change. `host_ready` is false
+     * when the host is still preparing the position of a held track.
      */
-open func setPlayback(itemId: String?, trackId: String?, positionMs: Int64, playing: Bool)  {try! rustCall() {
+open func setPlayback(itemId: String?, trackId: String?, positionMs: Int64, playing: Bool, hostReady: Bool)  {try! rustCall() {
         uniffiCallStatus in
     uniffi_tonearm_ffi_fn_method_livehost_set_playback(
             self.uniffiCloneHandle(),
         FfiConverterOptionString.lower(itemId),
         FfiConverterOptionString.lower(trackId),
         FfiConverterInt64.lower(positionMs),
-        FfiConverterBool.lower(playing),uniffiCallStatus
+        FfiConverterBool.lower(playing),
+        FfiConverterBool.lower(hostReady),uniffiCallStatus
     )
 }
 }
@@ -3698,6 +3701,17 @@ open func setQueueEntries(entries: [LiveQueueEntry])throws   {try rustCallWithEr
 }
 }
     
+    /**
+     * Starts a held track when the host explicitly presses Play.
+     */
+open func startHeldPlayback()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_method_livehost_start_held_playback(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+
 
     
 }
@@ -8364,14 +8378,16 @@ public struct LiveTarget: Equatable, Hashable {
     public var trackId: String?
     public var positionMs: Int64
     public var playing: Bool
+    public var preparationRevision: UInt64?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(itemId: String?, trackId: String?, positionMs: Int64, playing: Bool) {
+    public init(itemId: String?, trackId: String?, positionMs: Int64, playing: Bool, preparationRevision: UInt64?) {
         self.itemId = itemId
         self.trackId = trackId
         self.positionMs = positionMs
         self.playing = playing
+        self.preparationRevision = preparationRevision
     }
 
     
@@ -8393,7 +8409,8 @@ public struct FfiConverterTypeLiveTarget: FfiConverterRustBuffer {
                 itemId: FfiConverterOptionString.read(from: &buf), 
                 trackId: FfiConverterOptionString.read(from: &buf), 
                 positionMs: FfiConverterInt64.read(from: &buf), 
-                playing: FfiConverterBool.read(from: &buf)
+                playing: FfiConverterBool.read(from: &buf),
+                preparationRevision: FfiConverterOptionUInt64.read(from: &buf)
         )
     }
 
@@ -8402,6 +8419,7 @@ public struct FfiConverterTypeLiveTarget: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.trackId, into: &buf)
         FfiConverterInt64.write(value.positionMs, into: &buf)
         FfiConverterBool.write(value.playing, into: &buf)
+        FfiConverterOptionUInt64.write(value.preparationRevision, into: &buf)
     }
 }
 
@@ -13288,6 +13306,30 @@ fileprivate struct FfiConverterOptionUInt32: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionUInt64: FfiConverterRustBuffer {
+    typealias SwiftType = UInt64?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterUInt64.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterUInt64.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionInt64: FfiConverterRustBuffer {
     typealias SwiftType = Int64?
 
@@ -16617,7 +16659,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_method_liveguest_set_control_observer() != 13492) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_method_liveguest_set_ready_tracks() != 10625) {
+    if (uniffi_tonearm_ffi_checksum_method_liveguest_set_ready_target() != 47170) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_liveguest_set_seek_only() != 26510) {
@@ -16653,7 +16695,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_method_livehost_play_next_offset() != 29675) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_method_livehost_playback_held() != 1268) {
+    if (uniffi_tonearm_ffi_checksum_method_livehost_playback_held() != 61237) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_livehost_set_control_observer() != 1340) {
@@ -16665,7 +16707,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_method_livehost_set_play_next_observer() != 44169) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_method_livehost_set_playback() != 50320) {
+    if (uniffi_tonearm_ffi_checksum_method_livehost_set_playback() != 26329) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_livehost_set_queue() != 50067) {
@@ -16675,6 +16717,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_livehost_set_queue_entries() != 20825) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_method_livehost_start_held_playback() != 42587) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_liveobserver_on_update() != 17186) {

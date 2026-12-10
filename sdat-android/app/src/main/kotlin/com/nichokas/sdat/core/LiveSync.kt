@@ -11,6 +11,7 @@ import uniffi.tonearm_ffi.LiveGuestInterface
 import uniffi.tonearm_ffi.LiveCommand
 import uniffi.tonearm_ffi.LiveHostInterface
 import uniffi.tonearm_ffi.LivePath
+import uniffi.tonearm_ffi.LiveTarget
 import uniffi.tonearm_ffi.LiveUpdate
 import uniffi.tonearm_ffi.Track
 
@@ -79,6 +80,8 @@ interface LiveFollower {
     val loading: Boolean
     /** False once the local copy of the track ended, so the host's next anchor reloads it even for the same song. */
     val liveHasItem: Boolean
+    /** The current item is prepared and can play from its present position. */
+    val liveReady: Boolean
     /** True when the local copy ended naturally (as opposed to never loaded or errored). */
     val liveEnded: Boolean get() = false
     /** Known duration (ms) of the current track, or <= 0 when unknown. */
@@ -125,7 +128,7 @@ internal class HostPublisher(
         private set
     private var sent: Anchor? = null
 
-    private data class Anchor(val item: String?, val playing: Boolean, val ms: Long, val at: Long)
+    private data class Anchor(val item: String?, val playing: Boolean, val ms: Long, val at: Long, val hostReady: Boolean)
 
     private var applyingQueueEdit = false
 
@@ -140,7 +143,7 @@ internal class HostPublisher(
     }
 
     /** [queue]: the playing track first (when there is one), then everything queued after it. */
-    fun publish(current: String?, queue: List<String>, playerPlaying: Boolean, positionMs: Long, queueEdit: LiveCommand? = null) {
+    fun publish(current: String?, queue: List<String>, playerPlaying: Boolean, positionMs: Long, queueEdit: LiveCommand? = null, hostReady: Boolean = true) {
         if (applyingQueueEdit) return
         // A held player still means to play.
         val playing = playerPlaying || held
@@ -159,12 +162,13 @@ internal class HostPublisher(
         val item = if (current == null) null else itemIds.firstOrNull()
         val at = now()
         val s = sent
-        if (!force && s != null && s.item == item && s.playing == playing && at - s.at < REFRESH_MS) {
-            val expected = s.ms + if (playing) at - s.at else 0
-            if (abs(expected - positionMs) < JUMP_MS) return holdPlayer(playerPlaying)
+        if (!force && s != null && s.item == item && s.playing == playing && s.hostReady == hostReady && at - s.at < REFRESH_MS) {
+            val expected = s.ms + if (playing && !held) at - s.at else 0
+            val unchanged = if (held) positionMs == s.ms else abs(expected - positionMs) < JUMP_MS
+            if (unchanged) return holdPlayer(playerPlaying)
         }
-        host.setPlayback(item, current, positionMs, playing)
-        sent = Anchor(item, playing, positionMs, at)
+        host.setPlayback(item, current, positionMs, playing, hostReady)
+        sent = Anchor(item, playing, positionMs, at, hostReady)
         holdPlayer(playerPlaying)
     }
 
@@ -272,7 +276,16 @@ internal class GuestFollower(
     fun tick() {
         logDiagnostics()
         val lat = latencyMs()
-        val t = guest.target(lat) ?: return
+        val target = guest.target(lat)
+        if (target != null) follow(target, lat)
+        val ready = target?.takeIf {
+            !it.playing && it.trackId != null && it.trackId == player.currentId && !player.isPlaying && player.liveReady &&
+                abs(player.livePositionMs - it.positionMs) <= pausedSeekTolerance(it)
+        }
+        guest.setReadyTarget(target = ready, suspended = player.systemPaused)
+    }
+
+    private fun follow(t: LiveTarget, lat: Long) {
         val trackId = t.trackId ?: run {
             if (player.isPlaying) player.pause()
             return
@@ -342,7 +355,7 @@ internal class GuestFollower(
             return
         }
         if (!t.playing) {
-            if (abs(player.livePositionMs - t.positionMs) > PAUSED_SEEK_MS) player.seekTo(t.positionMs)
+            if (abs(player.livePositionMs - t.positionMs) > pausedSeekTolerance(t)) player.seekTo(t.positionMs)
             return
         }
         if (!player.liveAdvancing) return
@@ -370,6 +383,9 @@ internal class GuestFollower(
         player.liveSeek(seek.positionMs)
     }
 
+    private fun pausedSeekTolerance(target: LiveTarget) =
+        if (target.preparationRevision == null) PAUSED_SEEK_MS else PREPARATION_SEEK_MS
+
     /** The host's position for the track loaded here, or null when it is on another track. */
     fun hostPosition(): HostAt? {
         val lat = latencyMs()
@@ -393,6 +409,7 @@ internal class GuestFollower(
     companion object {
         /** A paused guest further than this from the host is moved there (a paused seek is inaudible). */
         const val PAUSED_SEEK_MS = 1_000L
+        const val PREPARATION_SEEK_MS = 50L
         /** Quiet time after a start or a drift seek before measuring again. */
         const val SEEK_SETTLE_MS = 3_000L
         /** Manual delay change that triggers one realigning seek; smaller ones are jitter. */

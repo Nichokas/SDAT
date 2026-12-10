@@ -506,6 +506,7 @@ fn on_bus_message(msg: &gst::Message) {
                 && msg.src().is_some_and(|src| src == p.element.upcast_ref::<gst::Object>())
             {
                 p.route.fallback_prerolled();
+                crate::live::confirm_held_seek();
             }
         }
         MessageView::Buffering(b) => fire(Trigger::Buffering(b.percent() < 100)),
@@ -932,7 +933,7 @@ pub fn seek_to_position(position: Duration, precise: bool) -> bool {
 
 /// `false` when the pipeline refused the seek.
 fn try_seek(position: Duration, precise: bool) -> bool {
-    playbin().is_some_and(|p| seek_on(&*p, position, precise))
+    playbin().is_some_and(|p| crate::live::seek_while_held(position, || seek_on(&*p, position, precise)))
 }
 
 fn seek_on(playbin: &dyn statemachine::Playbin, position: Duration, precise: bool) -> bool {
@@ -1440,11 +1441,7 @@ pub fn play_at(source: Option<PlaybackSource>, tracks: Vec<Track>, position: Dur
                     if with(|p| p.machine.start_pending()).unwrap_or(false) || playback_state_changed().get().loading {
                         return glib::ControlFlow::Continue;
                     }
-                    if with(|p| p.machine.paused_stream_needs_reload()).unwrap_or(false)
-                        && let Some(track) = track_changed().with(|t| t.as_ref().map(|event| event.track.clone()))
-                    {
-                        // Preroll the replacement before seeking so the beginning is never heard.
-                        restart_track(track, true);
+                    if reload_paused_stream() {
                         return glib::ControlFlow::Continue;
                     }
                     tries += 1;
@@ -1479,6 +1476,28 @@ pub fn play_at(source: Option<PlaybackSource>, tracks: Vec<Track>, position: Dur
 /// Current playback position as reported by `GStreamer`.
 pub fn position() -> Option<Duration> {
     playbin().and_then(|p| statemachine::Playbin::query_position(&*p))
+}
+
+/// Reloads an expired paused stream without starting playback.
+pub fn reload_paused_stream() -> bool {
+    if with(|p| p.machine.paused_stream_needs_reload() && !p.machine.has_queued_stop_or_start()).unwrap_or(false)
+        && let Some(track) = track_changed().with(|t| t.as_ref().map(|event| event.track.clone()))
+    {
+        restart_track(track, true);
+        return true;
+    }
+    false
+}
+
+/// The position the paused pipeline has finished preparing, including after a seek.
+pub fn prerolled_position() -> Option<Duration> {
+    let p = playbin()?;
+    let (result, current, pending) = p.element.state(gst::ClockTime::ZERO);
+    if result == Ok(gst::StateChangeSuccess::Success) && current == gst::State::Paused && pending == gst::State::VoidPending {
+        statemachine::Playbin::query_position(&*p)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

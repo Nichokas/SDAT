@@ -33,7 +33,6 @@ import uniffi.tonearm_ffi.LiveSendOutcome
 import uniffi.tonearm_ffi.LiveTrackDuration
 import uniffi.tonearm_ffi.LiveUpdate
 import uniffi.tonearm_ffi.Track
-import uniffi.tonearm_ffi.audioCacheHas
 import uniffi.tonearm_ffi.liveIsInvite
 import uniffi.tonearm_ffi.track
 import uniffi.tonearm_ffi.tracksByIds
@@ -239,10 +238,7 @@ object Live {
             player.liveEngine.liveTarget = f::hostPosition
             player.liveEngine.prepareLiveJoin()
             every(250) {
-                if (mode == LiveMode.Joined) {
-                    reportReady(g)
-                    f.tick()
-                }
+                if (mode == LiveMode.Joined) f.tick()
             }
         } catch (_: FfiException) {
             mode = LiveMode.Ended("This invitation isn't valid.")
@@ -493,19 +489,17 @@ object Live {
     /** Play/pause from the UI or the media notification. */
     fun userToggle() {
         if (refusesOffline()) return
-        // The held player shows paused: the button asks for play.
-        if (heldPlayPause(play = true)) return
-        val hostPlaying = hostPlaying()
-        if (hostPlaying && resumeLocally()) return
-        val handled = if (hostPlaying) route(LiveCommand.Pause) else requestPlay()
-        if (!handled) player.toggle()
+        if (startHeldPlayback()) return
+        val playing = hostPlaying()
+        if (resumeLocally(hostPlaying = playing)) return
+        if (!route(if (playing) LiveCommand.Pause else LiveCommand.Play)) player.toggle()
     }
 
     fun userPlay() {
         if (refusesOffline()) return
-        if (heldPlayPause(play = true)) return
-        if (hostPlaying() && resumeLocally()) return
-        if (!requestPlay() && !player.playing) player.toggle()
+        if (startHeldPlayback()) return
+        if (resumeLocally(hostPlaying = hostPlaying())) return
+        if (!route(LiveCommand.Play) && !player.playing) player.toggle()
     }
 
     fun userPause() {
@@ -519,17 +513,17 @@ object Live {
         if (!route(LiveCommand.Next)) player.next()
     }
 
-    /** An explicit play also lifts a local system pause, otherwise the guest would stay silent once the host resumes. */
-    private fun requestPlay(): Boolean {
-        if (!route(LiveCommand.Play)) return false
-        if (guestControl && player.liveEngine.systemPaused) player.liveEngine.clearSystemPause()
-        return true
+    /** Clears the guest's system pause. A guest with control can also start a paused host. */
+    private fun resumeLocally(hostPlaying: Boolean): Boolean {
+        if (guest == null || !player.liveEngine.systemPaused || !hostPlaying && !guestControl) return false
+        player.liveEngine.clearSystemPause()
+        return hostPlaying
     }
 
-    /** Guest paused by the system while the host plays: "play" means resume here, not change the host. */
-    private fun resumeLocally(): Boolean {
-        if (guest == null || !player.liveEngine.systemPaused) return false
-        player.liveEngine.clearSystemPause()
+    private fun startHeldPlayback(): Boolean {
+        val h = host ?: return false
+        if (publisher?.held != true) return false
+        h.startHeldPlayback()
         return true
     }
 
@@ -660,7 +654,7 @@ object Live {
         return true
     }
 
-    /** Host: polls a held new track until it may start (a few seconds at most). */
+    /** Host: polls a held new track until it may start. */
     private fun watchHold(gen: Int) {
         if (holdJob?.isActive == true) return
         holdJob = session?.launch {
@@ -673,7 +667,10 @@ object Live {
         val p = publisher ?: return
         val current = player.track
         val queue = listOfNotNull(current) + player.userQueue + player.upNext
-        p.publish(current?.id, queue.map { it.id }, player.liveEngine.livePublishedPlaying, player.liveEngine.livePublishedPositionMs, queueEdit)
+        p.publish(
+            current?.id, queue.map { it.id }, player.liveEngine.livePublishedPlaying, player.liveEngine.livePublishedPositionMs, queueEdit,
+            hostReady = !player.loading,
+        )
     }
 
     // Guest
@@ -693,15 +690,6 @@ object Live {
         cache[id] = t
         recordDurations(listOf(t))
         return t
-    }
-
-    /** Tells the host which tracks can start right away (the loaded one and cached upcoming ones). */
-    private fun reportReady(g: LiveGuest) {
-        val e = player.liveEngine
-        val loaded = e.currentId?.takeIf { e.liveHasItem && !e.loading }
-        val request = prefs.streamRequest
-        val cached = upNext.take(3).map { it.track.id }.filter { audioCacheHas(it, request) }
-        g.setReadyTracks(listOfNotNull(loaded) + cached)
     }
 
     private fun recordDurations(tracks: List<Track>) {
