@@ -387,28 +387,30 @@ final class Live {
 
     private func refuse() { Chrome.shared.flash("The host controls playback") }
 
+    private var hostPlaying: Bool { guest?.target(latencyMs: 0)?.playing ?? false }
+
     /// Play/pause from the UI or the lock screen.
     func userToggle() {
         if refusesOffline() { return }
         // The held player shows paused: the button asks for play.
         if heldPlayPause(play: true) { return }
-        if resumeLocally() { return }
-        let hostPlaying = guest?.target(latencyMs: 0)?.playing ?? false
-        if !route(hostPlaying ? .pause : .play) { player.toggle() }
+        let playing = hostPlaying
+        if resumeLocally(hostPlaying: playing) { return }
+        if !route(playing ? .pause : .play) { player.toggle() }
     }
 
     func userPlay() {
         if refusesOffline() { return }
         if heldPlayPause(play: true) { return }
-        if resumeLocally() { return }
+        if resumeLocally(hostPlaying: hostPlaying) { return }
         if !route(.play), !player.isPlaying { player.toggle() }
     }
 
-    /// Clears a guest's system pause locally so it can follow the host again.
-    private func resumeLocally() -> Bool {
+    /// Clears the guest's system pause. A guest with control can also start a paused host.
+    private func resumeLocally(hostPlaying: Bool) -> Bool {
         guard guest != nil, player.liveEngine.systemPaused else { return false }
         player.liveEngine.clearSystemPause()
-        return true
+        return hostPlaying || !guestControl
     }
     func userPause() {
         if refusesOffline() { return }

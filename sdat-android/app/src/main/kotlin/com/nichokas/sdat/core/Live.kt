@@ -454,14 +454,15 @@ object Live {
         if (refusesOffline()) return
         // The held player shows paused: the button asks for play.
         if (heldPlayPause(play = true)) return
-        if (resumeLocally()) return
-        if (!route(if (hostPlaying()) LiveCommand.Pause else LiveCommand.Play)) player.toggle()
+        val playing = hostPlaying()
+        if (resumeLocally(hostPlaying = playing)) return
+        if (!route(if (playing) LiveCommand.Pause else LiveCommand.Play)) player.toggle()
     }
 
     fun userPlay() {
         if (refusesOffline()) return
         if (heldPlayPause(play = true)) return
-        if (resumeLocally()) return
+        if (resumeLocally(hostPlaying = hostPlaying())) return
         if (!route(LiveCommand.Play) && !player.playing) player.toggle()
     }
 
@@ -476,11 +477,11 @@ object Live {
         if (!route(LiveCommand.Next)) player.next()
     }
 
-    /** Clears a guest's system pause locally so it can follow the host again. */
-    private fun resumeLocally(): Boolean {
+    /** Clears the guest's system pause. A guest with control can also start a paused host. */
+    private fun resumeLocally(hostPlaying: Boolean): Boolean {
         if (guest == null || !player.liveEngine.systemPaused) return false
         player.liveEngine.clearSystemPause()
-        return true
+        return hostPlaying || !guestControl
     }
 
     /** Guests with control ask the host, which moves everyone at once; false: seek locally. */
