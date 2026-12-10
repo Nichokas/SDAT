@@ -509,7 +509,8 @@ impl GuestSession {
                 self.hello_sent_ns = None;
                 self.host_name.clone_from(&host_name);
                 // A different host epoch means the host restarted: start over.
-                if self.anchor.as_ref().is_some_and(|a| a.epoch != anchor.epoch) {
+                let host_restarted = self.anchor.as_ref().is_some_and(|a| a.epoch != anchor.epoch);
+                if host_restarted {
                     self.queue = GuestQueue::new();
                     self.anchor = None;
                     self.clock.reset();
@@ -525,9 +526,14 @@ impl GuestSession {
                 }
                 self.set_control(guest_control, &mut ev);
                 self.set_features(&features);
-                if joining && self.ready.is_some() {
+                if self.ready.is_some() {
+                    // Every accepted Hello clears readiness, including a retry on this stream.
                     self.ready_sent = None;
-                    out.extend(self.set_ready_target(None, false));
+                    if joining || host_restarted {
+                        out.extend(self.set_ready_target(None, false));
+                    } else {
+                        out.extend(self.ready_msg());
+                    }
                 }
                 if joining {
                     ev.insert(0, GuestEvent::Joined { host_name });

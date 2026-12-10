@@ -2098,6 +2098,32 @@ fn suspended_guest_does_not_block_playback_and_host_can_start_a_held_track() {
 }
 
 #[test]
+fn a_retried_welcome_restores_the_guest_readiness_the_host_reset() {
+    for suspended in [false, true] {
+        let mut w = World::new(0, 20 * MS);
+        assert!(w.guest.set_ready_target(None, false).is_none());
+        let first = w.host.on_message("g", w.guest.hello(), 100 * S);
+
+        // The first Welcome is delayed long enough for the guest to retry.
+        let t = 100 * S + HELLO_RETRY_NS;
+        let (out, _) = w.guest.tick(t);
+        let retry = out.into_iter().find(|m| matches!(m, Msg::Hello { .. })).expect("retried Hello");
+        w.deliver(first, t);
+
+        let held = w.host.set_playback_with_readiness(Some("i1".into()), Some("1".into()), 0, true, false, t + S);
+        w.deliver(held, t + S);
+        let prepared = (!suspended).then(|| prepared("1", w.host.anchor().seq));
+        let report = w.guest.set_ready_target(prepared, suspended).expect("readiness report");
+        w.send_guest(vec![report], t + S + 100 * MS);
+
+        // The retry arrives after the report and resets readiness at the host.
+        w.send_guest(vec![retry], t + S + 200 * MS);
+        let out = w.host.set_playback_with_readiness(Some("i1".into()), Some("1".into()), 0, true, true, t + 2 * S);
+        assert!(sent_anchor(&out).is_some_and(|a| a.playing), "the duplicate Welcome restores readiness");
+    }
+}
+
+#[test]
 fn guest_reports_ready_tracks_to_hosts_that_read_them() {
     use super::super::proto::FEATURE_READY;
     let mut h = HostSession::new("H".into(), 0);
