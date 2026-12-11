@@ -552,7 +552,12 @@ impl Page {
         };
         // The router keeps this page, so the period may have rolled over while another page was shown.
         let revisit = with(|p| {
-            p.loaded_current();
+            // The plays on this device change with every song, so their stats are read again on each visit.
+            if let Some(stats) = p.loaded_current()
+                && stats.source == Source::Device
+            {
+                stats.load(p, false, true);
+            }
         });
         self.widget.connect_map(move |_| revisit());
         let refresh = with(|p| p.current().load(p, true, true));
@@ -612,7 +617,8 @@ impl Page {
         self.all_tracks.set(false);
         let stats = self.current();
         self.render(&stats, None);
-        stats.load(self, false, false);
+        let device = stats.source == Source::Device;
+        stats.load(self, false, device);
     }
 
     fn changed(self: &Rc<Self>, stats: &Rc<PeriodStats>, part: Part) {

@@ -9,7 +9,10 @@ struct StatsView: View {
         let key = store.key(for: source)
         StatsPageView(source: source, page: store.page(key), selection: $store.selection) { store.retry($0, key) }
             .refreshable { await StatsStore.shared.refresh(key) }
-            .task(id: key) { StatsStore.shared.ensure(key) }
+            .task(id: key) {
+                // The plays on this device change with every song, so their stats are read again on each visit.
+                if source == .device { await StatsStore.shared.refresh(key) } else { StatsStore.shared.ensure(key) }
+            }
             .navigationTitle("Stats")
             .scrollEdgeEffectStyle(.soft, for: .all)
             .profileToolbar(leaderboard: source != .device)

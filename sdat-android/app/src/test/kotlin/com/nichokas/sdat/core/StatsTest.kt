@@ -235,6 +235,15 @@ class StatsTest {
         assertEquals(Load.Ready(decades), stats.sections.decades)
     }
 
+    @Test fun theDeviceReadsItsPlaysAgainOnEachVisit() = runBlocking {
+        val stats = store().period(StatsSource.Device, 0)
+        stats.load()?.join()
+        source.calls.clear()
+        stats.load()?.join()
+        assertEquals(listOf("overview device WEEK 0", "listening", "discovery", "decades"), source.calls)
+        assertEquals(false, stats.refreshing)
+    }
+
     @Test fun deviceTroubleDoesNotNameLastFm() = runBlocking {
         source.overviews += java.io.IOException("disk")
         val stats = store().period(StatsSource.Device, 0)

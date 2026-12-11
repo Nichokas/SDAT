@@ -115,8 +115,8 @@ class PeriodStats(
     private var valid = true
     private val lastFmUser = (source as? StatsSource.LastFm)?.user
 
-    /** Does nothing while a load runs. */
-    fun load(): Job? = if (job?.isActive == true) null else start(refresh = false)
+    /** Does nothing while a load runs. The plays on this device change with every song, so their stats are read again. */
+    fun load(): Job? = if (job?.isActive == true) null else start(refresh = lastFmUser == null, indicate = false)
 
     /** Replaces a running load: the sections load one after the other, so a retry or refresh would wait for all of them. */
     fun reload(refresh: Boolean = false): Job? {
@@ -131,9 +131,9 @@ class PeriodStats(
         refreshing = false
     }
 
-    private fun start(refresh: Boolean): Job? {
+    private fun start(refresh: Boolean, indicate: Boolean = refresh): Job? {
         if (!valid) return null
-        refreshing = refresh
+        refreshing = indicate
         return scope.launch {
             try {
                 val shown = sections.overview
