@@ -68,8 +68,10 @@ fn history() -> MutexGuard<'static, History> {
 impl History {
     fn plays(&mut self) -> &mut Vec<Play> {
         if self.plays.is_none() {
-            let text = self.path.as_ref().and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
-            self.torn = !text.is_empty() && !text.ends_with('\n');
+            let bytes = self.path.as_ref().and_then(|p| fs::read(p).ok()).unwrap_or_default();
+            self.torn = bytes.last().is_some_and(|&b| b != b'\n');
+            // Lossy: a line cut inside a character must not cost the lines before it.
+            let text = String::from_utf8_lossy(&bytes);
             let mut plays: Vec<Play> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
             plays.sort_by_key(|p| p.at);
             self.plays = Some(plays);
@@ -114,6 +116,8 @@ impl History {
         let line = if std::mem::take(&mut self.torn) { format!("\n{line}\n") } else { format!("{line}\n") };
         let written = path.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| OpenOptions::new().create(true).append(true).open(path)?.write_all(line.as_bytes()));
         if let Err(e) = written {
+            // It may have written part of the line.
+            self.torn = true;
             log::warn!("could not save a play to the device stats: {e}");
         }
     }
@@ -357,7 +361,10 @@ mod tests {
     fn plays_survive_a_relaunch_and_a_torn_line() {
         let path = std::env::temp_dir().join(format!("sdat-plays-{}.jsonl", std::process::id()));
         let line = serde_json::to_string(&play(MONDAY, "Mira Lane", "Harbour Lights", "Tide")).expect("json");
-        fs::write(&path, format!("{line}\n{{\"at\": 12")).expect("write");
+        // Cut off inside "é", so the file does not end in valid UTF-8.
+        let mut bytes = format!("{line}\n{{\"at\": 12, \"title\": \"é").into_bytes();
+        bytes.pop();
+        fs::write(&path, bytes).expect("write");
         let mut h = History { path: Some(path.clone()), ..History::default() };
         h.record(play(MONDAY - DAY, "Saint Ivory", "Glass Hours", "Pane"));
         let mut again = History { path: Some(path.clone()), ..History::default() };
