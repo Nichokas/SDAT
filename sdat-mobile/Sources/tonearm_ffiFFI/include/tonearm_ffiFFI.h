@@ -1614,6 +1614,12 @@ uint64_t uniffi_tonearm_ffi_fn_func_stats_decades(uint64_t generation, RustBuffe
 uint64_t uniffi_tonearm_ffi_fn_func_stats_discovery(uint64_t generation, RustBuffer source, RustBuffer period
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_STATS_HISTORY_FORGET
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_STATS_HISTORY_FORGET
+void uniffi_tonearm_ffi_fn_func_stats_history_forget(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_STATS_HISTORY_OPEN
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_STATS_HISTORY_OPEN
 void uniffi_tonearm_ffi_fn_func_stats_history_open(RustBuffer path, RustCallStatus *_Nonnull out_status
@@ -2472,6 +2478,12 @@ uint16_t uniffi_tonearm_ffi_checksum_func_stats_decades(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_STATS_DISCOVERY
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_STATS_DISCOVERY
 uint16_t uniffi_tonearm_ffi_checksum_func_stats_discovery(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_STATS_HISTORY_FORGET
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_STATS_HISTORY_FORGET
+uint16_t uniffi_tonearm_ffi_checksum_func_stats_history_forget(void
     
 );
 #endif

@@ -176,6 +176,11 @@
             <summary>Last.fm User</summary>
             <description>The name of the logged in Last.fm user</description>
         </key>
+		<key name="stats-from-lastfm" type="b">
+            <default>false</default>
+            <summary>Stats from Last.fm</summary>
+            <description>Whether the Stats page shows the Last.fm scrobbles instead of the plays on this device</description>
+        </key>
 
     </schema>
 

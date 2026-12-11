@@ -86,6 +86,19 @@ pub fn open(path: PathBuf) {
     }
 }
 
+/// Forgets every play and deletes the file, for "Erase all app data".
+pub fn forget() {
+    let mut h = history();
+    h.plays = Some(vec![]);
+    h.torn = false;
+    if let Some(path) = &h.path
+        && let Err(e) = fs::remove_file(path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn!("could not delete the device stats: {e}");
+    }
+}
+
 /// Adds a play that reached the scrobble threshold, whatever scrobbling is set to.
 pub fn record(play: Play) {
     history().record(play);

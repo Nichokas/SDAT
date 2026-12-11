@@ -1,7 +1,8 @@
-//! A Last.fm user's listening for a calendar week, month or year, and how their Last.fm friends compare.
+//! The listening on this device or of a Last.fm user for a calendar week, month or year, and how their Last.fm
+//! friends compare.
 //!
-//! Blocking. Read-only calls with the app's API key and the user's name; no session key. `fetch` talks to Last.fm
-//! and TIDAL, `store` keeps their answers, `compute` and `period` are pure.
+//! Blocking. Read-only calls with the app's API key and the user's name; no session key. `device` keeps this
+//! device's plays, `fetch` talks to Last.fm and TIDAL, `store` keeps their answers, `compute` and `period` are pure.
 
 mod compute;
 pub mod device;

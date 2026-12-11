@@ -103,6 +103,13 @@ struct SettingsView: View {
             Section("Scrobbling") {
                 Toggle("Last.fm", isOn: $prefs.scrobbleLastFm)
                 if prefs.scrobbleLastFm { lastFmRow }
+                // Outside `lastFmRow`, so it stays visible, and can be turned off, while scrobbling is off.
+                if LastFmAccount.shared.name != nil {
+                    Toggle(isOn: $prefs.statsFromLastFm) {
+                        Text("Stats from Last.fm")
+                        Text("Off: stats count only the plays on this device")
+                    }
+                }
                 Toggle("ListenBrainz", isOn: $prefs.scrobbleListenBrainz)
                 if prefs.scrobbleListenBrainz { listenBrainzRow }
             }

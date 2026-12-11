@@ -39,7 +39,8 @@ enum StatsFixtures {
         ]
     )
 
-    static let listening = StatsListening(hours: StatsFmt.sampleHours, hoursSampled: false, listeningSecs: 270_000,
+    static let hours: [UInt32] = [8, 3, 1, 0, 0, 0, 2, 6, 14, 20, 22, 24, 28, 14, 19, 31, 52, 48, 45, 63, 57, 41, 30, 17]
+    static let listening = StatsListening(hours: hours, hoursSampled: false, listeningSecs: 270_000,
                                           previousListeningSecs: 194_400)
 
     static let genres = StatsGenres(
@@ -112,9 +113,9 @@ enum StatsFixtures {
 }
 
 struct StatsView_Previews: PreviewProvider {
-    @MainActor static func page(_ p: StatsPage) -> some View {
+    @MainActor static func page(_ p: StatsPage, source: StatsSource = .lastFm(user: "mira_lane_fan")) -> some View {
         NavigationStack {
-            StatsPageView(user: "mira_lane_fan", page: p, selection: .constant(StatsSelection())) { _ in }
+            StatsPageView(source: source, page: p, selection: .constant(StatsSelection())) { _ in }
                 .navigationTitle("Stats")
         }
     }
@@ -125,10 +126,7 @@ struct StatsView_Previews: PreviewProvider {
         page(StatsFixtures.sectionsLoading).previewDisplayName("Sections loading")
         page(StatsFixtures.failed).previewDisplayName("Error")
         page(StatsFixtures.sectionFailed).previewDisplayName("Section error")
-        NavigationStack {
-            StatsConnectView(connecting: false, error: nil) {}.navigationTitle("Stats")
-        }
-        .previewDisplayName("Connect")
+        page(StatsFixtures.loaded, source: .device).previewDisplayName("This device")
     }
 }
 #endif

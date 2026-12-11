@@ -20,7 +20,7 @@ import kotlinx.coroutines.launch
 import uniffi.tonearm_ffi.lastfmBeginAuth
 import uniffi.tonearm_ffi.lastfmFinishAuth
 
-/** Last.fm's web auth, shared by Settings and the Stats tab. The token outlives the activity while the browser is open. */
+/** Last.fm's web auth for Settings. The token outlives the activity while the browser is open. */
 @Stable
 class LastFmConnect internal constructor(
     private val token: MutableState<String?>,

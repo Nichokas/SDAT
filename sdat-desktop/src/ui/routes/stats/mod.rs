@@ -1,5 +1,5 @@
-//! The Stats tab: the user's Last.fm listening for a week, month or year, and how their Last.fm friends compare.
-//! The desktop take on the mobile apps' Stats and Leaderboard screens, on one page.
+//! The Stats tab: the plays on this device, or the user's Last.fm listening, for a week, month or year, and with
+//! Last.fm how their friends compare. The desktop take on the mobile apps' Stats and Leaderboard screens, on one page.
 
 mod cards;
 mod charts;
@@ -11,7 +11,7 @@ use std::rc::{Rc, Weak};
 use adw::prelude::*;
 use chrono::{Datelike, Days, FixedOffset, Local, NaiveDate, Offset, Utc};
 use tonearm_core::CoreError;
-use tonearm_core::lastfm_stats::{self as stats, Decade, Discovery, Genres, Leaderboard, Listening, Mainstream, Overview, Period, PeriodKind};
+use tonearm_core::lastfm_stats::{self as stats, Decade, Discovery, Genres, Leaderboard, Listening, Mainstream, Overview, Period, PeriodKind, Source};
 
 use cards::{Action, Ctx, Load};
 use format::RankBy;
@@ -23,35 +23,46 @@ pub fn register() {
     router::register("stats", |_| async { Response::new("Stats", root()) });
 }
 
-/// Connect until a Last.fm name is stored, then the stats; follows logins and logouts in Preferences.
+/// Last.fm while chosen in Preferences and a Last.fm name is stored, otherwise the plays on this device.
+fn source() -> Source {
+    let user = settings::lastfm_user();
+    if settings::stats_from_lastfm() && !user.is_empty() { Source::LastFm(user) } else { Source::Device }
+}
+
+/// The stats from [`source`]; follows logins, logouts and the source switch in Preferences.
 fn root() -> adw::Bin {
     load_style();
     let bin = adw::Bin::new();
     let weak = bin.downgrade();
-    let shown = RefCell::new(None::<String>);
-    // The page's own handlers hold it weakly, so this keeps it alive until the user changes.
+    let shown = RefCell::new(None::<Source>);
+    // The page's own handlers hold it weakly, so this keeps it alive until the source changes.
     let page = RefCell::new(None::<Rc<Page>>);
-    let handler = settings::connect_changed(&settings::scrobbling(), "lastfm-user", move |_| {
+    let update = Rc::new(move || {
         let Some(bin) = weak.upgrade() else { return };
-        let user = settings::lastfm_user();
-        if shown.borrow().as_ref() == Some(&user) {
+        let source = source();
+        if shown.borrow().as_ref() == Some(&source) {
             return;
         }
-        shown.replace(Some(user.clone()));
-        if user.is_empty() {
-            page.replace(None);
-            bin.set_child(Some(&connect_page()));
+        shown.replace(Some(source.clone()));
+        if source == Source::Device && settings::stats_from_lastfm() {
             name_old_login();
-        } else {
-            let p = Page::new(user);
-            bin.set_child(Some(&p.widget));
-            page.replace(Some(p));
         }
+        let p = Page::new(source);
+        bin.set_child(Some(&p.widget));
+        page.replace(Some(p));
     });
-    // Signing in or out drops the kept pages; without this the handler would keep the old page alive.
-    let handler = RefCell::new(Some(handler));
+    let handlers = RefCell::new(
+        [settings::LASTFM_USER, settings::STATS_FROM_LASTFM]
+            .into_iter()
+            .map(|key| {
+                let update = Rc::clone(&update);
+                settings::connect_changed(&settings::scrobbling(), key, move |_| update())
+            })
+            .collect::<Vec<_>>(),
+    );
+    // Switching the source drops the kept pages; without this the handlers would keep the old page alive.
     bin.connect_destroy(move |_| {
-        if let Some(h) = handler.take() {
+        for h in handlers.take() {
             settings::scrobbling().disconnect(h);
         }
     });
@@ -83,31 +94,6 @@ fn name_old_login() {
             Err(e) => log::warn!("error while fetching Last.fm user error={e:#}"),
         }
     });
-}
-
-fn connect_page() -> gtk::Widget {
-    cards::connect(|button| {
-        let window = button.root().and_downcast::<adw::ApplicationWindow>();
-        let b = button.downgrade();
-        button.set_sensitive(false);
-        button.set_label("Connecting…");
-        glib::spawn_future_local(async move {
-            let result = crate::ui::window::lastfm_configure(window).await;
-            if let Some(b) = b.upgrade() {
-                b.set_sensitive(true);
-                b.set_label("Connect Last.fm…");
-            }
-            match result {
-                // The stored name replaces this page.
-                Ok(Some(_)) => settings::enable_lastfm_unless_chosen(),
-                Ok(None) => {}
-                Err(e) => {
-                    log::error!("Last.fm login failed error={e:#}");
-                    super::toast(&crate::i18n::tr("An error occurred while logging in to Last.fm"));
-                }
-            }
-        });
-    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,7 +163,7 @@ enum Outcome {
 /// a few Last.fm requests at a time, so the cards further up would otherwise wait for lookups made for the ones
 /// below.
 struct PeriodStats {
-    user: String,
+    source: Source,
     period: Period,
     account_generation: u64,
     sections: RefCell<Sections>,
@@ -222,21 +208,25 @@ impl PeriodStats {
             }
             Some(Outcome::Fetched | Outcome::Kept) => {}
         }
+        let lastfm = self.source != Source::Device;
         macro_rules! steps {
-            ($($part:ident $field:ident $fetch:path),*) => {$(
+            ($($part:ident $field:ident $fetch:expr),*) => {$(
                 if self.step(generation, refresh, Part::$part, |s| &mut s.$field, $fetch, page).await.is_none() {
                     return;
                 }
             )*};
         }
-        steps!(
-            Listening listening stats::listening,
-            Genres genres stats::genres,
-            Discovery discovery stats::discovery,
-            Decades decades stats::decades,
-            Mainstream mainstream stats::mainstream,
-            Leaderboard leaderboard stats::leaderboard
-        );
+        steps!(Listening listening stats::listening);
+        if lastfm {
+            steps!(Genres genres |g, s, p| lastfm_only(s, |user| stats::genres(g, user, p)));
+        }
+        steps!(Discovery discovery stats::discovery, Decades decades stats::decades);
+        if lastfm {
+            steps!(
+                Mainstream mainstream |g, s, p| lastfm_only(s, |user| stats::mainstream(g, user, p)),
+                Leaderboard leaderboard |g, s, p| lastfm_only(s, |user| stats::leaderboard(g, user, p))
+            );
+        }
     }
 
     fn emit(self: &Rc<Self>, page: &Weak<Page>, part: Part) {
@@ -245,8 +235,9 @@ impl PeriodStats {
         }
     }
 
+    /// A Last.fm logout outdates only Last.fm stats; the device's stay.
     fn owns_load(&self, generation: u64, page: &Weak<Page>) -> bool {
-        page.strong_count() != 0 && self.generation.get() == generation && self.account_generation == stats::generation()
+        page.strong_count() != 0 && self.generation.get() == generation && (self.source == Source::Device || self.account_generation == stats::generation())
     }
 
     /// `None` when this load no longer owns the page.
@@ -256,7 +247,7 @@ impl PeriodStats {
         refresh: bool,
         part: Part,
         slot: fn(&mut Sections) -> &mut Load<T>,
-        fetch: fn(u64, &str, Period) -> tonearm_core::CoreResult<T>,
+        fetch: fn(u64, &Source, Period) -> tonearm_core::CoreResult<T>,
         page: &Weak<Page>,
     ) -> Option<Outcome> {
         if !self.owns_load(generation, page) {
@@ -270,8 +261,8 @@ impl PeriodStats {
             *slot(&mut self.sections.borrow_mut()) = Load::Loading;
             self.emit(page, part);
         }
-        let (account_generation, user, period) = (self.account_generation, self.user.clone(), self.period);
-        let result = api::run(move || fetch(account_generation, &user, period)).await;
+        let (account_generation, source, period) = (self.account_generation, self.source.clone(), self.period);
+        let result = api::run(move || fetch(account_generation, &source, period)).await;
         if !self.owns_load(generation, page) {
             return None;
         }
@@ -286,7 +277,7 @@ impl PeriodStats {
                 Outcome::Fetched
             }
             Err(e) => {
-                let msg = message(&e);
+                let msg = message(&e, &self.source);
                 if ready {
                     super::toast(&msg);
                     Outcome::Stale
@@ -301,12 +292,21 @@ impl PeriodStats {
     }
 }
 
-/// Network trouble names Last.fm: these calls do not go to TIDAL.
-fn message(e: &anyhow::Error) -> String {
-    log::warn!("Last.fm stats error={e:#}");
-    match e.downcast_ref::<CoreError>() {
-        Some(CoreError::Network(_)) => "Can’t reach Last.fm. Check your connection.".into(),
-        Some(CoreError::Http { .. }) => "Last.fm is having trouble right now. Try again later.".into(),
+/// The user's part of a section only Last.fm has; the page loads those only for a Last.fm source.
+fn lastfm_only<T>(source: &Source, fetch: impl FnOnce(&str) -> tonearm_core::CoreResult<T>) -> tonearm_core::CoreResult<T> {
+    match source {
+        Source::LastFm(user) => fetch(user),
+        Source::Device => Err(CoreError::Other("only Last.fm has this section".into())),
+    }
+}
+
+/// Network trouble names Last.fm: with a Last.fm source these calls do not go to TIDAL.
+fn message(e: &anyhow::Error, source: &Source) -> String {
+    log::warn!("stats error source={source:?} error={e:#}");
+    match (source, e.downcast_ref::<CoreError>()) {
+        (Source::Device, _) => "Something went wrong. Try again later.".into(),
+        (_, Some(CoreError::Network(_))) => "Can’t reach Last.fm. Check your connection.".into(),
+        (_, Some(CoreError::Http { .. })) => "Last.fm is having trouble right now. Try again later.".into(),
         _ => "Something went wrong with Last.fm. Try again later.".into(),
     }
 }
@@ -378,7 +378,7 @@ type PeriodKey = (Selection, i32, NaiveDate);
 
 struct Page {
     widget: adw::BreakpointBin,
-    user: String,
+    source: Source,
     account_generation: u64,
     selection: Cell<Selection>,
     /// Every period opened stays in memory, so switching back to one shows it at once.
@@ -416,7 +416,7 @@ fn column(children: &[&gtk::Widget]) -> gtk::Box {
 }
 
 impl Page {
-    fn new(user: String) -> Rc<Self> {
+    fn new(source: Source) -> Rc<Self> {
         let account_generation = stats::generation();
         let header = Self::header();
         let bin = adw::Bin::new;
@@ -436,6 +436,11 @@ impl Page {
             friends: bin(),
             footer: bin(),
         };
+        if source == Source::Device {
+            for slot in [&slots.genres, &slots.mainstream, &slots.matches, &slots.friends] {
+                slot.set_visible(false);
+            }
+        }
         let s = &slots;
         let rows = [
             row(&[s.clock.upcast_ref(), s.genres.upcast_ref()]),
@@ -480,7 +485,7 @@ impl Page {
 
         let page = Rc::new(Self {
             widget,
-            user,
+            source,
             account_generation,
             selection: Cell::new(Selection { kind: PeriodKind::Week, offset: 0 }),
             periods: RefCell::default(),
@@ -590,7 +595,7 @@ impl Page {
             return Rc::clone(stats);
         }
         let stats = Rc::new(PeriodStats {
-            user: self.user.clone(),
+            source: self.source.clone(),
             period,
             account_generation: self.account_generation,
             sections: RefCell::default(),
@@ -672,14 +677,15 @@ impl Page {
             self.render_tops(o);
             slots.albums.set_visible(!o.top_albums.is_empty());
             fill(&slots.albums, cards::albums(&o.top_albums));
-            fill(&slots.footer, cards::footer(s.updated_at, c.now));
+            fill(&slots.footer, cards::footer(&self.source, s.updated_at, c.now));
         }
         if is(Part::Listening) {
             fill(&slots.facts, cards::facts(c, o, &s.listening));
             self.orient();
             section!(clock, s.listening, "Listening clock", 300, |l| cards::clock(c, l));
         }
-        if is(Part::Genres) {
+        let lastfm = self.source != Source::Device;
+        if lastfm && is(Part::Genres) {
             section!(genres, s.genres, "Genres", 200, |g| cards::genres(c, g));
         }
         if is(Part::Discovery) {
@@ -689,10 +695,10 @@ impl Page {
         if is(Part::Decades) {
             section!(decades, s.decades, "Music by decade", 160, |d| cards::decades(d));
         }
-        if is(Part::Mainstream) {
+        if lastfm && is(Part::Mainstream) {
             section!(mainstream, s.mainstream, "Mainstream score", 90, |m| cards::mainstream(c, m));
         }
-        if is(Part::Leaderboard) {
+        if lastfm && is(Part::Leaderboard) {
             self.render_friends(stats);
             slots.matches.set_visible(s.leaderboard.ready().is_none_or(|b| !b.matches.is_empty()));
             section!(matches, s.leaderboard, "Musical matches", 100, |b| cards::matches(&b.matches));
@@ -718,6 +724,7 @@ impl Page {
     }
 
     fn render_friends(self: &Rc<Self>, stats: &Rc<PeriodStats>) {
+        let Source::LastFm(user) = &self.source else { return };
         let s = stats.sections.borrow();
         let retry = self.retry();
         let card = cards::section(&s.leaderboard, "Friends", 210, &retry, |board| {
@@ -734,7 +741,7 @@ impl Page {
                     });
                 }
             });
-            cards::friends(ctx(stats), &self.user, board, self.rank_by.get(), on_rank_by)
+            cards::friends(ctx(stats), user, board, self.rank_by.get(), on_rank_by)
         });
         self.slots.friends.set_child(Some(&card));
     }
@@ -856,8 +863,8 @@ mod probe {
         }
     }
 
-    /// Renders the page with the canvas data to `PROBE_PNG`, `PROBE_WIDTH` wide; `PROBE_CONNECT` shows the
-    /// Connect page and `PROBE_LOADING` the first load.
+    /// Renders the page with the canvas data to `PROBE_PNG`, `PROBE_WIDTH` wide; `PROBE_DEVICE` shows the
+    /// device's stats and `PROBE_LOADING` the first load.
     #[test]
     #[ignore = "visual probe, needs a display"]
     fn stats_png() {
@@ -868,18 +875,15 @@ mod probe {
         gtk::IconTheme::for_display(&gtk::gdk::Display::default().unwrap()).add_resource_path("/dev/dergs/Tonearm/icons");
         load_style();
         let width = std::env::var("PROBE_WIDTH").ok().and_then(|w| w.parse().ok()).unwrap_or(1100);
-        let (view, height, _page): (gtk::Widget, i32, Option<Rc<Page>>) = if std::env::var_os("PROBE_CONNECT").is_some() {
-            (connect_page(), 640, None)
-        } else {
-            let page = Page::new("rj".into());
-            let stats = page.current();
-            if std::env::var_os("PROBE_LOADING").is_none() {
-                *stats.sections.borrow_mut() = sections();
-            }
-            stats.running.set(true);
-            page.render(&stats, None);
-            (page.widget.clone().upcast(), if width < 760 { 5200 } else { 3000 }, Some(page))
-        };
+        let source = if std::env::var_os("PROBE_DEVICE").is_some() { Source::Device } else { Source::LastFm("rj".into()) };
+        let page = Page::new(source);
+        let stats = page.current();
+        if std::env::var_os("PROBE_LOADING").is_none() {
+            *stats.sections.borrow_mut() = sections();
+        }
+        stats.running.set(true);
+        page.render(&stats, None);
+        let (view, height): (gtk::Widget, i32) = (page.widget.clone().upcast(), if width < 760 { 5200 } else { 3000 });
         let win = adw::Window::new();
         win.set_default_size(width, height);
         win.set_content(Some(&view));

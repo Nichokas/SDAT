@@ -28,14 +28,15 @@ import uniffi.tonearm_ffi.StatsListening
 import uniffi.tonearm_ffi.StatsOverview
 import uniffi.tonearm_ffi.StatsPeriod
 import uniffi.tonearm_ffi.StatsPeriodKind
+import uniffi.tonearm_ffi.StatsSource
 import uniffi.tonearm_ffi.lastfmLeaderboard
-import uniffi.tonearm_ffi.lastfmStatsDecades
-import uniffi.tonearm_ffi.lastfmStatsDiscovery
 import uniffi.tonearm_ffi.lastfmStatsGeneration
 import uniffi.tonearm_ffi.lastfmStatsGenres
-import uniffi.tonearm_ffi.lastfmStatsListening
 import uniffi.tonearm_ffi.lastfmStatsMainstream
-import uniffi.tonearm_ffi.lastfmStatsOverview
+import uniffi.tonearm_ffi.statsDecades
+import uniffi.tonearm_ffi.statsDiscovery
+import uniffi.tonearm_ffi.statsListening
+import uniffi.tonearm_ffi.statsOverview
 
 /** One section of the Stats screen: each loads, fails and retries on its own. */
 sealed interface Load<out T> {
@@ -60,24 +61,25 @@ data class StatsSections(
     val updatedAt: Long? = null,
 )
 
-interface StatsSource {
-    suspend fun overview(user: String, period: StatsPeriod): StatsOverview
-    suspend fun listening(user: String, period: StatsPeriod): StatsListening
+/** Genres, mainstream and the leaderboard exist only on Last.fm, so they take its user name. */
+interface StatsApi {
+    suspend fun overview(source: StatsSource, period: StatsPeriod): StatsOverview
+    suspend fun listening(source: StatsSource, period: StatsPeriod): StatsListening
     suspend fun genres(user: String, period: StatsPeriod): StatsGenres
-    suspend fun discovery(user: String, period: StatsPeriod): StatsDiscovery
-    suspend fun decades(user: String, period: StatsPeriod): List<Decade>
+    suspend fun discovery(source: StatsSource, period: StatsPeriod): StatsDiscovery
+    suspend fun decades(source: StatsSource, period: StatsPeriod): List<Decade>
     suspend fun mainstream(user: String, period: StatsPeriod): Mainstream
     suspend fun leaderboard(user: String, period: StatsPeriod): Leaderboard
 }
 
-private class LastFmStats : StatsSource {
+private class CoreStats : StatsApi {
     private val generation = lastfmStatsGeneration()
 
-    override suspend fun overview(user: String, period: StatsPeriod) = lastfmStatsOverview(generation, user, period)
-    override suspend fun listening(user: String, period: StatsPeriod) = lastfmStatsListening(generation, user, period)
+    override suspend fun overview(source: StatsSource, period: StatsPeriod) = statsOverview(generation, source, period)
+    override suspend fun listening(source: StatsSource, period: StatsPeriod) = statsListening(generation, source, period)
     override suspend fun genres(user: String, period: StatsPeriod) = lastfmStatsGenres(generation, user, period)
-    override suspend fun discovery(user: String, period: StatsPeriod) = lastfmStatsDiscovery(generation, user, period)
-    override suspend fun decades(user: String, period: StatsPeriod) = lastfmStatsDecades(generation, user, period)
+    override suspend fun discovery(source: StatsSource, period: StatsPeriod) = statsDiscovery(generation, source, period)
+    override suspend fun decades(source: StatsSource, period: StatsPeriod) = statsDecades(generation, source, period)
     override suspend fun mainstream(user: String, period: StatsPeriod) = lastfmStatsMainstream(generation, user, period)
     override suspend fun leaderboard(user: String, period: StatsPeriod) = lastfmLeaderboard(generation, user, period)
 }
@@ -92,16 +94,16 @@ data class StatsSelection(val kind: StatsPeriodKind = StatsPeriodKind.WEEK, val 
 }
 
 /**
- * One period of one Last.fm user: the overview first, then the other sections one after the other in page order.
+ * One period of one [StatsSource]: the overview first, then the other sections one after the other in page order.
  * The core sends only a few Last.fm requests at a time, so the cards further up would otherwise wait for lookups
  * made for the ones below. A reload fetches only the sections that are not ready, unless forced by a refresh, which keeps what is shown
  * until the new data arrives and reports a failure through [onRefreshError] instead of replacing it.
  */
 class PeriodStats(
-    private val user: String,
+    private val source: StatsSource,
     val period: StatsPeriod,
     private val scope: CoroutineScope,
-    private val source: StatsSource,
+    private val api: StatsApi,
     private val onRefreshError: (String) -> Unit,
     private val clock: () -> Long,
 ) {
@@ -111,6 +113,7 @@ class PeriodStats(
         private set
     private var job: Job? = null
     private var valid = true
+    private val lastFmUser = (source as? StatsSource.LastFm)?.user
 
     /** Does nothing while a load runs. */
     fun load(): Job? = if (job?.isActive == true) null else start(refresh = false)
@@ -134,7 +137,7 @@ class PeriodStats(
         return scope.launch {
             try {
                 val shown = sections.overview
-                val overview = section(shown, refresh, { sections = sections.copy(overview = it) }) { source.overview(user, period) }
+                val overview = section(shown, refresh, { sections = sections.copy(overview = it) }) { api.overview(source, period) }
                 if (overview is Load.Failed) {
                     // The rest waits for the overview, so a page showing only them (the leaderboard) gets its error too.
                     sections = sections.copy(
@@ -149,12 +152,14 @@ class PeriodStats(
                 // A failed refresh hands back what was shown: it keeps its time, and the rest would fail the same way.
                 if (overview !is Load.Ready || (refresh && overview === shown)) return@launch
                 if (overview !== shown || sections.updatedAt == null) sections = sections.copy(updatedAt = clock())
-                section(sections.listening, refresh, { sections = sections.copy(listening = it) }) { source.listening(user, period) }
-                section(sections.genres, refresh, { sections = sections.copy(genres = it) }) { source.genres(user, period) }
-                section(sections.discovery, refresh, { sections = sections.copy(discovery = it) }) { source.discovery(user, period) }
-                section(sections.decades, refresh, { sections = sections.copy(decades = it) }) { source.decades(user, period) }
-                section(sections.mainstream, refresh, { sections = sections.copy(mainstream = it) }) { source.mainstream(user, period) }
-                section(sections.leaderboard, refresh, { sections = sections.copy(leaderboard = it) }) { source.leaderboard(user, period) }
+                val user = lastFmUser
+                section(sections.listening, refresh, { sections = sections.copy(listening = it) }) { api.listening(source, period) }
+                if (user != null) section(sections.genres, refresh, { sections = sections.copy(genres = it) }) { api.genres(user, period) }
+                section(sections.discovery, refresh, { sections = sections.copy(discovery = it) }) { api.discovery(source, period) }
+                section(sections.decades, refresh, { sections = sections.copy(decades = it) }) { api.decades(source, period) }
+                if (user == null) return@launch
+                section(sections.mainstream, refresh, { sections = sections.copy(mainstream = it) }) { api.mainstream(user, period) }
+                section(sections.leaderboard, refresh, { sections = sections.copy(leaderboard = it) }) { api.leaderboard(user, period) }
             } finally {
                 // A replaced load ends after its successor started, and must not end that one's refresh.
                 if (job === coroutineContext.job) refreshing = false
@@ -171,7 +176,7 @@ class PeriodStats(
             throw e
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
-            val message = lastFmMessage(e)
+            val message = if (lastFmUser != null) lastFmMessage(e) else "Couldn't read the plays on this device.".also { recordShownError(e) }
             if (current is Load.Ready) {
                 onRefreshError(message)
                 current
@@ -188,12 +193,12 @@ class PeriodStats(
 /** Every period opened in the current session stays in memory, so switching back to one shows it at once. */
 class StatsStore(
     private val scope: CoroutineScope,
-    private val source: () -> StatsSource,
+    private val api: () -> StatsApi,
     private val onRefreshError: (String) -> Unit,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     var selection by mutableStateOf(StatsSelection())
-    private var periods by mutableStateOf(mutableMapOf<Triple<String, StatsPeriod, LocalDate>, PeriodStats>())
+    private var periods by mutableStateOf(mutableMapOf<Triple<StatsSource, StatsPeriod, LocalDate>, PeriodStats>())
 
     fun reset() {
         periods.values.forEach(PeriodStats::invalidate)
@@ -202,14 +207,14 @@ class StatsStore(
     }
 
     /**
-     * The selected period of [user]; the caller starts its [PeriodStats.load]. Keyed by when the current period
+     * The selected period of [source]; the caller starts its [PeriodStats.load]. Keyed by when the current period
      * started too, because an offset names a different week, month or year once a new one begins.
      */
-    fun period(user: String, utcOffsetSecs: Int = localUtcOffset()): PeriodStats {
+    fun period(source: StatsSource, utcOffsetSecs: Int = localUtcOffset()): PeriodStats {
         val period = StatsPeriod(selection.kind, selection.offset, utcOffsetSecs)
         val today = Instant.ofEpochMilli(clock()).atOffset(ZoneOffset.ofTotalSeconds(utcOffsetSecs)).toLocalDate()
-        return periods.getOrPut(Triple(user, period, currentStart(selection.kind, today))) {
-            PeriodStats(user, period, scope, source(), onRefreshError, clock)
+        return periods.getOrPut(Triple(source, period, currentStart(selection.kind, today))) {
+            PeriodStats(source, period, scope, api(), onRefreshError, clock)
         }
     }
 
@@ -220,7 +225,7 @@ class StatsStore(
     }
 }
 
-val Stats: StatsStore by lazy { StatsStore(MainScope(), ::LastFmStats, Chrome::flash) }
+val Stats: StatsStore by lazy { StatsStore(MainScope(), ::CoreStats, Chrome::flash) }
 
 fun localUtcOffset(): Int = ZoneId.systemDefault().rules.getOffset(Instant.now()).totalSeconds
 
@@ -233,3 +238,7 @@ private fun lastFmMessage(e: Exception): String = when (e) {
 
 /** The stored Last.fm name, or null when the user has to connect: `Last.fm` was the fallback for an unknown name. */
 fun statsUser(stored: String?): String? = stored?.takeUnless { it.isBlank() || it == "Last.fm" }
+
+/** Last.fm's scrobbles when Settings asks for them and a name is stored, else the plays on this device. */
+fun statsSource(fromLastFm: Boolean, stored: String?): StatsSource =
+    statsUser(stored)?.takeIf { fromLastFm }?.let { StatsSource.LastFm(it) } ?: StatsSource.Device

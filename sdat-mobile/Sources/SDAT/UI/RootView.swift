@@ -65,10 +65,10 @@ struct RootView: View {
         .onAppear { chromeLog.notice("root appeared \(Date().timeIntervalSince(launchStart), format: .fixed(precision: 3)) s after first use") }
         .task { await OwnPlaylists.shared.load() }
         // The stats take a while to load, so they start with the app rather than when their tab opens.
-        .task(id: lastFm.name) {
-            if Session.shared.signedIn, let user = LastFmAccount.shared.name {
+        .task(id: StatsStore.shared.source) {
+            if Session.shared.signedIn {
                 let store = StatsStore.shared
-                store.ensure(store.key(for: user))
+                store.ensure(store.key(for: store.source))
             }
         }
     }

@@ -221,6 +221,12 @@ pub fn stats_history_open(path: String) {
     s::device::open(path.into());
 }
 
+/// Forgets this device's plays and deletes their file, for "Erase all app data".
+#[uniffi::export]
+pub fn stats_history_forget() {
+    s::device::forget();
+}
+
 /// Records a play for the device stats when it reaches the scrobble threshold, whether or not scrobbling is on.
 /// `started_at`: Unix seconds.
 #[uniffi::export]

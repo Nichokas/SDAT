@@ -1159,10 +1159,16 @@ fn present_preferences(window: &adw::ApplicationWindow) {
     let lfm_button = gtk::Button::from_icon_name("key-login-symbolic").valign(gtk::Align::Center);
     lfm_row.add_suffix(&lfm_button);
     let logged_in = Rc::new(std::cell::Cell::new(!settings::lastfm_token().is_empty()));
+    let stats_row = settings::has_scrobbling_key(settings::STATS_FROM_LASTFM)
+        .then(|| switch_row(&tr("Stats from Last.fm"), &tr("Off: stats count only the plays on this device"), &scr, settings::STATS_FROM_LASTFM));
     let refresh: Rc<dyn Fn()> = {
         let (row, btn, li) = (lfm_row.downgrade(), lfm_button.downgrade(), Rc::clone(&logged_in));
+        let stats_row = stats_row.as_ref().map(ObjectExt::downgrade);
         Rc::new(move || {
             let (Some(row), Some(btn)) = (row.upgrade(), btn.upgrade()) else { return };
+            if let Some(r) = stats_row.as_ref().and_then(glib::WeakRef::upgrade) {
+                r.set_visible(li.get());
+            }
             if li.get() {
                 row.set_title(&tr("Log Out of Last.fm"));
                 btn.set_icon_name("system-log-out-symbolic");
@@ -1239,7 +1245,10 @@ fn present_preferences(window: &adw::ApplicationWindow) {
             group(
                 "Last.fm",
                 &tr("Configure SDAT to send scrobbling data to Last.fm"),
-                &[switch_row(&tr("Enable Last.fm"), &tr("Allow SDAT to send scrobbling data to Last.fm"), &scr, "enable-lastfm").upcast_ref(), lfm_row.upcast_ref()],
+                &[switch_row(&tr("Enable Last.fm"), &tr("Allow SDAT to send scrobbling data to Last.fm"), &scr, "enable-lastfm").upcast_ref(), lfm_row.upcast_ref()]
+                    .into_iter()
+                    .chain(stats_row.as_ref().map(Cast::upcast_ref::<gtk::Widget>))
+                    .collect::<Vec<_>>(),
             ),
         ],
     ));

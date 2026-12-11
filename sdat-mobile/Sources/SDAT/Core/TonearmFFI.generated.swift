@@ -16247,6 +16247,15 @@ public func statsDiscovery(generation: UInt64, source: StatsSource, period: Stat
         )
 }
 /**
+ * Forgets this device's plays and deletes their file, for "Erase all app data".
+ */
+public func statsHistoryForget()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_func_stats_history_forget(uniffiCallStatus
+    )
+}
+}
+/**
  * Keeps this device's plays in `path`, a file in the app's data directory (not a cache: it is the only copy).
  *
  * Call once at startup, before the first play is recorded.
@@ -16620,6 +16629,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_stats_discovery() != 16183) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_stats_history_forget() != 42619) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_stats_history_open() != 54989) {

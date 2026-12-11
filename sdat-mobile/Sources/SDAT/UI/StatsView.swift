@@ -1,29 +1,23 @@
 import SwiftUI
 import UIKit
 
-/// Stats tab: the connected Last.fm user's week, month or year, or the Connect screen.
+/// Stats tab: the week, month or year of this device's plays, or of the Last.fm user's scrobbles.
 struct StatsView: View {
     var body: some View {
         @Bindable var store = StatsStore.shared
-        let account = LastFmAccount.shared
-        Group {
-            if let user = account.name {
-                let key = store.key(for: user)
-                StatsPageView(user: user, page: store.page(key), selection: $store.selection) { store.retry($0, key) }
-                    .refreshable { await StatsStore.shared.refresh(key) }
-                    .task(id: key) { StatsStore.shared.ensure(key) }
-            } else {
-                StatsConnectView(connecting: account.connecting, error: account.error) { account.connect() }
-            }
-        }
-        .navigationTitle("Stats")
-        .scrollEdgeEffectStyle(.soft, for: .all)
-        .profileToolbar(leaderboard: LastFmAccount.shared.name != nil)
+        let source = store.source
+        let key = store.key(for: source)
+        StatsPageView(source: source, page: store.page(key), selection: $store.selection) { store.retry($0, key) }
+            .refreshable { await StatsStore.shared.refresh(key) }
+            .task(id: key) { StatsStore.shared.ensure(key) }
+            .navigationTitle("Stats")
+            .scrollEdgeEffectStyle(.soft, for: .all)
+            .profileToolbar(leaderboard: source != .device)
     }
 }
 
 struct StatsPageView: View {
-    let user: String
+    let source: StatsSource
     let page: StatsPage
     @Binding var selection: StatsSelection
     let retry: (StatsSection) -> Void
@@ -60,8 +54,10 @@ struct StatsPageView: View {
         LoadCard(title: "Listening clock", state: page.listening, height: 270, retry: { retry(.listening) }) { l in
             ClockCard(listening: l)
         }
-        LoadCard(title: "Genres", state: page.genres, retry: { retry(.genres) }) { g in
-            GenresCard(genres: g, selection: selection)
+        if lastFm {
+            LoadCard(title: "Genres", state: page.genres, retry: { retry(.genres) }) { g in
+                GenresCard(genres: g, selection: selection)
+            }
         }
         TopArtists(items: o.topArtists)
         TopAlbums(items: o.topAlbums)
@@ -76,18 +72,21 @@ struct StatsPageView: View {
         LoadCard(title: "Music by decade", state: page.decades, retry: { retry(.decades) }) { d in
             DecadesCard(decades: d)
         }
-        LoadCard(title: "Mainstream score", state: page.mainstream, height: 40, retry: { retry(.mainstream) }) { m in
-            MainstreamCard(mainstream: m, selection: selection)
+        if lastFm {
+            LoadCard(title: "Mainstream score", state: page.mainstream, height: 40, retry: { retry(.mainstream) }) { m in
+                MainstreamCard(mainstream: m, selection: selection)
+            }
+            LoadCard(title: friendsTitle, state: page.leaderboard, height: 180, retry: { retry(.leaderboard) }) { lb in
+                FriendsCard(title: friendsTitle, leaderboard: lb)
+            }
+            if let matches = page.leaderboard.value?.matches, !matches.isEmpty {
+                MatchesCard(matches: matches)
+            }
         }
-        LoadCard(title: friendsTitle, state: page.leaderboard, height: 180, retry: { retry(.leaderboard) }) { lb in
-            FriendsCard(title: friendsTitle, leaderboard: lb)
-        }
-        if let matches = page.leaderboard.value?.matches, !matches.isEmpty {
-            MatchesCard(matches: matches)
-        }
-        StatsFooter(user: user, updatedAt: page.updatedAt)
+        StatsFooter(source: source, updatedAt: page.updatedAt)
     }
 
+    private var lastFm: Bool { source != .device }
     private var friendsTitle: String { selection.offset == 0 ? "Friends \(selection.thisName)" : "Friends" }
 }
 
@@ -647,52 +646,20 @@ private struct MatchesCard: View {
 }
 
 private struct StatsFooter: View {
-    let user: String
+    let source: StatsSource
     let updatedAt: Date?
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { ctx in
-            let text = updatedAt.map { "Data from Last.fm · updated \(Fmt.ago($0, now: ctx.date))" } ?? "Data from Last.fm"
-            if let url = URL(string: "https://www.last.fm/user/\(user)") {
+            let from = source == .device ? "From the plays on this device" : "Data from Last.fm"
+            let text = updatedAt.map { "\(from) · updated \(Fmt.ago($0, now: ctx.date))" } ?? from
+            if case .lastFm(let user) = source, let url = URL(string: "https://www.last.fm/user/\(user)") {
                 Link(destination: url) { Label(text, systemImage: "music.note.list") }
             } else {
-                Label(text, systemImage: "music.note.list")
+                Label(text, systemImage: "iphone")
             }
         }
         .font(.footnote).foregroundStyle(.secondary)
         .padding(.horizontal, 20).padding(.top, 4)
-    }
-}
-
-/// Shown until a Last.fm name is known.
-struct StatsConnectView: View {
-    let connecting: Bool
-    let error: String?
-    let connect: () -> Void
-
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 20) {
-                ClockFace(hours: StatsFmt.sampleHours, size: 200, dimmed: true)
-                VStack(spacing: 8) {
-                    Text("See how you listen").font(.title.bold())
-                    Text("Connect Last.fm and SDAT scrobbles what you play. Your week, month and year show up here, with a leaderboard of your Last.fm friends.")
-                        .foregroundStyle(.secondary)
-                }
-                .multilineTextAlignment(.center)
-                Button(action: connect) {
-                    Label(connecting ? "Connecting…" : "Connect Last.fm", systemImage: "link")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity, minHeight: 36)
-                }
-                .buttonStyle(.glassProminent)
-                .disabled(connecting)
-                if let error { ErrorBanner(text: error) }
-                Text("Already scrobbling from another app? Those plays count too. You can disconnect any time in Settings.")
-                    .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            }
-            .padding(.horizontal, 32).padding(.top, 28)
-        }
-        .collapsesChrome()
     }
 }

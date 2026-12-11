@@ -131,8 +131,8 @@ object StatsFixtures {
 private fun Themed(dark: Boolean = true, content: @Composable () -> Unit) = SdatTheme(Accent.Blue, isDark = dark, content = content)
 
 @Composable
-internal fun StatsPreview(sections: StatsSections, selection: StatsSelection = StatsSelection(), dark: Boolean = true) = Themed(dark) {
-    StatsPage(selection, sections, StatsFixtures.clock, refreshing = false, onSelect = {}, onRetry = {}, onRefresh = {}, onLeaderboard = {})
+internal fun StatsPreview(sections: StatsSections, selection: StatsSelection = StatsSelection(), dark: Boolean = true, lastFm: Boolean = true) = Themed(dark) {
+    StatsPage(selection, sections, lastFm, StatsFixtures.clock, refreshing = false, onSelect = {}, onRetry = {}, onRefresh = {}, onLeaderboard = {})
 }
 
 @Composable
@@ -140,17 +140,13 @@ internal fun LeaderboardPreview(leaderboard: Load<Leaderboard>, rankBy: RankBy =
     LeaderboardPage(StatsSelection(), leaderboard, StatsFixtures.clock, rankBy, {}, {}, {}, {}, {}, {})
 }
 
-@Composable
-internal fun ConnectPreview(pending: Boolean = false, error: String? = null) = Themed { StatsConnectPage(pending, error) {} }
-
 @Preview(heightDp = 4200) @Composable private fun StatsLoadedPreview() = StatsPreview(StatsFixtures.loaded)
 @Preview(heightDp = 4200) @Composable private fun StatsLightPreview() = StatsPreview(StatsFixtures.loaded, dark = false)
 @Preview @Composable private fun StatsLoadingPreview() = StatsPreview(StatsSections())
 @Preview(heightDp = 2400) @Composable private fun StatsLoadingSectionsPreview() = StatsPreview(StatsFixtures.loadingSections)
 @Preview(heightDp = 4200) @Composable private fun StatsFailedSectionPreview() = StatsPreview(StatsFixtures.failedSection)
 @Preview @Composable private fun StatsFailedPreview() = StatsPreview(StatsFixtures.failed)
-@Preview @Composable private fun StatsConnectPreview() = ConnectPreview()
-@Preview @Composable private fun StatsConnectingPreview() = ConnectPreview(pending = true)
+@Preview(heightDp = 3000) @Composable private fun StatsDevicePreview() = StatsPreview(StatsFixtures.loaded, lastFm = false)
 @Preview @Composable private fun LeaderboardLoadedPreview() = LeaderboardPreview(Load.Ready(StatsFixtures.leaderboard))
 @Preview @Composable private fun LeaderboardByArtistsPreview() = LeaderboardPreview(Load.Ready(StatsFixtures.leaderboard), RankBy.Artists)
 @Preview @Composable private fun LeaderboardLoadingPreview() = LeaderboardPreview(Load.Loading)

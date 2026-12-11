@@ -13,6 +13,7 @@ import uniffi.tonearm_ffi.lastfmScrobble
 import uniffi.tonearm_ffi.listenbrainzNowPlaying
 import uniffi.tonearm_ffi.listenbrainzScrobble
 import uniffi.tonearm_ffi.shouldScrobble
+import uniffi.tonearm_ffi.statsRecordPlay
 
 /** One play of [track] as iOS counts it: only playback heard in step adds up, so a seek, a stall or a pause adds
  * nothing, and [counts] (the core's rule) decides once when the play becomes a scrobble. */
@@ -42,7 +43,8 @@ internal fun scrobbleTrack(t: Track) = ScrobbleTrack(
     durationSecs = t.durationSecs,
 )
 
-/** Last.fm and ListenBrainz, each when it is on in Settings and connected. Failures are dropped, as on iOS. */
+/** Last.fm and ListenBrainz, each when it is on in Settings and connected. Failures are dropped, as on iOS. Every
+ * scrobble also goes to the device stats. */
 internal class Scrobbler(private val prefs: Preferences, private val secrets: Secrets) {
     private val scope = MainScope()
 
@@ -53,6 +55,7 @@ internal class Scrobbler(private val prefs: Preferences, private val secrets: Se
     }
 
     fun scrobble(l: Listen) {
+        scope.launch { statsRecordPlay(l.track, l.startedAt) }
         val st = scrobbleTrack(l.track)
         send(prefs.scrobbleLastFm, Secrets.LASTFM_SESSION) { lastfmScrobble(it, st, l.startedAt) }
         send(prefs.scrobbleListenBrainz, Secrets.LISTENBRAINZ_TOKEN) { listenbrainzScrobble(it, st, l.startedAt) }
