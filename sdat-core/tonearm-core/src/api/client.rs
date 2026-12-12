@@ -1163,22 +1163,44 @@ pub struct OwnPlaylist {
 /// A page of items and the cursor of the next one.
 pub type CursorPage<T> = (Vec<T>, Option<String>);
 
+pub(crate) struct Pagination {
+    next: Option<String>,
+    seen: std::collections::HashSet<String>,
+}
+
+impl Pagination {
+    pub(crate) fn new() -> Self {
+        Self { next: Some(String::new()), seen: std::collections::HashSet::new() }
+    }
+
+    pub(crate) fn is_consumed(&self) -> bool {
+        self.next.is_none()
+    }
+
+    pub(crate) fn next_page<T>(&mut self, fetch: impl FnOnce(&str) -> Result<CursorPage<T>>) -> Result<Option<Vec<T>>> {
+        let Some(cursor) = self.next.as_deref() else { return Ok(None) };
+        let (items, next) = fetch(cursor)?;
+        let next = next.filter(|token| !token.is_empty());
+        if let Some(token) = &next && !self.seen.insert(token.clone()) {
+            return Err(CoreError::Decode("pagination returned a repeated cursor".into()));
+        }
+        self.next = next;
+        Ok(Some(items))
+    }
+}
+
 /// Every item of a cursor-paginated list; `page` fetches the page at a cursor (`None` first).
 pub fn all_pages<T>(mut page: impl FnMut(Option<String>) -> Result<CursorPage<T>>) -> Result<Vec<T>> {
     const MAX_PAGES: usize = 1000;
     let mut out = Vec::new();
-    let mut cursor = None;
-    let mut seen = std::collections::HashSet::new();
-    for _ in 0..MAX_PAGES {
-        let (items, next) = page(cursor.take())?;
-        out.extend(items);
-        match next {
-            Some(c) if seen.insert(c.clone()) => cursor = Some(c),
-            Some(_) => bail!("pagination returned a repeated cursor"),
-            None => return Ok(out),
+    let mut pages = Pagination::new();
+    while let Some(items) = pages.next_page(|cursor| page((!cursor.is_empty()).then(|| cursor.to_owned())))? {
+        if pages.seen.len() >= MAX_PAGES {
+            bail!("pagination exceeded {MAX_PAGES} pages");
         }
+        out.extend(items);
     }
-    bail!("pagination exceeded {MAX_PAGES} pages")
+    Ok(out)
 }
 
 fn cursor_query(cursor: Option<String>) -> Vec<(&'static str, String)> {

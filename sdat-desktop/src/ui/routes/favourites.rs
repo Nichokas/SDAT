@@ -6,7 +6,7 @@ use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use adw::prelude::*;
-use tonearm_core::genres::{self, FavouriteTrack, Genre};
+use tonearm_core::genres::{FavouriteTrack, Genre, GenreTally};
 use tonearm_core::sort::{Order, TrackSort};
 
 use super::{collection_auth, on_reach_bottom_soon, page_feeder, play, play_rows, retry_later, set_favourites_total, std_columns, tracklist_scroller};
@@ -47,6 +47,7 @@ enum Sign {
 struct Favourites {
     order: Order<TrackSort>,
     songs: Vec<FavouriteTrack>,
+    genres: GenreTally,
     complete: bool,
     genre: Option<Genre>,
     chips: Vec<Genre>,
@@ -56,12 +57,14 @@ struct Favourites {
 
 impl Favourites {
     fn new(order: Order<TrackSort>, genre: Option<Genre>, cached: Option<Vec<Track>>) -> Self {
-        Favourites { order, songs: Vec::new(), complete: false, chips: genre.iter().cloned().collect(), genre, cached }
+        Favourites { order, songs: Vec::new(), genres: GenreTally::default(), complete: false, chips: genre.iter().cloned().collect(), genre, cached }
     }
 
     /// Takes the songs that follow the first `start` ones, which may be here already.
     fn arrived(&mut self, start: usize, songs: Vec<FavouriteTrack>, more: bool) {
-        self.songs.extend(songs.into_iter().skip(self.songs.len() - start));
+        let loaded = self.songs.len();
+        self.songs.extend(songs.into_iter().skip(loaded - start));
+        self.genres.add(&self.songs[loaded..]);
         self.complete |= !more;
         self.count_genres();
     }
@@ -95,9 +98,9 @@ impl Favourites {
         if self.genre.is_none() {
             self.chips.clear();
         }
-        for count in genres::tally(&self.songs) {
+        for count in self.genres.ranked() {
             if self.chips.len() < CHIPS && self.chips.iter().all(|chip| chip.id != count.genre.id) {
-                self.chips.push(count.genre);
+                self.chips.push(count.genre.clone());
             }
         }
     }
@@ -500,11 +503,12 @@ mod tests {
 
     #[test]
     fn a_page_loaded_twice_is_taken_once() {
-        let mut f = loaded(TITLE, "a b", true);
-        f.arrived(1, songs("b c"), true);
-        f.arrived(0, songs("a b c d"), false);
+        let mut f = loaded(TITLE, "a:Pop b:Rock", true);
+        f.arrived(1, songs("b:Rock c"), true);
+        f.arrived(0, songs("a:Pop b:Rock c d"), false);
         f.arrived(2, songs("c d"), true);
         assert_eq!(ids(&f.rows(0)), "a b c d");
+        assert_eq!(names(&f), ["Pop", "Rock"]);
         assert!(f.complete, "a late answer does not take the end back");
     }
 

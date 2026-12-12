@@ -228,7 +228,7 @@ mod pagination_tests {
             Box::new(move |_| {
                 let mut page = Relationships::default();
                 page.links.self_ = pages.next().expect("no fetch after EOF").into();
-                page.links.meta = Some(LinksMeta { next_cursor: pages.peek().map(|p| (*p).into()) });
+                page.links.meta = Some(LinksMeta { next_cursor: pages.peek().map(|row| format!("page-{row}")) });
                 Ok(page)
             }),
             Box::new(|page| page.links.self_.chars().map(|c| c.to_string()).collect()),
@@ -407,8 +407,12 @@ async fn paginated_media_card_page<T: Clone + Send + 'static>(p: Paginator<T>, f
 
 /// The card page and the box of its cards.
 async fn paginated_media_cards<T: Clone + Send + 'static>(p: Paginator<T>, factory: fn(&T) -> gtk::Button) -> anyhow::Result<(gtk::ScrolledWindow, adw::WrapBox)> {
-    let p = service::shared(p);
-    let first = service::next_page(&p).await?;
+    let pages = Arc::new(std::sync::Mutex::new(p.into_stream()));
+    let next_page = move || {
+        let pages = Arc::clone(&pages);
+        api::run(move || pages.lock().unwrap_or_else(PoisonError::into_inner).next_page())
+    };
+    let first = next_page().await?.unwrap_or_default();
     let list = adw::WrapBox::new().vmargin(20).hmargin(40).valign(gtk::Align::Start);
     list.set_justify(adw::JustifyMode::Fill);
     list.set_justify_last_line(true);
@@ -440,15 +444,12 @@ async fn paginated_media_cards<T: Clone + Send + 'static>(p: Paginator<T>, facto
     let sw = scrolled(&comp::main_content(&list));
     let lw = list.downgrade();
     on_reach_bottom_soon(&sw, move |finish| {
-        let p: SharedPaginator<T> = std::sync::Arc::clone(&p);
+        let pending = next_page();
         let lw = lw.clone();
         glib::spawn_future_local(async move {
-            if p.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_consumed() {
-                log::debug!("No more items to fetch");
-                return finish(false);
-            }
-            match service::next_page(&p).await {
-                Ok(items) => match lw.upgrade() {
+            match pending.await {
+                Ok(None) => finish(false),
+                Ok(Some(items)) => match lw.upgrade() {
                     Some(l) => add_batched(&l, items, finish),
                     None => finish(false),
                 },

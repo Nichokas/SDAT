@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use tonearm_core::service::{self, Paginator, SearchTarget};
+use tonearm_core::service::{self, PageStream, Paginator, SearchTarget};
 use tonearm_core::{api, discover, explore, genres, model, playlists, state};
 
 use crate::convert::tracks;
@@ -13,11 +13,11 @@ macro_rules! pager {
     ($(#[$m:meta])* $name:ident, $core:ty, $rec:ty) => {
         $(#[$m])*
         #[derive(Debug, uniffi::Object)]
-        pub struct $name(Arc<Mutex<Paginator<$core>>>);
+        pub struct $name(Arc<Mutex<PageStream<$core>>>);
 
         impl $name {
             pub(crate) fn new(p: Paginator<$core>) -> Arc<Self> {
-                Arc::new($name(Arc::new(Mutex::new(p))))
+                Arc::new($name(Arc::new(Mutex::new(p.into_stream()))))
             }
         }
 
@@ -26,11 +26,7 @@ macro_rules! pager {
             /// The next page, `None` when there are no more.
             pub async fn next_page(&self) -> Result<Option<Vec<$rec>>, FfiError> {
                 let p = Arc::clone(&self.0);
-                let page = run(move || {
-                    let mut p = p.lock().unwrap_or_else(PoisonError::into_inner);
-                    if p.is_consumed() { Ok(None) } else { p.next_page().map(Some) }
-                })
-                .await?;
+                let page = run(move || p.lock().unwrap_or_else(PoisonError::into_inner).next_nonempty_page()).await?;
                 Ok(page.map(|v| v.iter().map(<$rec>::from).collect()))
             }
         }
@@ -128,7 +124,8 @@ pub fn collection_playlists(order: Option<PlaylistOrder>) -> Arc<PlaylistPager> 
 /// Favourite songs with their genres; without `order`, the newest first.
 #[uniffi::export(default(order = None))]
 pub fn favourite_tracks(order: Option<TrackOrder>) -> Arc<FavouriteTracksPager> {
-    Arc::new(FavouriteTracksPager(Arc::new(Mutex::new(service::favourite_tracks("me", order.map_or_default(Into::into))))))
+    let stream = service::favourite_tracks("me", order.map_or_default(Into::into)).into_stream();
+    Arc::new(FavouriteTracksPager(Arc::new(Mutex::new(FavouritePages { stream, genres: genres::GenreTally::default() }))))
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -139,7 +136,13 @@ pub struct FavouriteTracksPage {
 }
 
 #[derive(Debug, uniffi::Object)]
-pub struct FavouriteTracksPager(Arc<Mutex<Paginator<genres::FavouriteTrack>>>);
+pub struct FavouriteTracksPager(Arc<Mutex<FavouritePages>>);
+
+#[derive(Debug)]
+struct FavouritePages {
+    stream: PageStream<genres::FavouriteTrack>,
+    genres: genres::GenreTally,
+}
 
 #[uniffi::export]
 impl FavouriteTracksPager {
@@ -147,14 +150,12 @@ impl FavouriteTracksPager {
     pub async fn next_page(&self) -> Result<Option<FavouriteTracksPage>, FfiError> {
         let p = Arc::clone(&self.0);
         run(move || {
-            let mut p = p.lock().unwrap_or_else(PoisonError::into_inner);
-            if p.is_consumed() {
-                return Ok(None);
-            }
-            let page = p.next_page()?;
+            let mut pages = p.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(page) = pages.stream.next_nonempty_page()? else { return Ok(None) };
+            pages.genres.add(&page);
             Ok(Some(FavouriteTracksPage {
                 tracks: page.iter().map(FavouriteTrack::from).collect(),
-                genres: genres::tally(p.items()).iter().map(GenreCount::from).collect(),
+                genres: pages.genres.ranked().into_iter().map(GenreCount::from).collect(),
             }))
         })
         .await
