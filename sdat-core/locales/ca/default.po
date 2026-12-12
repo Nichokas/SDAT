@@ -493,6 +493,24 @@ msgstr "Reprodueix l'àlbum"
 msgid "Playback"
 msgstr "Reproducció"
 
+msgid "Shuffle"
+msgstr "Reproducció aleatòria"
+
+msgid "Maximum quality"
+msgstr "Qualitat màxima"
+
+msgid "Hi-Res Lossless"
+msgstr "Hi-Res sense pèrdua"
+
+msgid "CD Quality"
+msgstr "Qualitat de CD"
+
+msgid "Up to 24-bit/192 kHz FLAC"
+msgstr "FLAC de fins a 24 bits/192 kHz"
+
+msgid "16-bit/44.1 kHz FLAC"
+msgstr "FLAC de 16 bits/44,1 kHz"
+
 msgid "Playback quality saved. Changes will be applied on next track change"
 msgstr ""
 "S'ha desat la qualitat de reproducció. Els canvis s'aplicaran en la següent "

@@ -495,6 +495,24 @@ msgstr "Kuula albumit"
 msgid "Playback"
 msgstr "Taasesitus"
 
+msgid "Shuffle"
+msgstr "Juhuesitus"
+
+msgid "Maximum quality"
+msgstr "Maksimaalne kvaliteet"
+
+msgid "Hi-Res Lossless"
+msgstr "Kadudeta Hi-Res"
+
+msgid "CD Quality"
+msgstr "CD-kvaliteet"
+
+msgid "Up to 24-bit/192 kHz FLAC"
+msgstr "Kuni 24-bitine/192 kHz FLAC"
+
+msgid "16-bit/44.1 kHz FLAC"
+msgstr "16-bitine/44,1 kHz FLAC"
+
 msgid "Playback quality saved. Changes will be applied on next track change"
 msgstr ""
 "Taasesituse kvaliteet on salvestatud. Muutused jõustuvad järgmise loo "

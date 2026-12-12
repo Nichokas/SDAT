@@ -499,6 +499,24 @@ msgstr "Odtwórz album"
 msgid "Playback"
 msgstr "Odtwarzanie"
 
+msgid "Shuffle"
+msgstr "Odtwarzanie losowe"
+
+msgid "Maximum quality"
+msgstr "Maksymalna jakość"
+
+msgid "Hi-Res Lossless"
+msgstr "Bezstratne Hi-Res"
+
+msgid "CD Quality"
+msgstr "Jakość CD"
+
+msgid "Up to 24-bit/192 kHz FLAC"
+msgstr "FLAC do 24 bitów/192 kHz"
+
+msgid "16-bit/44.1 kHz FLAC"
+msgstr "FLAC 16 bitów/44,1 kHz"
+
 msgid "Playback quality saved. Changes will be applied on next track change"
 msgstr ""
 "Jakość dźwięku została zapisana. Zmiany zostaną zastosowane przy następnej "

@@ -434,7 +434,7 @@ msgid "No Lyrics Available"
 msgstr ""
 
 msgid "No Song Currently Playing"
-msgstr ""
+msgstr "В момента не се възпроизвежда песен"
 
 msgid "No Track"
 msgstr ""
@@ -485,7 +485,7 @@ msgid "Personal Mix"
 msgstr ""
 
 msgid "Play"
-msgstr ""
+msgstr "Възпроизвеждане"
 
 msgid "Play / Pause"
 msgstr ""
@@ -495,6 +495,24 @@ msgstr ""
 
 msgid "Playback"
 msgstr ""
+
+msgid "Shuffle"
+msgstr "Разбъркване"
+
+msgid "Maximum quality"
+msgstr "Максимално качество"
+
+msgid "Hi-Res Lossless"
+msgstr "Hi-Res без загуби"
+
+msgid "CD Quality"
+msgstr "CD качество"
+
+msgid "Up to 24-bit/192 kHz FLAC"
+msgstr "До 24 бита/192 kHz FLAC"
+
+msgid "16-bit/44.1 kHz FLAC"
+msgstr "16 бита/44,1 kHz FLAC"
 
 msgid "Playback quality saved. Changes will be applied on next track change"
 msgstr ""

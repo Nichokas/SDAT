@@ -412,7 +412,7 @@ msgid "No Lyrics Available"
 msgstr ""
 
 msgid "No Song Currently Playing"
-msgstr ""
+msgstr "当前未播放歌曲"
 
 msgid "No Track"
 msgstr "无曲目"
@@ -468,7 +468,7 @@ msgid "Personal Mix"
 msgstr "个人混音"
 
 msgid "Play"
-msgstr ""
+msgstr "播放"
 
 msgid "Play / Pause"
 msgstr "播放 / 暂停"
@@ -478,6 +478,24 @@ msgstr "播放专辑"
 
 msgid "Playback"
 msgstr "播放"
+
+msgid "Shuffle"
+msgstr "随机播放"
+
+msgid "Maximum quality"
+msgstr "最高音质"
+
+msgid "Hi-Res Lossless"
+msgstr "高解析度无损"
+
+msgid "CD Quality"
+msgstr "CD 音质"
+
+msgid "Up to 24-bit/192 kHz FLAC"
+msgstr "最高 24 位/192 kHz FLAC"
+
+msgid "16-bit/44.1 kHz FLAC"
+msgstr "16 位/44.1 kHz FLAC"
 
 msgid "Playback quality saved. Changes will be applied on next track change"
 msgstr "播放质量已保存。更改将在下一曲目切换时生效"
