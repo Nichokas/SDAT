@@ -496,6 +496,24 @@ msgstr "Přehrát Album"
 msgid "Playback"
 msgstr "Přehrávání"
 
+msgid "Shuffle"
+msgstr "Náhodné přehrávání"
+
+msgid "Maximum quality"
+msgstr "Maximální kvalita"
+
+msgid "Hi-Res Lossless"
+msgstr "Bezztrátové Hi-Res"
+
+msgid "CD Quality"
+msgstr "Kvalita CD"
+
+msgid "Up to 24-bit/192 kHz FLAC"
+msgstr "Až 24 bitů/192 kHz FLAC"
+
+msgid "16-bit/44.1 kHz FLAC"
+msgstr "16 bitů/44,1 kHz FLAC"
+
 msgid "Playback quality saved. Changes will be applied on next track change"
 msgstr ""
 "Kvalita přehrávání uložena. Změny budou aplikovány na další změnu skladby"

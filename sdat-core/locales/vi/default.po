@@ -412,7 +412,7 @@ msgid "No Lyrics Available"
 msgstr ""
 
 msgid "No Song Currently Playing"
-msgstr ""
+msgstr "Không có bài hát nào đang phát"
 
 msgid "No Track"
 msgstr ""
@@ -463,7 +463,7 @@ msgid "Personal Mix"
 msgstr ""
 
 msgid "Play"
-msgstr ""
+msgstr "Phát"
 
 msgid "Play / Pause"
 msgstr ""
@@ -473,6 +473,24 @@ msgstr ""
 
 msgid "Playback"
 msgstr ""
+
+msgid "Shuffle"
+msgstr "Phát ngẫu nhiên"
+
+msgid "Maximum quality"
+msgstr "Chất lượng tối đa"
+
+msgid "Hi-Res Lossless"
+msgstr "Hi-Res không mất dữ liệu"
+
+msgid "CD Quality"
+msgstr "Chất lượng CD"
+
+msgid "Up to 24-bit/192 kHz FLAC"
+msgstr "FLAC lên đến 24 bit/192 kHz"
+
+msgid "16-bit/44.1 kHz FLAC"
+msgstr "FLAC 16 bit/44,1 kHz"
 
 msgid "Playback quality saved. Changes will be applied on next track change"
 msgstr ""

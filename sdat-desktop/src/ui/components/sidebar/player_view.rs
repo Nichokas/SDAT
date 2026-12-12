@@ -307,7 +307,7 @@ fn set_quality_logo(image: &gtk::Image, tier: &QualityTier) {
     }
 }
 
-fn quality_entry(quality: TrackQuality, popover: &gtk::Popover) -> gtk::Button {
+fn quality_entry(quality: TrackQuality, popover: &gtk::Popover) -> (gtk::Button, gtk::Image) {
     let tier = quality_tier(quality);
     let logo = gtk::Image::new();
     logo.set_pixel_size(30);
@@ -319,11 +319,6 @@ fn quality_entry(quality: TrackQuality, popover: &gtk::Popover) -> gtk::Button {
     let button = gtk::Button::new().class("flat").vpadding(8);
     button.set_accessible_role(gtk::AccessibleRole::Radio);
     button.set_child(Some(&spacing(hstack(&[logo.upcast_ref(), texts.upcast_ref(), check.upcast_ref()]), 12)));
-    button.connect_map(move |button| {
-        let selected = settings::audio_quality() == quality;
-        check.set_opacity(if selected { 1.0 } else { 0.0 });
-        button.update_state(&[gtk::accessible::State::Checked(if selected { gtk::AccessibleTristate::True } else { gtk::AccessibleTristate::False })]);
-    });
     let popover = popover.downgrade();
     button.connect_clicked(move |_| {
         settings::set_audio_quality(quality);
@@ -331,7 +326,7 @@ fn quality_entry(quality: TrackQuality, popover: &gtk::Popover) -> gtk::Button {
             popover.popdown();
         }
     });
-    button
+    (button, check)
 }
 
 /// Guest scrub: quiet time before the last dragged position is sent.
@@ -505,9 +500,11 @@ fn quality_picker() -> gtk::MenuButton {
     let popover = gtk::Popover::new();
     let heading = label(&tr("Maximum quality")).class("caption-heading").class("dimmed").halign(gtk::Align::Start).mstart(10).vmargin(6);
     let entries = vstack(&[heading.upcast_ref()]);
-    for quality in [TrackQuality::HighResLossless, TrackQuality::Lossless, TrackQuality::High, TrackQuality::Lossy] {
-        entries.append(&quality_entry(quality, &popover));
-    }
+    let options = [TrackQuality::HighResLossless, TrackQuality::Lossless, TrackQuality::High, TrackQuality::Lossy].map(|quality| {
+        let (button, check) = quality_entry(quality, &popover);
+        entries.append(&button);
+        (quality, button, check)
+    });
     popover.set_child(Some(&entries));
 
     let logo = gtk::Image::new();
@@ -538,21 +535,32 @@ fn quality_picker() -> gtk::MenuButton {
             }
         }
     };
-    let update = refresh.clone();
-    on_state(is_track_loaded(), &mb, move |_, _| update());
+    let sync_selection = move || {
+        let maximum = settings::audio_quality();
+        for (quality, button, check) in &options {
+            let selected = *quality == maximum;
+            check.set_opacity(if selected { 1.0 } else { 0.0 });
+            button.update_state(&[gtk::accessible::State::Checked(if selected { gtk::AccessibleTristate::True } else { gtk::AccessibleTristate::False })]);
+        }
+    };
     let update = refresh.clone();
     on_state_lazy(player::playback_quality_changed(), &mb, move |_, _| update());
     let update = refresh.clone();
     on_state_lazy(player::audio_stream_quality(), &mb, move |_, _| update());
     let update = refresh.clone();
     let preferences = settings::player();
+    let sync = sync_selection.clone();
     let handler = preferences.connect_changed(Some("audio-quality"), move |_, _| {
+        sync();
         update();
         if is_track_loaded().get() {
             player::toasts().notify(&tr("Playback quality saved. Changes will be applied on next track change"));
         }
     });
     mb.add_weak_ref_notify_local(move || preferences.disconnect(handler));
+    sync_selection();
+    let update = refresh.clone();
+    on_state(is_track_loaded(), &mb, move |_, _| update());
     let toggle: Rc<dyn Fn()> = Rc::new(move || {
         if is_track_loaded().get() {
             details.set(!details.get());

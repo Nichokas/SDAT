@@ -108,7 +108,6 @@ fn template(cover: crate::model::Cover, title: &gtk::Label, subtitle: &str, desc
         actions.mtop(16).upcast_ref(),
     ])
     .valign(gtk::Align::Center)
-    .min_width(240)
     .hexp(true);
     let header = adw::WrapBox::builder().wrap_policy(adw::WrapPolicy::Minimum).child_spacing(24).line_spacing(16).align(0.5).build();
     header.append(&cover_widget(cover).valign(gtk::Align::Center));

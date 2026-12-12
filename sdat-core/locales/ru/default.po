@@ -683,6 +683,24 @@ msgstr "Воспроизвести альбом"
 msgid "Playback"
 msgstr "Воспроизведение"
 
+msgid "Shuffle"
+msgstr "Перемешать"
+
+msgid "Maximum quality"
+msgstr "Максимальное качество"
+
+msgid "Hi-Res Lossless"
+msgstr "Hi-Res без потерь"
+
+msgid "CD Quality"
+msgstr "Качество CD"
+
+msgid "Up to 24-bit/192 kHz FLAC"
+msgstr "FLAC до 24 бит/192 кГц"
+
+msgid "16-bit/44.1 kHz FLAC"
+msgstr "FLAC 16 бит/44,1 кГц"
+
 #: internal/ui/components/sidebar/player/component_track_timeline.go:66
 msgid "Playback quality saved. Changes will be applied on next track change"
 msgstr ""

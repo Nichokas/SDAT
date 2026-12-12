@@ -679,6 +679,24 @@ msgstr "Speel Album af"
 msgid "Playback"
 msgstr ""
 
+msgid "Shuffle"
+msgstr "Willekeurig afspelen"
+
+msgid "Maximum quality"
+msgstr "Maximale kwaliteit"
+
+msgid "Hi-Res Lossless"
+msgstr "Hi-Res zonder verlies"
+
+msgid "CD Quality"
+msgstr "Cd-kwaliteit"
+
+msgid "Up to 24-bit/192 kHz FLAC"
+msgstr "Tot 24-bit/192 kHz FLAC"
+
+msgid "16-bit/44.1 kHz FLAC"
+msgstr "16-bit/44,1 kHz FLAC"
+
 #: internal/ui/components/sidebar/player/component_track_timeline.go:66
 msgid "Playback quality saved. Changes will be applied on next track change"
 msgstr ""
