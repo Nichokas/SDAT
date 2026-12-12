@@ -23,6 +23,8 @@ pub enum CoreError {
     /// The response could not be decoded.
     #[error("{0}")]
     Decode(String),
+    #[error("pagination returned a repeated cursor")]
+    RepeatedCursor,
     /// Local filesystem failure (cache, country file).
     #[error("{0}")]
     Io(String),
@@ -62,7 +64,7 @@ impl CoreError {
             Self::Io(m) => Self::Io(p(m)),
             Self::Cancelled(m) => Self::Cancelled(p(m)),
             Self::Other(m) => Self::Other(p(m)),
-            e @ (Self::NotSignedIn | Self::LastFm { .. }) => e,
+            e @ (Self::NotSignedIn | Self::LastFm { .. } | Self::RepeatedCursor) => e,
         }
     }
 }

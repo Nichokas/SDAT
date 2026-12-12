@@ -9,7 +9,7 @@ use adw::prelude::*;
 use tonearm_core::genres::{FavouriteTrack, Genre, GenreTally};
 use tonearm_core::sort::{Order, TrackSort};
 
-use super::{collection_auth, on_reach_bottom_soon, page_feeder, play, play_rows, retry_later, set_favourites_total, std_columns, tracklist_scroller};
+use super::{collection_auth, cursor_repeated, on_reach_bottom_soon, page_feeder, play, play_rows, retry_cursor, retry_later, set_favourites_total, std_columns, tracklist_scroller};
 use crate::i18n::{tr, trf};
 use crate::model::{PlaybackSource, Track};
 use crate::router::Response;
@@ -196,7 +196,7 @@ impl View {
                     match Self::load_page(&weak).await {
                         Loaded::More => finish(true),
                         Loaded::End | Loaded::Closed => finish(false),
-                        Loaded::Failed(_) => retry_later(finish),
+                        Loaded::Failed(error) => retry_later(&error, finish),
                     }
                 });
             });
@@ -217,7 +217,7 @@ impl View {
             secrets::with_session(session, || {
                 let mut pages = pages.lock().unwrap_or_else(PoisonError::into_inner);
                 if pages.items().len() == start && !pages.is_consumed() {
-                    pages.next_page()?;
+                    retry_cursor(|| pages.next_page())?;
                 }
                 Ok((pages.items().get(start..).unwrap_or_default().to_vec(), !pages.is_consumed()))
             })
@@ -233,6 +233,12 @@ impl View {
             Ok(None) => Loaded::Closed,
             Err(e) => {
                 log::error!("loading favourite tracks failed error={e:#}");
+                if cursor_repeated(&e) {
+                    if let Some(spinner) = this.spinner.upgrade() {
+                        spinner.set_visible(false);
+                    }
+                    super::toast(&tr("Error loading collection"));
+                }
                 Loaded::Failed(e)
             }
         }
@@ -257,6 +263,7 @@ impl View {
             while weak.upgrade().is_some_and(|this| this.data.borrow().wants_all()) {
                 match Self::load_page(&weak).await {
                     Loaded::More | Loaded::End => {}
+                    Loaded::Failed(error) if cursor_repeated(&error) => break,
                     Loaded::Failed(_) => glib::timeout_future(RETRY).await,
                     Loaded::Closed => break,
                 }

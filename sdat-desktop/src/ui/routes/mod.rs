@@ -22,7 +22,7 @@ use crate::ui::components::sort_menu::{self, Choice, Sorted};
 use crate::ui::components::{self as comp, RowTitle, media_card, tracklist_header};
 use crate::ui::dsl::{W, vstack, label, spacing, hstack, clamp, on_signal, spacer};
 use crate::{api, imgutil, player, secrets};
-use tonearm_core::error::CoreResult;
+use tonearm_core::error::{CoreError, CoreResult};
 use tonearm_core::sort::{AlbumSort, ArtistSort, CollectionKey, Order, PlaylistSort, TrackSort};
 
 pub fn register() {
@@ -128,9 +128,23 @@ fn on_reach_bottom_soon(sw: &gtk::ScrolledWindow, more: impl Fn(Rc<dyn Fn(bool)>
     });
 }
 
+fn retry_cursor<T>(mut fetch: impl FnMut() -> CoreResult<T>) -> CoreResult<T> {
+    match fetch() {
+        Err(CoreError::RepeatedCursor) => fetch(),
+        result => result,
+    }
+}
+
+fn cursor_repeated(error: &anyhow::Error) -> bool {
+    matches!(error.downcast_ref::<CoreError>(), Some(CoreError::RepeatedCursor))
+}
+
 /// After a failed page load, allow another attempt in a few seconds instead of
 /// retrying in a tight loop or giving up for good.
-fn retry_later(finish: Rc<dyn Fn(bool)>) {
+fn retry_later(error: &anyhow::Error, finish: Rc<dyn Fn(bool)>) {
+    if cursor_repeated(error) {
+        return finish(false);
+    }
     glib::timeout_add_local_once(std::time::Duration::from_secs(5), move || finish(true));
 }
 
@@ -172,12 +186,14 @@ mod pagination_tests {
             track
         };
         for shuffled in [false, true] {
-            let mut pages = ["A,B,C", "A,D,D"].into_iter().peekable();
+            let mut pages = [("", "A,B,C", Some("next")), ("next", "rejected", Some("next")), ("next", "A,D,D", None)].into_iter();
             let mut paginator = super::Paginator::new(
-                Box::new(move |_| {
+                Box::new(move |cursor| {
+                    let (expected, tracks, next) = pages.next().expect("no fetch after EOF");
+                    assert_eq!(cursor, expected);
                     let mut page = Relationships::default();
-                    page.links.self_ = pages.next().expect("no fetch after EOF").into();
-                    page.links.meta = Some(LinksMeta { next_cursor: pages.peek().map(|p| (*p).into()) });
+                    page.links.self_ = tracks.into();
+                    page.links.meta = Some(LinksMeta { next_cursor: next.map(str::to_owned) });
                     Ok(page)
                 }),
                 Box::new(move |page| page.links.self_.split(',').map(track).collect()),
@@ -410,7 +426,10 @@ async fn paginated_media_cards<T: Clone + Send + 'static>(p: Paginator<T>, facto
     let pages = Arc::new(std::sync::Mutex::new(p.into_stream()));
     let next_page = move || {
         let pages = Arc::clone(&pages);
-        api::run(move || pages.lock().unwrap_or_else(PoisonError::into_inner).next_page())
+        api::run(move || {
+            let mut pages = pages.lock().unwrap_or_else(PoisonError::into_inner);
+            retry_cursor(|| pages.next_page())
+        })
     };
     let first = next_page().await?.unwrap_or_default();
     let list = adw::WrapBox::new().vmargin(20).hmargin(40).valign(gtk::Align::Start);
@@ -456,7 +475,7 @@ async fn paginated_media_cards<T: Clone + Send + 'static>(p: Paginator<T>, facto
                 Err(e) => {
                     log::error!("loading next page failed error={e:#}");
                     if lw.upgrade().is_some() {
-                        retry_later(finish);
+                        retry_later(&e, finish);
                     } else {
                         finish(false);
                     }
@@ -514,7 +533,7 @@ fn rows_after(tracks: &[Track], skip: usize) -> Vec<Track> {
 fn next_queue_batch<T: Clone, R>(p: &mut Paginator<T>, rows: impl Fn(&[T], usize) -> Vec<R>, queued: usize) -> CoreResult<(Vec<R>, bool)> {
     let mut pending = rows(p.items(), queued);
     if pending.is_empty() && !p.is_consumed() {
-        p.next_page()?;
+        retry_cursor(|| p.next_page())?;
         pending = rows(p.items(), queued);
     }
     Ok((pending, !p.is_consumed()))
@@ -646,7 +665,7 @@ async fn paginated_tracklist_page(p: SharedPaginator<Track>, columns: Vec<Col>, 
             let page = api::run(move || {
                 let mut paginator = p.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 if !paginator.is_consumed() {
-                    paginator.next_page()?;
+                    retry_cursor(|| paginator.next_page())?;
                 }
                 let more = !paginator.is_consumed();
                 let rows = paginator.items().get(start..).unwrap_or_default().to_vec();
@@ -668,7 +687,7 @@ async fn paginated_tracklist_page(p: SharedPaginator<Track>, columns: Vec<Col>, 
                 Err(e) => {
                     log::error!("loading next page failed error={e:#}");
                     if lw.upgrade().is_some() {
-                        retry_later(finish);
+                        retry_later(&e, finish);
                     } else {
                         finish(false);
                     }

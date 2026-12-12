@@ -32,12 +32,17 @@ impl<T> PageStream<T> {
     }
 
     pub fn next_nonempty_page(&mut self) -> Result<Option<Vec<T>>> {
-        while let Some(items) = self.next_page()? {
+        const MAX_REQUESTS: usize = 8;
+        for _ in 0..MAX_REQUESTS {
+            let Some(items) = self.next_page()? else { return Ok(None) };
             if !items.is_empty() {
                 return Ok(Some(items));
             }
         }
-        Ok(None)
+        if self.pages.is_consumed() {
+            return Ok(None);
+        }
+        Err(CoreError::Other("No available items in eight pages. Retry to continue.".into()))
     }
 }
 
@@ -284,6 +289,26 @@ mod playlist_tests {
     }
 
     #[test]
+    fn a_long_gap_pauses_the_mobile_list_without_losing_its_place() {
+        let mut stream = Paginator::new(
+            Box::new(|cursor| {
+                let index = if cursor.is_empty() { 0 } else { cursor.parse::<usize>().unwrap() };
+                let mut page = openapi::Relationships::default();
+                if index < 8 {
+                    page.links.meta = Some(openapi::LinksMeta { next_cursor: Some((index + 1).to_string()) });
+                } else {
+                    page.links.self_ = "song".into();
+                }
+                Ok(page)
+            }),
+            Box::new(|page| page.links.self_.split_whitespace().map(str::to_owned).collect()),
+        ).into_stream();
+        assert!(stream.next_nonempty_page().is_err());
+        assert_eq!(stream.next_nonempty_page().unwrap().unwrap(), ["song"]);
+        assert!(stream.next_nonempty_page().unwrap().is_none());
+    }
+
+    #[test]
     fn cursor_cycle_rejects_the_page_and_preserves_the_retry_position() {
         let mut replies = [("", "one"), ("one", "two"), ("two", "one"), ("two", "")].into_iter();
         let mut pager = Paginator::new(
@@ -296,7 +321,7 @@ mod playlist_tests {
             }),
             Box::new(|_| vec!["same song"]),
         );
-        assert!(matches!(pager.get_all(), Err(CoreError::Decode(_))));
+        assert!(matches!(pager.get_all(), Err(CoreError::RepeatedCursor)));
         assert_eq!(pager.items(), ["same song"; 2]);
         assert_eq!(pager.get_all().unwrap(), ["same song"; 3]);
     }

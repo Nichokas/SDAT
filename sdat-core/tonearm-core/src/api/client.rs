@@ -1182,7 +1182,7 @@ impl Pagination {
         let (items, next) = fetch(cursor)?;
         let next = next.filter(|token| !token.is_empty());
         if let Some(token) = &next && !self.seen.insert(token.clone()) {
-            return Err(CoreError::Decode("pagination returned a repeated cursor".into()));
+            return Err(CoreError::RepeatedCursor);
         }
         self.next = next;
         Ok(Some(items))
