@@ -499,6 +499,24 @@ msgstr "Reproducir álbum"
 msgid "Playback"
 msgstr "Reproducción"
 
+msgid "Shuffle"
+msgstr "Reproducción aleatoria"
+
+msgid "Maximum quality"
+msgstr "Calidad máxima"
+
+msgid "Hi-Res Lossless"
+msgstr "Hi-Res sin pérdida"
+
+msgid "CD Quality"
+msgstr "Calidad de CD"
+
+msgid "Up to 24-bit/192 kHz FLAC"
+msgstr "FLAC de hasta 24 bits/192 kHz"
+
+msgid "16-bit/44.1 kHz FLAC"
+msgstr "FLAC de 16 bits/44,1 kHz"
+
 msgid "Playback quality saved. Changes will be applied on next track change"
 msgstr ""
 "Calidad de reproducción guardada. Los cambios se aplicarán en la siguiente "

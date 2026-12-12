@@ -16,79 +16,14 @@ menubutton.transparent button:not(:hover):not(.active) {
     padding-bottom: 10px;
 }
 
-.player {
-    .quality-selector {
-        > button {
-            padding: 0;
-            background-color: transparent;
+.quality-selector > button {
+    padding: 4px 8px;
+    border-radius: 16px;
+}
 
-            label {
-                text-transform: uppercase;
-
-                &.low {
-                    background-color: #ffffff1a;
-                    color: #e4e4e7;
-
-                    @media (prefers-color-scheme: light) {
-                        background-color: #0000001a;
-                        color: #1b1b18;
-                    }
-                }
-
-                &.high {
-                    background-color: #21feec1a;
-                    color: #33ffee;
-
-                    @media (prefers-color-scheme: light) {
-                        /* Light cyan */
-                        background-color: #04a69a1a;
-                        /* Darker teal */
-                        color: #039187;
-                    }
-                }
-
-                &.max {
-                    background-color: #ffd4321a;
-                    color: #ffd432;
-
-                    @media (prefers-color-scheme: light) {
-                        /* Soft yellow */
-                        background-color: #ffd4327a;
-                        /* Dark yellow/brown */
-                        color: #905300;
-                    }
-                }
-            }
-        }
-        > popover {
-            .selector {
-                .low {
-                    color: #e4e4e7;
-
-                    @media (prefers-color-scheme: light) {
-                        color: #1b1b18;
-                    }
-                }
-
-                .high {
-                    color: #33ffee;
-
-                    @media (prefers-color-scheme: light) {
-                        /* Darker teal */
-                        color: #039187;
-                    }
-                }
-
-                .max {
-                    color: #ffd432;
-
-                    @media (prefers-color-scheme: light) {
-                        /* Dark yellow/brown */
-                        color: #905300;
-                    }
-                }
-            }
-        }
+@media (prefers-color-scheme: light) {
+    .quality-monochrome {
+        filter: brightness(0.2);
     }
 }
 

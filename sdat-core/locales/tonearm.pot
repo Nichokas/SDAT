@@ -1006,3 +1006,27 @@ msgstr ""
 #: sdat-desktop/src/ui/window.rs
 msgid "When the cache is full, the tracks played longest ago are deleted first"
 msgstr ""
+
+#: sdat-desktop/src/ui/components/tracklist_header.rs
+msgid "Shuffle"
+msgstr ""
+
+#: sdat-desktop/src/ui/components/sidebar/player_view.rs
+msgid "Maximum quality"
+msgstr ""
+
+#: sdat-desktop/src/ui/components/sidebar/player_view.rs
+msgid "Hi-Res Lossless"
+msgstr ""
+
+#: sdat-desktop/src/ui/components/sidebar/player_view.rs
+msgid "CD Quality"
+msgstr ""
+
+#: sdat-desktop/src/ui/components/sidebar/player_view.rs
+msgid "Up to 24-bit/192 kHz FLAC"
+msgstr ""
+
+#: sdat-desktop/src/ui/components/sidebar/player_view.rs
+msgid "16-bit/44.1 kHz FLAC"
+msgstr ""

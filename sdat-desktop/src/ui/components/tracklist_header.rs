@@ -28,13 +28,14 @@ pub fn init() {
 }
 
 fn controls(play: impl Fn() + 'static, shuffle: impl Fn() + 'static) -> gtk::Box {
-    let s = gtk::Button::from_icon_name("playlist-shuffle-symbolic").tooltip(&tr("Shuffle Album")).class("pill");
-    on_state(controls_available(), &s, |b, v| b.set_sensitive(*v));
-    s.connect_clicked(move |_| shuffle());
-    let p = gtk::Button::from_icon_name("play-symbolic").tooltip(&tr("Play Album")).class("pill").class("suggested-action");
-    on_state(controls_available(), &p, |b, v| b.set_sensitive(*v));
-    p.connect_clicked(move |_| play());
-    spacing(hstack(&[s.upcast_ref(), p.upcast_ref()]), 12).halign(gtk::Align::End).hexp(true)
+    let play_button = gtk::Button::new().class("pill").class("suggested-action");
+    play_button.set_child(Some(&adw::ButtonContent::builder().icon_name("play-symbolic").label(tr("Play")).can_shrink(true).build()));
+    on_state(controls_available(), &play_button, |button, available| button.set_sensitive(*available));
+    play_button.connect_clicked(move |_| play());
+    let shuffle_button = gtk::Button::from_icon_name("playlist-shuffle-symbolic").tooltip(&tr("Shuffle")).class("circular").valign(gtk::Align::Center);
+    on_state(controls_available(), &shuffle_button, |button, available| button.set_sensitive(*available));
+    shuffle_button.connect_clicked(move |_| shuffle());
+    spacing(hstack(&[play_button.upcast_ref(), shuffle_button.upcast_ref()]), 8).valign(gtk::Align::Center)
 }
 
 fn cover_widget(cover: crate::model::Cover) -> gtk::AspectFrame {
@@ -53,8 +54,8 @@ fn cover_widget(cover: crate::model::Cover) -> gtk::AspectFrame {
     f.corner_radius(10).overflow_hidden().class("cover")
 }
 
-fn secondary(url: String, popover: &gtk::PopoverMenu, mut buttons: Vec<gtk::Widget>) -> gtk::Box {
-    let share = gtk::Button::from_icon_name("share-alt-symbolic").tooltip(&tr("Copy URL")).class("flat");
+fn secondary(url: String, popover: &gtk::PopoverMenu, buttons: Vec<gtk::Widget>) -> gtk::Box {
+    let share = gtk::Button::from_icon_name("share-alt-symbolic").tooltip(&tr("Copy URL")).class("flat").class("circular");
     share.connect_clicked(move |_| {
         if let Some(d) = gdk::Display::default() {
             d.clipboard().set_text(&url);
@@ -64,92 +65,55 @@ fn secondary(url: String, popover: &gtk::PopoverMenu, mut buttons: Vec<gtk::Widg
     let more = gtk::MenuButton::new().tooltip(&tr("More…")).class("flat").class("circular");
     more.set_popover(Some(popover));
     more.set_icon_name("view-more-symbolic");
-    buttons.push(share.upcast());
-    buttons.push(more.upcast());
-    let refs: Vec<&gtk::Widget> = buttons.iter().collect();
-    spacing(hstack(&refs), 12).halign(gtk::Align::End).hexp(true).valign(gtk::Align::Center)
-}
-
-fn slot(name: &str) -> gtk::Widget {
-    adw::LayoutSlot::new(name).upcast()
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    for button in buttons {
+        row.append(&button);
+    }
+    row.append(&share);
+    row.append(&more);
+    row.valign(gtk::Align::Center)
 }
 
 fn desc_label(description: &str) -> gtk::Label {
-    let l = label(description).class("dimmed").hexp(true);
-    l.set_wrap(true);
-    l.set_lines(3);
-    l.set_ellipsize(pango::EllipsizeMode::End);
-    l
-}
-
-fn layout_desktop(description: &str) -> adw::Layout {
-    let titles = vstack(&[&slot("title"), &slot("subtitle")]).halign(gtk::Align::Start);
-    let child = hstack(&[
-        &slot("cover"),
-        vstack(&[
-            hstack(&[titles.upcast_ref(), &slot("controls")]).upcast_ref(),
-            hstack(&[desc_label(description).halign(gtk::Align::Start).upcast_ref(), slot("secondaryControls").mstart(10).upcast_ref()])
-                .mtop(20)
-                .upcast_ref(),
-        ])
-        .mstart(20)
-        .valign(gtk::Align::Center)
-        .upcast_ref(),
-    ])
-    .class("tracklist_header")
-    .hexp(true);
-    let l = adw::Layout::new(&child);
-    l.set_name(Some("desktop"));
-    l
-}
-
-fn layout_mobile(description: &str) -> adw::Layout {
-    let d = desc_label(description).halign(gtk::Align::Center).size(-1, 54);
-    d.set_justify(gtk::Justification::Center);
-    let child = spacing(
-        vstack(&[
-            slot("cover").halign(gtk::Align::Center).upcast_ref(),
-            vstack(&[slot("title").halign(gtk::Align::Center).upcast_ref(), slot("subtitle").halign(gtk::Align::Center).upcast_ref()])
-                .halign(gtk::Align::Center)
-                .mtop(10)
-                .upcast_ref(),
-            d.upcast_ref(),
-            slot("controls").halign(gtk::Align::Center).upcast_ref(),
-            slot("secondaryControls").halign(gtk::Align::Center).upcast_ref(),
-        ]),
-        10,
-    )
-    .class("tracklist_header")
-    .hexp(true);
-    let l = adw::Layout::new(&child);
-    l.set_name(Some("mobile"));
-    l
+    let description = description.trim();
+    let details = label(description).class("dimmed").visible(!description.is_empty()).mtop(4);
+    details.set_wrap(true);
+    details.set_wrap_mode(pango::WrapMode::WordChar);
+    details.set_lines(3);
+    details.set_ellipsize(pango::EllipsizeMode::End);
+    details
 }
 
 fn title_label(title: &str) -> gtk::Label {
-    let t = label(title).class("title-2").halign(gtk::Align::Start);
-    t.set_ellipsize(pango::EllipsizeMode::End);
-    t
+    let title = label(title).class("title-1");
+    title.set_wrap(true);
+    title.set_wrap_mode(pango::WrapMode::WordChar);
+    title.set_lines(2);
+    title.set_ellipsize(pango::EllipsizeMode::End);
+    title
 }
 
 fn template(cover: crate::model::Cover, title: &gtk::Label, subtitle: &str, description: &str, controls: &gtk::Box, secondary: &gtk::Box) -> gtk::Widget {
-    let layout = adw::MultiLayoutView::new();
-    layout.set_child("cover", &cover_widget(cover));
-    layout.set_child("title", title);
-    let s = label(subtitle).class("heading").class("dimmed").halign(gtk::Align::Start);
-    s.set_ellipsize(pango::EllipsizeMode::End);
-    layout.set_child("subtitle", &s);
-    layout.set_child("controls", controls);
-    layout.set_child("secondaryControls", secondary);
-    layout.add_layout(layout_desktop(description));
-    layout.add_layout(layout_mobile(description));
-    let bin = adw::BreakpointBin::new();
-    bin.set_child(Some(&layout));
-    bin.set_size_request(150, 150);
-    let bp = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 600px").expect("valid breakpoint condition"));
-    bp.add_setter(&layout, "layout-name", Some(&"mobile".to_value()));
-    bin.add_breakpoint(bp);
-    bin.upcast()
+    let actions = adw::WrapBox::builder().wrap_policy(adw::WrapPolicy::Natural).child_spacing(12).line_spacing(8).build();
+    actions.append(controls);
+    actions.append(secondary);
+    title.set_xalign(0.0);
+    let subtitle = label(subtitle).class("heading").class("dimmed").visible(!subtitle.is_empty()).mtop(4);
+    subtitle.set_ellipsize(pango::EllipsizeMode::End);
+    subtitle.set_xalign(0.0);
+    let details = vstack(&[
+        title.upcast_ref(),
+        subtitle.upcast_ref(),
+        desc_label(description).halign(gtk::Align::Start).upcast_ref(),
+        actions.mtop(16).upcast_ref(),
+    ])
+    .valign(gtk::Align::Center)
+    .min_width(240)
+    .hexp(true);
+    let header = adw::WrapBox::builder().wrap_policy(adw::WrapPolicy::Minimum).child_spacing(24).line_spacing(16).align(0.5).build();
+    header.append(&cover_widget(cover).valign(gtk::Align::Center));
+    header.append(&details);
+    header.mtop(12).class("tracklist_header").upcast()
 }
 
 fn queue_model(label: &str, target: &str) -> gio::Menu {
@@ -257,45 +221,49 @@ fn open_on_right_click(header: &gtk::Widget, popover: &gtk::PopoverMenu) {
     header.add_controller(click);
 }
 
-fn year(d: Option<String>) -> String {
-    d.unwrap_or_else(|| "0001".into())
+fn dated_credit(year: Option<String>, credit: &str) -> String {
+    match year {
+        Some(year) if !credit.is_empty() => format!("{year} • {credit}"),
+        Some(year) => year,
+        None => credit.to_owned(),
+    }
 }
 
 pub fn album(a: &Album, play: impl Fn() + 'static, shuffle: impl Fn() + 'static) -> gtk::Widget {
-    let fav = super::favourite_button::favourite_button(&state::ALBUMS, &a.info.id);
+    let fav = super::favourite_button::favourite_button(&state::ALBUMS, &a.info.id).class("circular");
     let mut buttons: Vec<gtk::Widget> = Vec::new();
     if a.artists.len() > 1 {
         let menu = gio::Menu::new();
         for ar in &a.artists {
             menu.append_item(&gio::MenuItem::new(Some(ar.title()), Some(&format!("win.route.artist::{}", ar.id))));
         }
-        let mb = gtk::MenuButton::new().tooltip(&tr("Navigate to Artist")).class("flat");
+        let mb = gtk::MenuButton::new().tooltip(&tr("Navigate to Artist")).class("flat").class("circular");
         mb.set_icon_name("music-artist2-symbolic");
         mb.set_menu_model(Some(&menu));
         buttons.push(mb.upcast());
     } else if let Some(ar) = a.artists.first() {
-        let b = gtk::Button::from_icon_name("music-artist2-symbolic").tooltip(&tr("Navigate to Artist")).class("flat");
+        let b = gtk::Button::from_icon_name("music-artist2-symbolic").tooltip(&tr("Navigate to Artist")).class("flat").class("circular");
         b.set_action_name(Some("win.route.artist"));
         b.set_action_target_value(Some(&ar.id.to_variant()));
         buttons.push(b.upcast());
     }
     buttons.push(fav.upcast());
     let popover = queue_menu(&tr("Add Album to Queue"), &format!("album/{}", a.info.id));
-    let release = year(a.info.released_at.map(|d| d.format("%Y").to_string()));
+    let release = a.info.released_at.map(|date| date.format("%Y").to_string());
     let artists = crate::model::artist_names(&a.artists).join(", ");
     let desc = trn("%d Track (%s)", "%d Tracks (%s)", a.count, &[&a.count, &format_duration(a.info.duration)]);
     template(
         a.info.cover(154),
         &title_label(&a.info.title),
-        &format!("{release} • {artists}"),
-        &format!("\n{desc}\n"),
+        &dated_credit(release, &artists),
+        &desc,
         &controls(play, shuffle),
         &secondary(a.info.url(), &popover, buttons),
     )
 }
 
 pub fn artist(a: &Artist, play: impl Fn() + 'static, shuffle: impl Fn() + 'static) -> gtk::Widget {
-    let fav = super::favourite_button::favourite_button(&state::ARTISTS, &a.info.id);
+    let fav = super::favourite_button::favourite_button(&state::ARTISTS, &a.info.id).class("circular");
     let fans = trn("%d Fan", "%d Fans", a.follower_count, &[&a.follower_count]);
     let popover = queue_menu(&tr("Add Top Tracks to Queue"), &format!("artist/{}", a.info.id));
     template(a.info.cover(154), &title_label(a.info.title()), &fans, &a.description, &controls(play, shuffle), &secondary(a.info.url(), &popover, vec![fav.upcast()]))
@@ -315,13 +283,13 @@ pub fn playlist(
     can_reorder: impl Fn() -> bool + 'static,
 ) -> gtk::Widget {
     let cache = if p.info.is_mix() { &state::MIXES } else { &state::PLAYLISTS };
-    let fav = super::favourite_button::favourite_button(cache, &p.info.id);
-    let release = year(p.info.created_at.map(|d| d.format("%Y").to_string()));
-    let creator = p.creator.as_ref().map_or_else(|| "TIDAL".into(), |c| c.title().to_string());
+    let fav = super::favourite_button::favourite_button(cache, &p.info.id).class("circular");
+    let release = p.info.created_at.map(|date| date.format("%Y").to_string());
+    let creator = p.creator.as_ref().map_or("TIDAL", |creator| creator.title().trim());
     let desc = if p.info.is_mix() {
         tr("Personal Mix")
     } else {
-        format!("{} Track ({})", p.count, format_duration(p.info.duration))
+        trn("%d Track (%s)", "%d Tracks (%s)", p.count, &[&p.count, &format_duration(p.info.duration)])
     };
     let title = title_label(&p.info.title);
     let shown = Rc::new(RefCell::new(p.clone()));
@@ -348,8 +316,8 @@ pub fn playlist(
     let header = template(
         p.info.cover(154),
         &title,
-        &format!("{release} • {creator}"),
-        &format!("\n{desc}\n"),
+        &dated_credit(release, creator),
+        &desc,
         &controls(play, shuffle),
         &secondary(p.info.url(), &popover, buttons),
     );

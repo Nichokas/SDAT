@@ -22,8 +22,8 @@ pub fn init() {
         is_controllable().set(!ps.loading);
         false
     });
-    player::track_changed().on_lazy(|t| {
-        is_track_loaded().set(t.is_some());
+    player::track_changed().on(|event| {
+        is_track_loaded().set(event.is_some());
         false
     });
 }
@@ -33,53 +33,55 @@ fn sensitive_if_loaded<W: IsA<gtk::Widget>>(w: &W) {
 }
 
 pub fn new_player() -> gtk::Box {
+    let empty = adw::StatusPage::builder().title(tr("No Song Currently Playing")).icon_name("music-note-outline-symbolic").build().class("compact");
+    let transport = controls();
+    sensitive_if_loaded(&transport);
+    on_state(is_track_loaded(), &empty, |page, loaded| page.set_visible(!loaded));
     spacing(
         vstack(&[
+            empty.upcast_ref(),
             playing_from().upcast_ref(),
             track_cover().upcast_ref(),
             track_info().upcast_ref(),
-            action_row().upcast_ref(),
             track_timeline().upcast_ref(),
-            controls().upcast_ref(),
+            transport.upcast_ref(),
+            action_row().upcast_ref(),
         ]),
-        25,
+        16,
     )
     .class("player")
     .hpadding(24)
+    .vpadding(12)
     .valign(gtk::Align::Center)
 }
 
 pub fn playing_from() -> gtk::Button {
-    let title = label("Nothing").halign(gtk::Align::Start).class("heading");
+    let title = label("").halign(gtk::Align::Start).class("heading");
     title.set_ellipsize(pango::EllipsizeMode::End);
     let img = gtk::Image::from_paintable(Some(&imgutil::missing_album()));
-    img.set_pixel_size(33);
-    let img = img
-        .background("alpha(var(--view-fg-color), 0.1)")
-        .halign(gtk::Align::End)
-        .hexp(true)
+    img.set_pixel_size(40);
+    let img = img.background("alpha(var(--view-fg-color), 0.1)").valign(gtk::Align::Center).overflow_hidden().corner_radius(8);
+    let texts = vstack(&[label(&tr("Playing From")).halign(gtk::Align::Start).class("caption").class("dimmed").upcast_ref(), title.upcast_ref()])
         .valign(gtk::Align::Center)
-        .overflow_hidden()
-        .corner_radius(5);
-    let texts = vstack(&[label(&tr("Playing From")).halign(gtk::Align::Start).class("caption-heading").class("dimmed").upcast_ref(), title.upcast_ref()])
-        .valign(gtk::Align::Center)
-        .mend(10);
-    let b = gtk::Button::new().class("flat").css("button { margin-top: -10px; margin-bottom: -10px; margin-left: -10px; margin-right: -10px; padding-top: 10px; padding-bottom: 10px; }");
-    b.set_child(Some(&hstack(&[texts.upcast_ref(), img.upcast_ref()]).halign(gtk::Align::Fill)));
-    b.set_sensitive(false);
+        .hexp(true);
+    let chevron = gtk::Image::from_icon_name("go-next-symbolic").class("dimmed").valign(gtk::Align::Center);
+    let b = gtk::Button::new().class("flat").hpadding(0);
+    b.set_child(Some(&spacing(hstack(&[img.upcast_ref(), texts.upcast_ref(), chevron.upcast_ref()]), 12)));
     let target = Rc::new(std::cell::RefCell::new(String::new()));
     let t2 = Rc::clone(&target);
     b.connect_clicked(move |_| router::navigate(&t2.borrow()));
-    let (tw, iw) = (title.downgrade(), img.downgrade());
+    let (tw, iw, cw) = (title.downgrade(), img.downgrade(), chevron.downgrade());
     let token = Rc::new(Cell::new(0u64));
-    on_state_lazy(player::source_changed(), &b, move |b, s| {
-        let (Some(title), Some(img)) = (tw.upgrade(), iw.upgrade()) else { return };
+    on_state(player::source_changed(), &b, move |b, s| {
+        let (Some(title), Some(img), Some(chevron)) = (tw.upgrade(), iw.upgrade(), cw.upgrade()) else { return };
         let mine = token.get().wrapping_add(1);
         token.set(mine);
+        b.set_visible(s.is_some());
         if let Some(s) = s {
             title.set_text(&s.title());
             let route = s.route();
             b.set_sensitive(!route.is_empty());
+            chevron.set_visible(!route.is_empty());
             *target.borrow_mut() = route;
             if matches!(s, crate::model::PlaybackSource::MyTracks) {
                 img.set_icon_name(Some("heart-filled-symbolic"));
@@ -104,9 +106,7 @@ pub fn playing_from() -> gtk::Button {
                 }
             });
         } else {
-            title.set_text("Nothing");
             img.set_paintable(Some(&imgutil::missing_album()));
-            b.set_sensitive(false);
             target.borrow_mut().clear();
         }
     });
@@ -117,6 +117,7 @@ fn track_cover() -> gtk::Picture {
     let p = gtk::Picture::for_paintable(&imgutil::missing_album());
     p.set_hexpand(true);
     p.set_halign(gtk::Align::Center);
+    p.set_cursor_from_name(Some("zoom-in"));
     let click = gtk::GestureClick::new();
     let pw = p.downgrade();
     click.connect_pressed(move |_, _, _, _| {
@@ -130,7 +131,12 @@ fn track_cover() -> gtk::Picture {
         if let Some(t) = token.borrow_mut().take() {
             t.cancel();
         }
-        let cover = ev.as_ref().map(|e| e.track.cover(i32::MAX)).unwrap_or_default();
+        p.set_visible(ev.is_some());
+        let Some(event) = ev else {
+            p.set_paintable(Some(&imgutil::missing_album()));
+            return;
+        };
+        let cover = event.track.cover(i32::MAX);
         let w = p.downgrade();
         *token.borrow_mut() = Some(render_cover(cover, move |pt| {
             if let Some(p) = w.upgrade() {
@@ -138,33 +144,25 @@ fn track_cover() -> gtk::Picture {
             }
         }));
     });
-    squircle_picture(p)
+    squircle_picture(p).css("picture { box-shadow: 0 2px 4px alpha(black, 0.12), 0 6px 16px alpha(black, 0.12); }")
 }
 
 fn track_info() -> gtk::Box {
-    let title = label("").halign(gtk::Align::Center).class("title-4");
+    let title = label("").halign(gtk::Align::Start).class("title-3");
     title.set_ellipsize(pango::EllipsizeMode::End);
-    let artist = label("").halign(gtk::Align::Center).class("heading").class("dimmed");
+    let artist = label("").halign(gtk::Align::Start).class("dimmed");
     artist.set_ellipsize(pango::EllipsizeMode::End);
-    let aw = artist.downgrade();
-    on_state(player::track_changed(), &title, move |t, ev| {
-        let a = aw.upgrade();
-        match ev {
-            None => {
-                t.set_text(&tr("No Track"));
-                if let Some(a) = a {
-                    a.set_text(&tr("No Artist"));
-                }
-            }
-            Some(e) => {
-                t.set_text(&e.track.formatted_title());
-                if let Some(a) = a {
-                    a.set_text(&e.track.artist_names().join(", "));
-                }
-            }
+    let texts = spacing(vstack(&[title.upcast_ref(), artist.upcast_ref()]), 2).hexp(true).valign(gtk::Align::Center);
+    let row = spacing(hstack(&[texts.upcast_ref(), favourite_button().valign(gtk::Align::Center).upcast_ref()]), 12);
+    let (title, artist) = (title.downgrade(), artist.downgrade());
+    on_state(player::track_changed(), &row, move |row, event| {
+        row.set_visible(event.is_some());
+        if let (Some(event), Some(title), Some(artist)) = (event, title.upgrade(), artist.upgrade()) {
+            title.set_text(&event.track.formatted_title());
+            artist.set_text(&event.track.artist_names().join(", "));
         }
     });
-    spacing(vstack(&[title.upcast_ref(), artist.upcast_ref()]), 5)
+    row
 }
 
 fn volume_popover() -> gtk::Popover {
@@ -258,12 +256,13 @@ fn action_row() -> gtk::Box {
             player::toasts().notify(&tr("Copied track URL to clipboard"));
         }
     });
-    spacing(
-        hstack(&[volume.upcast_ref(), favourite_button().upcast_ref(), album.upcast_ref(), artist_bin.upcast_ref(), mix.upcast_ref(), share.upcast_ref(), super::handoff::send_to_button().upcast_ref()]),
-        15,
-    )
-    .halign(gtk::Align::Center)
-    .css("box { margin-top: -8px; margin-bottom: -8px; }")
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    row.set_homogeneous(true);
+    for action in [volume.upcast_ref::<gtk::Widget>(), album.upcast_ref(), artist_bin.upcast_ref(), mix.upcast_ref(), share.upcast_ref(), super::handoff::send_to_button().upcast_ref()] {
+        action.set_halign(gtk::Align::Center);
+        row.append(action);
+    }
+    row
 }
 
 fn truncate_float(f: f64, precision: usize) -> String {
@@ -279,42 +278,60 @@ fn truncate_float(f: f64, precision: usize) -> String {
     s
 }
 
-fn quality_label(q: TrackQuality) -> (String, &'static str) {
-    match q {
-        TrackQuality::Lossy => (tr("Low (96 kbps)"), "low"),
-        TrackQuality::High => (tr("Low (320 kbps)"), "low"),
-        TrackQuality::Lossless => (tr("High"), "high"),
-        TrackQuality::HighResLossless => (tr("Max"), "max"),
+struct QualityTier {
+    name: &'static str,
+    badge: &'static str,
+    detail: &'static str,
+    logo: &'static str,
+}
+
+fn quality_tier(quality: TrackQuality) -> QualityTier {
+    match quality {
+        TrackQuality::HighResLossless => QualityTier { name: "Hi-Res", badge: "Hi-Res Lossless", detail: "Up to 24-bit/192 kHz FLAC", logo: "hires" },
+        TrackQuality::Lossless => QualityTier { name: "CD", badge: "CD Quality", detail: "16-bit/44.1 kHz FLAC", logo: "cd" },
+        TrackQuality::High => QualityTier { name: "AAC", badge: "AAC 320", detail: "320 kbps AAC", logo: "aac" },
+        TrackQuality::Lossy => QualityTier { name: "AAC", badge: "AAC 96", detail: "96 kbps AAC", logo: "aac" },
     }
 }
 
-fn quality_entry(q: TrackQuality, css: &str, title: &str, details: &str, popover: &gtk::Popover) -> gtk::Button {
-    // Go draws a "✓" text label; a small symbolic icon (tinted with the entry's text
-    // colour) sits better. Its space is always reserved so labels never shift.
-    let check = gtk::Image::from_icon_name("object-select-symbolic");
-    check.set_pixel_size(14);
-    check.set_valign(gtk::Align::Center);
-    check.set_margin_end(2);
-    let show = move |c: &gtk::Image| c.set_opacity(if settings::audio_quality() == q { 1.0 } else { 0.0 });
-    show(&check);
-    let cw = check.downgrade();
-    let id = settings::connect_changed(&settings::player(), "audio-quality", move |_| {
-        if let Some(c) = cw.upgrade() {
-            show(&c);
+fn set_quality_logo(image: &gtk::Image, tier: &QualityTier) {
+    let resource = format!("/dev/dergs/Tonearm/quality/{}.png", tier.logo);
+    if image.resource().as_deref() == Some(&resource) {
+        return;
+    }
+    image.set_resource(Some(&resource));
+    if tier.logo == "hires" {
+        image.remove_css_class("quality-monochrome");
+    } else {
+        image.add_css_class("quality-monochrome");
+    }
+}
+
+fn quality_entry(quality: TrackQuality, popover: &gtk::Popover) -> gtk::Button {
+    let tier = quality_tier(quality);
+    let logo = gtk::Image::new();
+    logo.set_pixel_size(30);
+    set_quality_logo(&logo, &tier);
+    let title = label(tier.name).class("heading").halign(gtk::Align::Start);
+    let detail = label(&tr(tier.detail)).class("caption").class("dimmed").halign(gtk::Align::Start);
+    let texts = spacing(vstack(&[title.upcast_ref(), detail.upcast_ref()]), 2).hexp(true);
+    let check = gtk::Image::from_icon_name("object-select-symbolic").class("accent");
+    let button = gtk::Button::new().class("flat").vpadding(8);
+    button.set_accessible_role(gtk::AccessibleRole::Radio);
+    button.set_child(Some(&spacing(hstack(&[logo.upcast_ref(), texts.upcast_ref(), check.upcast_ref()]), 12)));
+    button.connect_map(move |button| {
+        let selected = settings::audio_quality() == quality;
+        check.set_opacity(if selected { 1.0 } else { 0.0 });
+        button.update_state(&[gtk::accessible::State::Checked(if selected { gtk::AccessibleTristate::True } else { gtk::AccessibleTristate::False })]);
+    });
+    let popover = popover.downgrade();
+    button.connect_clicked(move |_| {
+        settings::set_audio_quality(quality);
+        if let Some(popover) = popover.upgrade() {
+            popover.popdown();
         }
     });
-    let _ = id;
-    let texts = vstack(&[label(title).class("heading").halign(gtk::Align::Start).upcast_ref(), label(details).class("caption").halign(gtk::Align::Start).upcast_ref()]);
-    let b = gtk::Button::new().class(css);
-    b.set_child(Some(&spacing(hstack(&[texts.upcast_ref(), spacer().upcast_ref(), check.upcast_ref()]), 10)));
-    let pw = popover.downgrade();
-    b.connect_clicked(move |_| {
-        settings::set_audio_quality(q);
-        if let Some(p) = pw.upgrade() {
-            p.popdown();
-        }
-    });
-    b
+    button
 }
 
 /// Guest scrub: quiet time before the last dragged position is sent.
@@ -363,7 +380,7 @@ impl TimelineClock {
     }
 }
 
-fn track_timeline() -> gtk::Overlay {
+fn track_timeline() -> gtk::Box {
     let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
     scale.set_increments(1.0, 1.0);
     scale.set_draw_value(false);
@@ -401,8 +418,8 @@ fn track_timeline() -> gtk::Overlay {
         player::seek_to_percent(f);
         glib::Propagation::Proceed
     });
-    let position = label("00:00");
-    let duration = label("00:00");
+    let position = label("00:00").class("caption").class("numeric").class("dimmed");
+    let duration = label("00:00").class("caption").class("numeric").class("dimmed");
     let dw = duration.downgrade();
     on_state(player::track_changed(), &duration, |d, ev| {
         d.set_text(&ev.as_ref().map_or_else(|| "00:00".into(), |e| format_duration(e.track.duration())));
@@ -474,75 +491,74 @@ fn track_timeline() -> gtk::Overlay {
             id.remove();
         }
     });
-    let overlay = gtk::Overlay::new();
-    overlay.set_child(Some(&vstack(&[scale.upcast_ref(), hstack(&[position.upcast_ref(), spacer().vexp(false).upcast_ref(), duration.upcast_ref()]).upcast_ref()]).mbottom(2)));
+    let row = gtk::CenterBox::new();
+    row.set_start_widget(Some(&position));
+    row.set_center_widget(Some(&quality_picker()));
+    row.set_end_widget(Some(&duration));
+    for widget in [scale.upcast_ref::<gtk::Widget>(), position.upcast_ref(), duration.upcast_ref()] {
+        on_state(is_track_loaded(), widget, |widget, loaded| widget.set_visible(*loaded));
+    }
+    vstack(&[scale.upcast_ref(), row.upcast_ref()])
+}
 
-    // Quality selector.
+fn quality_picker() -> gtk::MenuButton {
     let popover = gtk::Popover::new();
-    let entries = spacing(
-        vstack(&[
-            quality_entry(TrackQuality::Lossy, "low", "Low (96 kbps)", "96 kbps AAC", &popover).upcast_ref(),
-            quality_entry(TrackQuality::High, "low", "Low (320 kbps)", "320 kbps AAC", &popover).upcast_ref(),
-            quality_entry(TrackQuality::Lossless, "high", "High", "16-bit 44.1kHz FLAC", &popover).upcast_ref(),
-            quality_entry(TrackQuality::HighResLossless, "max", "Max", "24-bit 192kHz FLAC", &popover).upcast_ref(),
-        ]),
-        8,
-    )
-    .class("selector");
+    let heading = label(&tr("Maximum quality")).class("caption-heading").class("dimmed").halign(gtk::Align::Start).mstart(10).vmargin(6);
+    let entries = vstack(&[heading.upcast_ref()]);
+    for quality in [TrackQuality::HighResLossless, TrackQuality::Lossless, TrackQuality::High, TrackQuality::Lossy] {
+        entries.append(&quality_entry(quality, &popover));
+    }
     popover.set_child(Some(&entries));
 
-    let text = label("").class("caption-heading").corner_radius(10).hpadding(8).vpadding(4);
-    let selected = Rc::new(std::cell::RefCell::new(quality_label(settings::audio_quality())));
-    let actual = Rc::new(std::cell::RefCell::new("N/A".to_string()));
+    let logo = gtk::Image::new();
+    logo.set_pixel_size(20);
+    let text = label("").class("caption-heading");
+    text.set_ellipsize(pango::EllipsizeMode::End);
+    let mb = gtk::MenuButton::new().class("quality-selector").class("flat").tooltip(&tr("Maximum quality"));
+    mb.set_direction(gtk::ArrowType::Up);
+    mb.set_child(Some(&spacing(hstack(&[logo.upcast_ref(), text.upcast_ref()]), 8)));
+    mb.set_always_show_arrow(true);
     let details = Rc::new(Cell::new(false));
-    let refresh: Rc<dyn Fn()> = {
-        let (tw, selected, actual, details) = (text.downgrade(), Rc::clone(&selected), Rc::clone(&actual), Rc::clone(&details));
-        Rc::new(move || {
-            let Some(t) = tw.upgrade() else { return };
-            let (sel, class) = selected.borrow().clone();
-            if details.get() { t.set_text(&actual.borrow()) } else { t.set_text(&sel) }
-            for c in ["low", "high", "max"] {
-                t.remove_css_class(c);
+    let refresh = {
+        let (logo, text, details) = (logo.downgrade(), text.downgrade(), Rc::clone(&details));
+        move || {
+            let (Some(logo), Some(text)) = (logo.upgrade(), text.upgrade()) else { return };
+            let loaded = is_track_loaded().get();
+            let tier = quality_tier(if loaded { player::playback_quality_changed().get() } else { settings::audio_quality() });
+            set_quality_logo(&logo, &tier);
+            if loaded && details.get() {
+                let stream = player::audio_stream_quality().get();
+                text.set_text(&match stream.codec.0.as_str() {
+                    player::quality::CODEC_AAC => format!("{} kbps AAC", truncate_float(f64::from(stream.bit_rate) / 1000.0, 1)),
+                    player::quality::CODEC_FLAC => format!("{}-bit/{} kHz FLAC", stream.bit_depth, truncate_float(f64::from(stream.sample_rate) / 1000.0, 1)),
+                    _ => "N/A".into(),
+                });
+            } else {
+                text.set_text(&tr(tier.badge));
             }
-            t.add_css_class(class);
-        })
+        }
     };
-    refresh();
-    {
-        let (selected, refresh) = (Rc::clone(&selected), Rc::clone(&refresh));
-        on_state(player::playback_quality_changed(), &text, move |_, q| {
-            *selected.borrow_mut() = quality_label(*q);
-            refresh();
-        });
-    };
-    {
-        let tw = text.downgrade();
-        settings::connect_changed(&settings::player(), "audio-quality", move |_| {
-            if tw.upgrade().is_some() {
-                player::toasts().notify(&tr("Playback quality saved. Changes will be applied on next track change"));
-            }
-        })
-    };
-    {
-        let (actual, refresh) = (Rc::clone(&actual), Rc::clone(&refresh));
-        on_state(player::audio_stream_quality(), &text, move |_, sq| {
-            *actual.borrow_mut() = match sq.codec.0.as_str() {
-                player::quality::CODEC_AAC => format!("{} kbps AAC", truncate_float(f64::from(sq.bit_rate) / 1000.0, 1)),
-                player::quality::CODEC_FLAC => format!("{}-bit {}kHz FLAC", sq.bit_depth, truncate_float(f64::from(sq.sample_rate) / 1000.0, 1)),
-                _ => "N/A".into(),
-            };
-            refresh();
-        });
-    };
-    let toggle: Rc<dyn Fn()> = {
-        let (details, refresh) = (Rc::clone(&details), Rc::clone(&refresh));
-        Rc::new(move || {
+    let update = refresh.clone();
+    on_state(is_track_loaded(), &mb, move |_, _| update());
+    let update = refresh.clone();
+    on_state_lazy(player::playback_quality_changed(), &mb, move |_, _| update());
+    let update = refresh.clone();
+    on_state_lazy(player::audio_stream_quality(), &mb, move |_, _| update());
+    let update = refresh.clone();
+    let preferences = settings::player();
+    let handler = preferences.connect_changed(Some("audio-quality"), move |_, _| {
+        update();
+        if is_track_loaded().get() {
+            player::toasts().notify(&tr("Playback quality saved. Changes will be applied on next track change"));
+        }
+    });
+    mb.add_weak_ref_notify_local(move || preferences.disconnect(handler));
+    let toggle: Rc<dyn Fn()> = Rc::new(move || {
+        if is_track_loaded().get() {
             details.set(!details.get());
             refresh();
-        })
-    };
-    let mb = gtk::MenuButton::new().class("quality-selector").hexp(false).valign(gtk::Align::End).halign(gtk::Align::Center);
-    mb.set_child(Some(&text));
+        }
+    });
     mb.set_popover(Some(&popover));
     let click = gtk::GestureClick::new();
     click.set_button(3);
@@ -576,8 +592,7 @@ fn track_timeline() -> gtk::Overlay {
         glib::Propagation::Proceed
     });
     mb.add_controller(key);
-    overlay.add_overlay(&mb);
-    overlay
+    mb
 }
 
 fn control_button(icon: &str) -> gtk::Button {
@@ -587,7 +602,6 @@ fn control_button(icon: &str) -> gtk::Button {
 fn controls() -> gtk::Box {
     let shuffle = control_button("playlist-shuffle-symbolic");
     shuffle.set_action_name(Some("win.player.shuffle"));
-    sensitive_if_loaded(&shuffle);
     on_state(player::shuffle_state_changed(), &shuffle, |b, on| {
         if *on {
             b.add_css_class("accent");
@@ -598,10 +612,8 @@ fn controls() -> gtk::Box {
         }
     });
     let prev = control_button("skip-backward-large-symbolic").tooltip(&tr("Previous"));
-    sensitive_if_loaded(&prev);
     prev.set_action_name(Some("win.player.previous"));
     let next = control_button("skip-forward-large-symbolic").tooltip(&tr("Next"));
-    sensitive_if_loaded(&next);
     next.set_action_name(Some("win.player.next"));
     for (b, icon) in [(&prev, "skip-backward-large-symbolic"), (&next, "skip-forward-large-symbolic")] {
         b.set_child(Some(&offline::slashed(&gtk::Image::from_icon_name(icon))));
@@ -610,7 +622,6 @@ fn controls() -> gtk::Box {
         offline::dim_while_offline(b);
     }
     let repeat = control_button("playlist-repeat-symbolic");
-    sensitive_if_loaded(&repeat);
     repeat.set_action_name(Some("win.player.repeat"));
     on_state(player::repeat_mode_changed(), &repeat, |b, m| {
         let (class, icon, tip) = match m {
@@ -626,12 +637,15 @@ fn controls() -> gtk::Box {
         b.set_icon_name(icon);
         b.set_tooltip_text(Some(&tip));
     });
-    let pp = gtk::Button::new().class("suggested-action").corner_radius(21).hpadding(32).vpadding(9);
+    let pp = gtk::Button::new().class("suggested-action").class("circular").valign(gtk::Align::Center);
+    pp.set_size_request(56, 56);
     pp.set_action_name(Some("win.player.play-pause"));
     let pause_icon = gtk::Image::from_icon_name("pause-symbolic");
+    pause_icon.set_pixel_size(24);
     let play_icon = gtk::Image::from_icon_name("play-symbolic");
+    play_icon.set_pixel_size(24);
     let spinner = adw::Spinner::new();
-    spinner.set_size_request(16, 16);
+    spinner.set_size_request(24, 24);
     let face = adw::Bin::new();
     face.set_child(Some(&play_icon));
     pp.set_child(Some(&offline::slashed(&face)));
@@ -648,7 +662,7 @@ fn controls() -> gtk::Box {
             b.set_sensitive(false);
             face.set_child(Some(&spinner));
         } else {
-            b.set_sensitive(is_track_loaded().get());
+            b.set_sensitive(true);
             face.set_child(Some(&icon));
         }
     };
