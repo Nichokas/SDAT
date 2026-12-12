@@ -68,6 +68,7 @@ import com.nichokas.sdat.core.Route
 import com.nichokas.sdat.core.artistLine
 import com.nichokas.sdat.core.displayTitle
 import com.nichokas.sdat.core.friendlyMessage
+import com.nichokas.sdat.core.radioPages
 import com.nichokas.sdat.ui.kit.MenuAction
 import com.nichokas.sdat.ui.kit.PopupMenu
 import com.nichokas.sdat.ui.kit.SdatTheme
@@ -78,10 +79,10 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
 import kotlin.math.sin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import uniffi.tonearm_ffi.Track
 import uniffi.tonearm_ffi.removeFromPlaylist
-import uniffi.tonearm_ffi.trackRadio
 
 /** What track rows and menus need from the player. */
 interface TrackPlayer {
@@ -284,8 +285,8 @@ fun trackMenuItems(
         add(MenuAction("Start Radio", "dot.radiowaves.left.and.right", separatorBefore = true, onClick = {
             Chrome.actionScope.launch {
                 try {
-                    val list = trackRadio(track.id)?.use { it.nextPage() }
-                    if (list.isNullOrEmpty()) Chrome.flash("No radio for this track")
+                    val list = radioPages(track).firstOrNull { it.isNotEmpty() }
+                    if (list == null) Chrome.flash("No radio for this track")
                     else player.play(listOf(track) + list, from = "${track.title} Radio")
                 } catch (e: CancellationException) {
                     throw e

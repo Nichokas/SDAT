@@ -17,15 +17,17 @@ The old `service::Paginator` mixed three decisions. It interpreted TIDAL cursors
 
 The new `api::Pagination` checks cursor progress once for bulk and incremental requests. Comparing only adjacent tokens misses longer cycles. Deduplicating by track ID would erase intentional playlist repeats. The cost of exact cycle detection is one stored token per continuation.
 
-Desktop retries a rejected cursor once per load. A second rejection stops automatic retries without marking a partial list complete. Discover keeps its place if a request fails on the way to its random starting page. A mobile call can request up to eight pages. If all eight are empty and another page exists, the caller gets an error and can resume at the next cursor instead of treating the gap as the end.
+Desktop retries a rejected cursor once per load. After a second rejection, the open list pauses and shows **Try Again**. Clicking it resumes at the rejected cursor. A paused list is not complete and cannot populate the cache. Scrolling, genre filtering and refreshing cached favourites share that pause so one cannot restart another in the background.
+
+Mobile catalog lists can read up to eight pages per call. If all eight are empty and another page exists, Retry continues at the next cursor. Radio has no Retry button. It returns one source page per call, even when empty. Autoplay can check that the queue still needs songs before reading again, and Start Radio can keep looking for a playable song. Discover keeps its place if a request fails on the way to its random starting page.
 
 `service::PageStream` transfers ownership of each batch. Mobile list calls skip empty batches. Discover still takes one source page per turn so another source can play. Desktop album, artist, and playlist grids release each batch after building its cards. `service::Paginator` keeps history where desktop scrolling and playback read the same list at different positions. Removing that history globally would lose already fetched songs when playback catches up with scrolling.
 
 `GenreTally` counts each new row once. Mobile no longer needs a second Rust copy of the songs to rank genres. Desktop passes only the suffix it accepted after reconciling overlapping loads. Ranking still uses track count, name, and ID. Neither the UniFFI records nor the saved data format changed.
 
-Android used to discard the playlist pager on any initial failure. After eight unavailable pages, Retry would fetch the same eight again. `PlaylistModel` now keeps the pager when the header succeeds but the first song request returns an error. A failed header or timeout still requires a fresh pager because the old request may already have consumed songs the listener never saw.
+Android used to discard the playlist pager on any initial failure. After eight unavailable pages, Retry would fetch the same eight again. `PlaylistModel` now keeps the pager when the header succeeds. The 12-second deadline limits how long the screen waits, not the read itself. Retry can join that read or take its late result exactly once. A failed header, a sort change or closing the page discards both the read and the pager.
 
-The regression cases live in `service::playlist_tests`, `tests/filtered_search.rs`, `tests/favourite_genres.rs`, the desktop `favourites` and `pagination_tests` modules, and Android’s `PlaylistModelTest`.
+The regression cases live in `service::playlist_tests`, `tests/filtered_search.rs`, `tests/favourite_genres.rs`, the desktop `favourites` and `pagination_tests` modules, and Android’s `PlaylistModelTest` and `AutoplayTest`.
 
 ## Queue policy is the next design decision
 

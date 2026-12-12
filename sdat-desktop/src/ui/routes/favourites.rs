@@ -1,15 +1,14 @@
 //! The favourite tracks, in the order picked, and only the ones of a genre while one is picked.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, PoisonError};
-use std::time::Duration;
 
 use adw::prelude::*;
 use tonearm_core::genres::{FavouriteTrack, Genre, GenreTally};
 use tonearm_core::sort::{Order, TrackSort};
 
-use super::{collection_auth, cursor_repeated, on_reach_bottom_soon, page_feeder, play, play_rows, retry_cursor, retry_later, set_favourites_total, std_columns, tracklist_scroller};
+use super::{PageLoader, PageState, collection_auth, page_feeder, play, play_rows, retry_cursor, set_favourites_total, std_columns, tracklist_scroller};
 use crate::i18n::{tr, trf};
 use crate::model::{PlaybackSource, Track};
 use crate::router::Response;
@@ -22,8 +21,6 @@ use crate::{api, cache, player, secrets};
 
 /// How many genres to choose from.
 const CHIPS: usize = 12;
-
-const RETRY: Duration = Duration::from_secs(5);
 
 fn has_genre(song: &FavouriteTrack, id: &str) -> bool {
     song.genres.iter().any(|genre| genre.id == id)
@@ -147,7 +144,7 @@ struct View {
     cache_generation: u64,
     /// The genre picked on the page, which the next view starts with.
     picked: Rc<RefCell<Option<Genre>>>,
-    filling: Cell<bool>,
+    loader: Rc<PageLoader>,
     list: WeakTrackList,
     scroller: glib::WeakRef<gtk::ScrolledWindow>,
     chips: glib::WeakRef<adw::WrapBox>,
@@ -171,7 +168,7 @@ impl View {
             session: secrets::session_generation(),
             cache_generation: cache::generation(cache::FAVOURITE_TRACKS),
             picked,
-            filling: Cell::new(false),
+            loader: PageLoader::new(&scroller),
             list: list.downgrade(),
             scroller: scroller.downgrade(),
             chips: chips.downgrade(),
@@ -182,28 +179,31 @@ impl View {
         // The list owns the view.
         let view = Rc::clone(&this);
         list.set_list_click_handler(move |list, track, pos| view.play_from(list.tracks(), track, pos));
-        let is_cached = this.data.borrow().cached.is_some();
-        if is_cached {
+        if this.data.borrow().cached.is_some() {
             this.show_rows();
-        } else {
-            if let Loaded::Failed(e) = Self::load_page(&Rc::downgrade(&this)).await {
-                return Err(e);
-            }
-            let weak = Rc::downgrade(&this);
-            on_reach_bottom_soon(&scroller, move |finish| {
+        } else if let Loaded::Failed(error) = Self::load_page(&Rc::downgrade(&this)).await {
+            return Err(error);
+        }
+        let demand = Rc::downgrade(&this);
+        let weak = Rc::downgrade(&this);
+        this.loader.connect(
+            move || demand.upgrade().is_some_and(|view| view.data.borrow().wants_all()),
+            move |loader| {
                 let weak = Weak::clone(&weak);
                 glib::spawn_future_local(async move {
                     match Self::load_page(&weak).await {
-                        Loaded::More => finish(true),
-                        Loaded::End | Loaded::Closed => finish(false),
-                        Loaded::Failed(error) => retry_later(&error, finish),
+                        Loaded::More => loader.finish(true),
+                        Loaded::End | Loaded::Closed => loader.finish(false),
+                        Loaded::Failed(error) => {
+                            loader.failed(&error);
+                            if let Some(view) = weak.upgrade() { view.show_signs(); }
+                        }
                     }
                 });
-            });
-        }
+            },
+        );
         this.show_signs();
-        this.fill();
-        let widget = vstack(&[&main_content(&chips), scroller.upcast_ref(), spinner.upcast_ref(), empty.upcast_ref()]);
+        let widget = vstack(&[&main_content(&chips), scroller.upcast_ref(), spinner.upcast_ref(), empty.upcast_ref(), this.loader.retry.upcast_ref()]);
         Ok((spacing(widget, 12).upcast(), this))
     }
 
@@ -233,12 +233,6 @@ impl View {
             Ok(None) => Loaded::Closed,
             Err(e) => {
                 log::error!("loading favourite tracks failed error={e:#}");
-                if cursor_repeated(&e) {
-                    if let Some(spinner) = this.spinner.upgrade() {
-                        spinner.set_visible(false);
-                    }
-                    super::toast(&tr("Error loading collection"));
-                }
                 Loaded::Failed(e)
             }
         }
@@ -246,32 +240,14 @@ impl View {
 
     fn arrived(self: &Rc<Self>, start: usize, songs: Vec<FavouriteTrack>, more: bool) {
         self.data.borrow_mut().arrived(start, songs, more);
+        if !more {
+            self.loader.finish(false);
+        }
         if let Some(tracks) = self.data.borrow().to_cache() {
             cache::put(cache::FAVOURITE_TRACKS, self.cache_generation, tracks);
         }
         self.show_rows();
         self.show_signs();
-    }
-
-    /// Loads the rest, as long as it is wanted.
-    fn fill(self: &Rc<Self>) {
-        if self.filling.replace(true) {
-            return;
-        }
-        let weak = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            while weak.upgrade().is_some_and(|this| this.data.borrow().wants_all()) {
-                match Self::load_page(&weak).await {
-                    Loaded::More | Loaded::End => {}
-                    Loaded::Failed(error) if cursor_repeated(&error) => break,
-                    Loaded::Failed(_) => glib::timeout_future(RETRY).await,
-                    Loaded::Closed => break,
-                }
-            }
-            if let Some(this) = weak.upgrade() {
-                this.filling.set(false);
-            }
-        });
     }
 
     fn toggle(self: &Rc<Self>, genre: &Genre) {
@@ -285,7 +261,7 @@ impl View {
             scroller.vadjustment().set_value(0.0);
         }
         self.show_signs();
-        self.fill();
+        self.loader.check();
     }
 
     /// Shows the rows that the list lacks.
@@ -314,7 +290,7 @@ impl View {
             scroller.set_visible(has_rows);
         }
         if let Some(spinner) = self.spinner.upgrade() {
-            spinner.set_visible(sign == Sign::Progress);
+            spinner.set_visible(sign == Sign::Progress && self.loader.state.get() != PageState::Paused);
             spinner.set_vexpand(!has_rows);
         }
         if let Some(empty) = self.empty.upgrade() {
@@ -436,6 +412,7 @@ pub(super) async fn my_tracks() -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::pagination_tests::wait;
     use crate::api::openapi::{LinksMeta, Relationships};
     use crate::service::Paginator;
     use crate::ui::components::tracklist::run_gtk_test;
@@ -601,16 +578,6 @@ mod tests {
         glib::MainContext::default().block_on(View::open(order, pages, cached, Rc::clone(picked))).expect("opens")
     }
 
-    fn wait(done: impl Fn() -> bool) {
-        let (ctx, start) = (glib::MainContext::default(), std::time::Instant::now());
-        while !done() {
-            assert!(start.elapsed() < Duration::from_secs(10), "it never happens");
-            if !ctx.iteration(false) {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        }
-    }
-
     fn rows(view: &View) -> String {
         ids(&view.list.upgrade().expect("open").tracks())
     }
@@ -690,7 +657,7 @@ mod tests {
             let change = std::thread::spawn(secrets::bump_session_for_test);
             answer.send_blocking(()).expect("waiting");
             change.join().expect("changed");
-            wait(|| !view.filling.get());
+            wait(|| view.loader.state.get() == PageState::Done);
             assert_eq!(rows(&view), "a");
             assert!(cache::get(cache::FAVOURITE_TRACKS).is_none());
         });
@@ -717,8 +684,22 @@ mod tests {
             wait(|| queued().len() > 1);
             assert_eq!(queued(), ["b", "a"]);
 
-            let (_page, view) = open(TITLE, held_pages(texts).0, None, &rock());
-            glib::MainContext::default().block_on(view.shuffle_all()).expect("plays");
+            let mut responses = [(texts[0], Some("next")), (texts[1], Some("next")), (texts[1], Some("next")), (texts[2], None)].into_iter();
+            let pages = Paginator::new(
+                Box::new(move |_| {
+                    let (text, next) = responses.next().expect("no fetch after completion");
+                    let mut page = Relationships::default();
+                    page.links.self_ = text.into();
+                    page.links.meta = Some(LinksMeta { next_cursor: next.map(str::to_owned) });
+                    Ok(page)
+                }),
+                Box::new(|page| songs(&page.links.self_)),
+            );
+            let (_page, view) = open(TITLE, service::shared(pages), None, &rock());
+            wait(|| view.loader.retry.is_revealed());
+            glib::MainContext::default().block_on(Rc::clone(&view).shuffle_all()).expect("plays");
+            assert_eq!(rows(&view), "c b a");
+            assert!(!view.loader.retry.is_revealed());
             assert_eq!(queued().len(), 2, "one of the three plays");
             player::base_queue().clear();
         });

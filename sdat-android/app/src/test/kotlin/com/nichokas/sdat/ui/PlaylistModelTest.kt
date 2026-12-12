@@ -108,15 +108,31 @@ class PlaylistModelTest {
         assertTrue(page.complete)
     }
 
-    @Test fun aTimedOutFirstPageStartsOverOnRetry() = test {
+    @Test fun retryKeepsTheSongsThatArrivedAfterTheDeadline() = test {
         model.load()
         scope.advanceTimeBy(13_000)
         assertEquals(PageLoad.Failed(TIMED_OUT), model.state)
-        assertTrue(pagers.single().uniffiIsDestroyed)
+        answer(0, 0, songs("a"))
+        assertEquals(PageLoad.Failed(TIMED_OUT), model.state)
         model.load()
         settle()
-        answer(1, 0, songs("a"))
-        assertEquals(listOf("a"), rows)
+        assertEquals(1, pagers.size)
+        answer(0, 1, songs("b"))
+        answer(0, 2, null)
+        assertEquals(listOf("a", "b"), rows)
+        assertTrue(page.complete)
+    }
+
+    @Test fun retryJoinsThePendingReadUntilThePageCloses() = test {
+        model.load()
+        scope.advanceTimeBy(13_000)
+        model.load()
+        settle()
+        assertEquals(1, pagers.single().answers.size)
+        model.close()
+        assertTrue(pagers.single().uniffiIsDestroyed)
+        answer(0, 0, songs("late"))
+        assertTrue(rows.isEmpty())
     }
 
     @Test fun aFailedHeaderDoesNotLoseTheFirstSongsOnRetry() = test {

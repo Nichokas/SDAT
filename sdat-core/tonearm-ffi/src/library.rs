@@ -9,15 +9,24 @@ use tonearm_core::{api, discover, explore, genres, model, playlists, state};
 use crate::convert::tracks;
 use crate::{Album, AlbumOrder, Artist, ArtistOrder, ArtistRef, FavouriteTrack, FfiError, GenreCount, Mix, Playlist, PlaylistOrder, Track, TrackOrder, run};
 
+#[derive(Debug, Clone, Copy)]
+enum PageMode {
+    List,
+    Radio,
+}
+
 macro_rules! pager {
     ($(#[$m:meta])* $name:ident, $core:ty, $rec:ty) => {
         $(#[$m])*
         #[derive(Debug, uniffi::Object)]
-        pub struct $name(Arc<Mutex<PageStream<$core>>>);
+        pub struct $name {
+            pages: Arc<Mutex<PageStream<$core>>>,
+            mode: PageMode,
+        }
 
         impl $name {
             pub(crate) fn new(p: Paginator<$core>) -> Arc<Self> {
-                Arc::new($name(Arc::new(Mutex::new(p.into_stream()))))
+                Arc::new(Self { pages: Arc::new(Mutex::new(p.into_stream())), mode: PageMode::List })
             }
         }
 
@@ -25,8 +34,15 @@ macro_rules! pager {
         impl $name {
             /// The next page, `None` when there are no more.
             pub async fn next_page(&self) -> Result<Option<Vec<$rec>>, FfiError> {
-                let p = Arc::clone(&self.0);
-                let page = run(move || p.lock().unwrap_or_else(PoisonError::into_inner).next_nonempty_page()).await?;
+                let pages = Arc::clone(&self.pages);
+                let mode = self.mode;
+                let page = run(move || {
+                    let mut stream = pages.lock().unwrap_or_else(PoisonError::into_inner);
+                    match mode {
+                        PageMode::List => stream.next_nonempty_page(),
+                        PageMode::Radio => stream.next_page(),
+                    }
+                }).await?;
                 Ok(page.map(|v| v.iter().map(<$rec>::from).collect()))
             }
         }
@@ -37,6 +53,12 @@ pager!(/** Pages of tracks. */ TrackPager, model::Track, Track);
 pager!(/** Pages of albums. */ AlbumPager, model::Album, Album);
 pager!(/** Pages of artists. */ ArtistPager, model::ArtistInfo, ArtistRef);
 pager!(/** Pages of playlists. */ PlaylistPager, model::Playlist, Playlist);
+
+impl TrackPager {
+    pub(crate) fn radio(pages: Paginator<model::Track>) -> Arc<Self> {
+        Arc::new(Self { pages: Arc::new(Mutex::new(pages.into_stream())), mode: PageMode::Radio })
+    }
+}
 
 // ---- Discover
 
