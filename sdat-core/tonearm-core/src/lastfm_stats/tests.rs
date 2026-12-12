@@ -266,7 +266,7 @@ fn live() {
                 println!("{user} {kind:?} {pass} {name}: {:.1} s, {} Last.fm calls; {summary}", started.elapsed().as_secs_f64(), lastfm_requests() - calls);
             };
             timed("overview", &|| {
-                let o = overview(generation(), &user, period).expect("overview");
+                let o = lastfm_overview(generation(), &user, period).expect("overview");
                 let names = |items: &[Item]| items.iter().take(3).map(|i| format!("{} ({}, {:?}, img {})", i.name, i.plays, i.all_time_plays, i.image_url.is_some())).collect::<Vec<_>>();
                 format!(
                     "scrobbles {:?}, artists {:?}, albums {:?}, tracks {:?}, buckets {:?}, artists {:?}, albums {:?}, tracks {:?}",
@@ -280,16 +280,16 @@ fn live() {
                     names(&o.top_tracks)
                 )
             });
-            timed("listening", &|| format!("{:?}", listening(generation(), &user, period).expect("listening")));
+            timed("listening", &|| format!("{:?}", lastfm_listening(generation(), &user, period).expect("listening")));
             timed("genres", &|| {
                 let g = genres(generation(), &user, period).expect("genres");
                 format!("{:?}", g.series.iter().map(|g| (g.name.as_str(), g.shares.iter().map(|s| (s * 100.0).round()).collect::<Vec<_>>())).collect::<Vec<_>>())
             });
             timed("discovery", &|| {
-                let d = discovery(generation(), &user, period).expect("discovery");
+                let d = lastfm_discovery(generation(), &user, period).expect("discovery");
                 format!("{:?}, fingerprint {:?}", d.discoveries, d.fingerprint.iter().map(|f| (f.kind, f.value.round(), f.previous.round())).collect::<Vec<_>>())
             });
-            timed("decades", &|| format!("{:?}", decades(generation(), &user, period).expect("decades")));
+            timed("decades", &|| format!("{:?}", lastfm_decades(generation(), &user, period).expect("decades")));
             timed("mainstream", &|| format!("{:?}", mainstream(generation(), &user, period).expect("mainstream")));
             timed("leaderboard", &|| {
                 let l = leaderboard(generation(), &user, period).expect("leaderboard");

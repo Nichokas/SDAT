@@ -2977,7 +2977,7 @@ public protocol LiveGuestProtocol: AnyObject, Sendable {
     /**
      * Reports the paused target the player has prepared, or `None` while loading.
      */
-    func setReadyTarget(target: LiveTarget?, suspended: Bool)
+    func setReadyTarget(target: LiveTarget?, suspended: Bool) 
     
     /**
      * No effect any more: the drift policy never changes the rate. Kept for
@@ -3404,7 +3404,7 @@ public protocol LiveHostProtocol: AnyObject, Sendable {
      * Call on play, pause, seek and track change. `host_ready` is false
      * when the host is still preparing the position of a held track.
      */
-    func setPlayback(itemId: String?, trackId: String?, positionMs: Int64, playing: Bool, hostReady: Bool)
+    func setPlayback(itemId: String?, trackId: String?, positionMs: Int64, playing: Bool, hostReady: Bool) 
     
     /**
      * Replaces the shared queue (max 500); returns one entry id per track.
@@ -3427,8 +3427,8 @@ public protocol LiveHostProtocol: AnyObject, Sendable {
     /**
      * Starts a held track when the host explicitly presses Play.
      */
-    func startHeldPlayback()
-
+    func startHeldPlayback() 
+    
 }
 /**
  * A session this device hosts.
@@ -3711,7 +3711,7 @@ open func startHeldPlayback()  {try! rustCall() {
     )
 }
 }
-
+    
 
     
 }
@@ -8409,7 +8409,7 @@ public struct FfiConverterTypeLiveTarget: FfiConverterRustBuffer {
                 itemId: FfiConverterOptionString.read(from: &buf), 
                 trackId: FfiConverterOptionString.read(from: &buf), 
                 positionMs: FfiConverterInt64.read(from: &buf), 
-                playing: FfiConverterBool.read(from: &buf),
+                playing: FfiConverterBool.read(from: &buf), 
                 preparationRevision: FfiConverterOptionUInt64.read(from: &buf)
         )
     }
@@ -12939,6 +12939,85 @@ public func FfiConverterTypeStatsPeriodKind_lower(_ value: StatsPeriodKind) -> R
 
 
 
+/**
+ * Whose listening the overview, listening, discovery and decades describe. Genres, the mainstream score and the
+ * leaderboard need Last.fm.
+ */
+
+public enum StatsSource: Equatable, Hashable {
+    
+    /**
+     * Every play on this device that reached the scrobble threshold, from [`stats_record_play`].
+     */
+    case device
+    /**
+     * `user`: the Last.fm name from [`crate::LastFmSession`].
+     */
+    case lastFm(user: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension StatsSource: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeStatsSource: FfiConverterRustBuffer {
+    typealias SwiftType = StatsSource
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> StatsSource {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .device
+        
+        case 2: return .lastFm(user: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: StatsSource, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .device:
+            writeInt(&buf, Int32(1))
+        
+        
+        case let .lastFm(user):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(user, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStatsSource_lift(_ buf: RustBuffer) throws -> StatsSource {
+    return try FfiConverterTypeStatsSource.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeStatsSource_lower(_ value: StatsSource) -> RustBuffer {
+    return FfiConverterTypeStatsSource.lower(value)
+}
+
+
+
 
 public enum TrackSort: Equatable, Hashable {
     
@@ -16075,37 +16154,6 @@ public func lastfmLeaderboard(generation: UInt64, user: String, period: StatsPer
         )
 }
 /**
- * Oldest first, only decades with scrobbles.
- */
-public func lastfmStatsDecades(generation: UInt64, user: String, period: StatsPeriod)async throws  -> [Decade]  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_tonearm_ffi_fn_func_lastfm_stats_decades(FfiConverterUInt64.lower(generation),FfiConverterString.lower(user),FfiConverterTypeStatsPeriod_lower(period)
-                )
-            },
-            pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
-            completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
-            freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterSequenceTypeDecade.lift,
-            errorHandler: FfiConverterTypeFfiError_lift
-        )
-}
-public func lastfmStatsDiscovery(generation: UInt64, user: String, period: StatsPeriod)async throws  -> StatsDiscovery  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_tonearm_ffi_fn_func_lastfm_stats_discovery(FfiConverterUInt64.lower(generation),FfiConverterString.lower(user),FfiConverterTypeStatsPeriod_lower(period)
-                )
-            },
-            pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
-            completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
-            freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterTypeStatsDiscovery_lift,
-            errorHandler: FfiConverterTypeFfiError_lift
-        )
-}
-/**
  * Clears the cached stats when the Last.fm account is disconnected.
  */
 public func lastfmStatsForget()  {try! rustCall() {
@@ -16124,6 +16172,9 @@ public func lastfmStatsGeneration() -> UInt64  {
     )
 })
 }
+/**
+ * `user`: the Last.fm name from [`crate::LastFmSession`].
+ */
 public func lastfmStatsGenres(generation: UInt64, user: String, period: StatsPeriod)async throws  -> StatsGenres  {
     return
         try  await uniffiRustCallAsync(
@@ -16135,20 +16186,6 @@ public func lastfmStatsGenres(generation: UInt64, user: String, period: StatsPer
             completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
             freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
             liftFunc: FfiConverterTypeStatsGenres_lift,
-            errorHandler: FfiConverterTypeFfiError_lift
-        )
-}
-public func lastfmStatsListening(generation: UInt64, user: String, period: StatsPeriod)async throws  -> StatsListening  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_tonearm_ffi_fn_func_lastfm_stats_listening(FfiConverterUInt64.lower(generation),FfiConverterString.lower(user),FfiConverterTypeStatsPeriod_lower(period)
-                )
-            },
-            pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
-            completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
-            freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterTypeStatsListening_lift,
             errorHandler: FfiConverterTypeFfiError_lift
         )
 }
@@ -16179,13 +16216,76 @@ public func lastfmStatsOpen(path: String)  {try! rustCall() {
 }
 }
 /**
- * `user`: the Last.fm name from [`crate::LastFmSession`].
+ * Oldest first, only decades with scrobbles.
  */
-public func lastfmStatsOverview(generation: UInt64, user: String, period: StatsPeriod)async throws  -> StatsOverview  {
+public func statsDecades(generation: UInt64, source: StatsSource, period: StatsPeriod)async throws  -> [Decade]  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_tonearm_ffi_fn_func_lastfm_stats_overview(FfiConverterUInt64.lower(generation),FfiConverterString.lower(user),FfiConverterTypeStatsPeriod_lower(period)
+                uniffi_tonearm_ffi_fn_func_stats_decades(FfiConverterUInt64.lower(generation),FfiConverterTypeStatsSource_lower(source),FfiConverterTypeStatsPeriod_lower(period)
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeDecade.lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+public func statsDiscovery(generation: UInt64, source: StatsSource, period: StatsPeriod)async throws  -> StatsDiscovery  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_func_stats_discovery(FfiConverterUInt64.lower(generation),FfiConverterTypeStatsSource_lower(source),FfiConverterTypeStatsPeriod_lower(period)
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeStatsDiscovery_lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+/**
+ * Forgets this device's plays and deletes their file, for "Erase all app data".
+ */
+public func statsHistoryForget()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_func_stats_history_forget(uniffiCallStatus
+    )
+}
+}
+/**
+ * Keeps this device's plays in `path`, a file in the app's data directory (not a cache: it is the only copy).
+ *
+ * Call once at startup, before the first play is recorded.
+ */
+public func statsHistoryOpen(path: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_func_stats_history_open(
+        FfiConverterString.lower(path),uniffiCallStatus
+    )
+}
+}
+public func statsListening(generation: UInt64, source: StatsSource, period: StatsPeriod)async throws  -> StatsListening  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_func_stats_listening(FfiConverterUInt64.lower(generation),FfiConverterTypeStatsSource_lower(source),FfiConverterTypeStatsPeriod_lower(period)
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeStatsListening_lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+public func statsOverview(generation: UInt64, source: StatsSource, period: StatsPeriod)async throws  -> StatsOverview  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_func_stats_overview(FfiConverterUInt64.lower(generation),FfiConverterTypeStatsSource_lower(source),FfiConverterTypeStatsPeriod_lower(period)
                 )
             },
             pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
@@ -16193,6 +16293,25 @@ public func lastfmStatsOverview(generation: UInt64, user: String, period: StatsP
             freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
             liftFunc: FfiConverterTypeStatsOverview_lift,
             errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+/**
+ * Records a play for the device stats when it reaches the scrobble threshold, whether or not scrobbling is on.
+ * `started_at`: Unix seconds.
+ */
+public func statsRecordPlay(track: Track, startedAt: Int64)async   {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_func_stats_record_play(FfiConverterTypeTrack_lower(track),FfiConverterInt64.lower(startedAt)
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_void,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_void,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: nil
+            
         )
 }
 /**
@@ -16491,22 +16610,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_func_lastfm_leaderboard() != 22954) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_decades() != 6047) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_discovery() != 63936) {
-        return InitializationResult.apiChecksumMismatch
-    }
     if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_forget() != 6390) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_generation() != 40716) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_genres() != 47548) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_listening() != 50792) {
+    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_genres() != 46427) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_mainstream() != 37134) {
@@ -16515,7 +16625,25 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_open() != 40456) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_func_lastfm_stats_overview() != 30273) {
+    if (uniffi_tonearm_ffi_checksum_func_stats_decades() != 22005) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_stats_discovery() != 16183) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_stats_history_forget() != 42619) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_stats_history_open() != 54989) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_stats_listening() != 59707) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_stats_overview() != 57660) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_stats_record_play() != 60523) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_library_transfer() != 58548) {

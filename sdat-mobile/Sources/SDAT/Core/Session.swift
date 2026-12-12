@@ -14,14 +14,13 @@ final class Session {
     @ObservationIgnored private var teardown: (id: UUID, task: Task<Void, Never>)?
     var startingLogin: Bool { loginAttempt != nil && pending == nil }
     private init() {
-        try? FileManager.default.createDirectory(
-            at: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0],
-            withIntermediateDirectories: true
-        )
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         initialize(tokens: tokens, config: DefaultsAppConfig())
         AudioCache.open()
         lastfmStatsOpen(path: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("lastfm-stats.json").path)
+        statsHistoryOpen(path: support.appendingPathComponent("plays.jsonl").path)
         signedIn = tokens.refreshToken() != nil
     }
 
@@ -113,6 +112,7 @@ final class Session {
         Diagnostics.shared.setConsent(.unset)
         // Empties the diagnostics log and the previous session; the core keeps diag.log open, so its directory stays.
         diagClear()
+        statsHistoryForget()
         URLCache.shared.removeAllCachedResponses()
         ImageStore.shared.clear()
         let fm = FileManager.default

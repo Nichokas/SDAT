@@ -285,32 +285,30 @@ pub fn listenbrainz_url() -> String {
 pub fn enable_lastfm() -> bool {
     scrobbling().boolean("enable-lastfm")
 }
-/// Turns scrobbling on unless the user already chose in Preferences.
-pub fn enable_lastfm_unless_chosen() {
-    let s = scrobbling();
-    if s.user_value("enable-lastfm").is_none() {
-        warn_on_err("enable-lastfm", s.set_boolean("enable-lastfm", true));
-    }
-}
 pub fn lastfm_token() -> String {
     scrobbling().string("lastfm-token").into()
 }
 pub fn set_lastfm_token(t: &str) {
     warn_on_err("lastfm-token", scrobbling().set_string("lastfm-token", t));
 }
-const LASTFM_USER: &str = "lastfm-user";
+pub const LASTFM_USER: &str = "lastfm-user";
+pub const STATS_FROM_LASTFM: &str = "stats-from-lastfm";
 
-fn has_lastfm_user() -> bool {
-    scrobbling().settings_schema().is_some_and(|s| s.has_key(LASTFM_USER))
+/// An older installed schema may lack the newer keys.
+pub fn has_scrobbling_key(key: &str) -> bool {
+    scrobbling().settings_schema().is_some_and(|s| s.has_key(key))
 }
 /// Empty when unknown or when an older installed schema has no such key.
 pub fn lastfm_user() -> String {
-    if has_lastfm_user() { scrobbling().string(LASTFM_USER).into() } else { String::new() }
+    if has_scrobbling_key(LASTFM_USER) { scrobbling().string(LASTFM_USER).into() } else { String::new() }
 }
 pub fn set_lastfm_user(u: &str) {
-    if has_lastfm_user() {
+    if has_scrobbling_key(LASTFM_USER) {
         warn_on_err(LASTFM_USER, scrobbling().set_string(LASTFM_USER, u));
     }
+}
+pub fn stats_from_lastfm() -> bool {
+    has_scrobbling_key(STATS_FROM_LASTFM) && scrobbling().boolean(STATS_FROM_LASTFM)
 }
 
 /// Calls `cb` immediately and again every time `key` changes (main thread only).

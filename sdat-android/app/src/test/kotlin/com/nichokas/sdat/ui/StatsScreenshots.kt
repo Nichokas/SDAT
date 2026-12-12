@@ -10,6 +10,7 @@ import org.robolectric.annotation.Config
 @Config(qualifiers = "w412dp-h4300dp-hdpi")
 class StatsScreenshots : Screenshots() {
     @Test fun loaded() = snap("stats-loaded") { StatsPreview(StatsFixtures.loaded) }
+    @Test fun device() = snap("stats-device") { StatsPreview(StatsFixtures.loaded, lastFm = false) }
     @Test fun loadedLight() = snap("stats-loaded-light") { StatsPreview(StatsFixtures.loaded, dark = false) }
     @Test fun loading() = snap("stats-loading") { StatsPreview(StatsSections()) }
     @Test fun sectionsLoading() = snap("stats-sections-loading") { StatsPreview(StatsFixtures.loadingSections) }
@@ -19,9 +20,6 @@ class StatsScreenshots : Screenshots() {
 
 @Config(qualifiers = "w412dp-h915dp-hdpi")
 class StatsPhoneScreenshots : Screenshots() {
-    @Test fun connect() = snap("stats-connect") { ConnectPreview() }
-    @Test fun connecting() = snap("stats-connecting") { ConnectPreview(pending = true, error = null) }
-    @Test fun connectFailed() = snap("stats-connect-failed") { ConnectPreview(error = "Last.fm didn't confirm the connection. Try again.") }
     @Test fun leaderboard() = snap("leaderboard") { LeaderboardPreview(Load.Ready(StatsFixtures.leaderboard)) }
     @Test fun leaderboardByArtists() = snap("leaderboard-artists") { LeaderboardPreview(Load.Ready(StatsFixtures.leaderboard), RankBy.Artists) }
     @Test fun leaderboardLoading() = snap("leaderboard-loading") { LeaderboardPreview(Load.Loading) }

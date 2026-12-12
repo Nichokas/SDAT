@@ -20,6 +20,7 @@ import uniffi.tonearm_ffi.audioCacheLimitDefault
 import uniffi.tonearm_ffi.diagClear
 import uniffi.tonearm_ffi.handoffNewInstallationKey
 import uniffi.tonearm_ffi.lastfmStatsForget
+import uniffi.tonearm_ffi.statsHistoryForget
 
 /** Picker order, keys and copy as on iOS. */
 val qualities = listOf(Quality.HI_FI, Quality.CD, Quality.AAC)
@@ -97,6 +98,7 @@ class Preferences(
     private val cacheLimit = mutableLongStateOf(0)
     private val lastFm = mutableStateOf(false)
     private val listenBrainz = mutableStateOf(false)
+    private val statsLastFm = mutableStateOf(false)
     private val liveDelay = mutableIntStateOf(0)
     private val crash = mutableStateOf(CrashReports.Unset)
     private val accentState = mutableStateOf(Accent.System)
@@ -142,6 +144,9 @@ class Preferences(
     var scrobbleListenBrainz: Boolean
         get() = listenBrainz.value
         set(on) { listenBrainz.value = on; d.edit { putBoolean("scrobbleListenBrainz", on) } }
+    var statsFromLastFm: Boolean
+        get() = statsLastFm.value
+        set(on) { statsLastFm.value = on; d.edit { putBoolean("statsFromLastFm", on) } }
 
     /** Listen Together guest's manual output delay, in ms (iOS key). */
     var liveExtraLatencyMs: Int
@@ -183,6 +188,7 @@ class Preferences(
         cacheLimit.longValue = d.getLong("audioCacheLimit", cacheLimitDefault().toLong())
         lastFm.value = d.getBoolean("scrobbleLastFm", false)
         listenBrainz.value = d.getBoolean("scrobbleListenBrainz", false)
+        statsLastFm.value = d.getBoolean("statsFromLastFm", false)
         liveDelay.intValue = d.getInt("liveExtraLatencyMsV2", 0)
         crash.value = CrashReports.of(d.getString("crash_reports", null))
         accentState.value = d.getString("accent", null).let { key -> Accent.entries.firstOrNull { it.key == key } } ?: Accent.System
@@ -248,6 +254,7 @@ fun eraseAll(context: Context, session: Session, prefs: Preferences, secrets: Se
     AudioCache.setLimit(prefs.audioCacheLimit)
     crashReporting.reset()
     diagClear()
+    statsHistoryForget()
     Vault.forget()
     Region.select(null)
     eraseScope.launch(Dispatchers.IO) {
