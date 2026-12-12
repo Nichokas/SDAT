@@ -289,29 +289,35 @@ struct Loader<T, Content: View>: View {
     }
 }
 
-/// Official Hi-Res (colour) / CD / AAC (white) logos.
+/// Official Hi-Res (colour) / CD / AAC / Dolby Atmos (monochrome, drawn in the foreground colour) logos.
 struct QualityLogo: View {
-    let quality: Quality
+    let delivery: Delivery
     var height: CGFloat = 18
 
     var body: some View {
-        let (name, scale): (String, CGFloat) = switch quality {
-        case .hiFi: ("hires", 1.25)
-        case .cd: ("cd", 0.95)
-        case .aac: ("aac", 1.3)
+        let (name, scale): (String, CGFloat) = switch delivery {
+        case .stereo(.hiFi): ("hires", 1.25)
+        case .stereo(.cd): ("cd", 0.95)
+        case .stereo(.aac): ("aac", 1.3)
+        case .atmos: ("atmos", 0.85)
         }
         if let ui = UIImage(named: name, in: .module, with: nil) {
-            Image(uiImage: ui).resizable().interpolation(.high).scaledToFit().frame(height: height * scale)
+            Image(uiImage: ui).renderingMode(delivery.colourLogo ? .original : .template)
+                .resizable().interpolation(.high).scaledToFit().frame(height: height * scale)
         } else {
-            Text(quality.label).font(.system(size: height * 0.6, weight: .heavy))
+            Text(delivery.badgeText).font(.system(size: height * 0.6, weight: .heavy))
         }
     }
 
-    @MainActor static func uiImage(_ q: Quality) -> UIImage? {
-        let r = ImageRenderer(content: QualityLogo(quality: q, height: 18))
+    @MainActor static func uiImage(_ d: Delivery) -> UIImage? {
+        let r = ImageRenderer(content: QualityLogo(delivery: d, height: 18))
         r.scale = 3
-        return r.uiImage?.withRenderingMode(.alwaysOriginal)
+        return r.uiImage?.withRenderingMode(d.colourLogo ? .alwaysOriginal : .alwaysTemplate)
     }
+}
+
+private extension Delivery {
+    var colourLogo: Bool { self == .stereo(.hiFi) }
 }
 
 /// Shimmering placeholder block.
@@ -356,24 +362,42 @@ struct RowSkeleton: View {
     }
 }
 
-/// Quality menu shared by the player and Settings. The selection is a maximum.
+/// Quality menu shared by the player and Settings. The quality is a maximum; Dolby Atmos is hidden while bit-perfect
+/// overrides it.
 struct QualityMenu<Label: View>: View {
-    @Binding var selection: Quality
+    @Environment(Preferences.self) private var prefs
+    @Environment(Player.self) private var player
     @ViewBuilder let label: () -> Label
 
     var body: some View {
         Menu {
-            Picker("Maximum quality", selection: $selection) {
+            Picker("Maximum quality", selection: Binding(
+                get: { prefs.streamingQuality },
+                set: { prefs.streamingQuality = $0; player.reloadQuality() }
+            )) {
                 ForEach(Quality.allCases) { q in
                     Button { } label: {
-                        if let img = QualityLogo.uiImage(q) { Image(uiImage: img) }
+                        if let img = QualityLogo.uiImage(.stereo(q)) { Image(uiImage: img) }
                         Text(q.label)
                         Text(q.detail)
                     }
                     .tag(q)
                 }
             }
+            if !prefs.bitPerfect {
+                Section {
+                    Toggle(isOn: Binding(
+                        get: { prefs.dolbyAtmos },
+                        set: { prefs.dolbyAtmos = $0; player.reloadQuality() }
+                    )) {
+                        if let img = QualityLogo.uiImage(.atmos) { Image(uiImage: img) }
+                        Text("Dolby Atmos")
+                        Text("The Atmos mix of tracks that have one")
+                    }
+                }
+            }
         } label: { label() }
+        .menuOrder(.fixed)
     }
 }
 

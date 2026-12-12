@@ -106,13 +106,10 @@ private struct NowPlayingPage: View {
 
             Scrubber().padding(.top, 14)
 
-            QualityMenu(selection: Binding(
-                get: { prefs.streamingQuality },
-                set: { prefs.streamingQuality = $0; player.reloadQuality() }
-            )) {
+            QualityMenu {
                 let q = player.shownDelivery ?? .stereo(prefs.streamingQuality)
                 HStack(spacing: 8) {
-                    if case .stereo(let tier) = q { QualityLogo(quality: tier, height: 16) }
+                    QualityLogo(delivery: q, height: 16)
                     Text(q.badgeText).font(.caption.weight(.semibold)).foregroundStyle(Color.primary.opacity(0.7))
                         .lineLimit(1).fixedSize()
                     Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(Color.primary.opacity(0.5))
