@@ -53,6 +53,9 @@ struct SettingsView: View {
                         }
                         .foregroundStyle(.secondary)
                     }
+                    .accessibilityLabel("Streaming quality")
+                    .accessibilityValue(prefs.streamRequest.atmos
+                        ? "\(prefs.streamingQuality.label), Dolby Atmos" : prefs.streamingQuality.label)
                 }
                 Toggle("Preload next tracks", isOn: $prefs.preloadNext)
                 Toggle("Autoplay similar music", isOn: $prefs.autoplay)

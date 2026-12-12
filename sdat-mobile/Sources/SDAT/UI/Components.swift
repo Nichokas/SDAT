@@ -289,7 +289,7 @@ struct Loader<T, Content: View>: View {
     }
 }
 
-/// Official Hi-Res (colour) / CD / AAC / Dolby Atmos (white) logos.
+/// Official Hi-Res (colour) / CD / AAC / Dolby Atmos (monochrome, drawn in the foreground colour) logos.
 struct QualityLogo: View {
     let delivery: Delivery
     var height: CGFloat = 18
@@ -302,7 +302,8 @@ struct QualityLogo: View {
         case .atmos: ("atmos", 0.85)
         }
         if let ui = UIImage(named: name, in: .module, with: nil) {
-            Image(uiImage: ui).resizable().interpolation(.high).scaledToFit().frame(height: height * scale)
+            Image(uiImage: ui).renderingMode(delivery.colourLogo ? .original : .template)
+                .resizable().interpolation(.high).scaledToFit().frame(height: height * scale)
         } else {
             Text(delivery.badgeText).font(.system(size: height * 0.6, weight: .heavy))
         }
@@ -311,8 +312,12 @@ struct QualityLogo: View {
     @MainActor static func uiImage(_ d: Delivery) -> UIImage? {
         let r = ImageRenderer(content: QualityLogo(delivery: d, height: 18))
         r.scale = 3
-        return r.uiImage?.withRenderingMode(.alwaysOriginal)
+        return r.uiImage?.withRenderingMode(d.colourLogo ? .alwaysOriginal : .alwaysTemplate)
     }
+}
+
+private extension Delivery {
+    var colourLogo: Bool { self == .stereo(.hiFi) }
 }
 
 /// Shimmering placeholder block.
@@ -392,6 +397,7 @@ struct QualityMenu<Label: View>: View {
                 }
             }
         } label: { label() }
+        .menuOrder(.fixed)
     }
 }
 
