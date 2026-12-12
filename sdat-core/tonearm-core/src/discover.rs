@@ -49,8 +49,9 @@ pub type PageSource = Box<dyn FnMut() -> Result<Option<Vec<Track>>> + Send>;
 pub type RadioFn = Box<dyn Fn(&str) -> Result<Option<PageSource>> + Send>;
 
 /// Adapts a paginator to a [`PageSource`].
-pub fn paginator_source(mut p: Paginator<Track>) -> PageSource {
-    Box::new(move || if p.is_consumed() { Ok(None) } else { p.next_page().map(Some) })
+pub fn paginator_source(pager: Paginator<Track>) -> PageSource {
+    let mut stream = pager.into_stream();
+    Box::new(move || stream.next_page())
 }
 
 /// The radio of `track_id` as a [`PageSource`].
@@ -74,6 +75,20 @@ fn lazy(mut open: impl FnMut() -> Result<Option<PageSource>> + Send + 'static) -
 
 fn random_favourite(cache: &state::FavouriteCache) -> Result<Option<String>> {
     cache.random()
+}
+
+fn start_deeper(mut next: PageSource, mut first: Option<Vec<Track>>, mut remaining: usize) -> PageSource {
+    Box::new(move || {
+        while remaining > 0 {
+            let Some(page) = next()? else { return Ok(first.take()) };
+            first = Some(page);
+            remaining -= 1;
+        }
+        match first.take() {
+            Some(page) => Ok(Some(page)),
+            None => next(),
+        }
+    })
 }
 
 struct Source {
@@ -127,27 +142,16 @@ impl InfiniteShuffle {
             if user_id.is_empty() {
                 return Ok(None);
             }
-            let mut pager = service::user_collection_tracks("me");
-            let mut page = match pager.next_page() {
+            let mut next = paginator_source(service::user_collection_tracks("me"));
+            let first = match next() {
                 Err(CoreError::Http { status: 400 | 404, .. }) => {
-                    pager = service::user_collection_tracks(&user_id);
-                    pager.next_page()?
+                    next = paginator_source(service::user_collection_tracks(&user_id));
+                    next()?
                 }
                 result => result?,
             };
             // Start somewhere deeper than the newest favourites.
-            for _ in 0..rand::random_range(0..4) {
-                if pager.is_consumed() {
-                    break;
-                }
-                page = pager.next_page()?;
-            }
-            let mut first = Some(page);
-            let mut next = paginator_source(pager);
-            Ok(Some(Box::new(move || match first.take() {
-                Some(page) => Ok(Some(page)),
-                None => next(),
-            })))
+            Ok(Some(start_deeper(next, first, rand::random_range(0..4))))
         }));
         for _ in 0..6 {
             sources.push(lazy(|| Ok(random_favourite(&state::ALBUMS)?.map(|id| paginator_source(service::get_album_tracks(&id))))));
@@ -278,6 +282,17 @@ mod tests {
             n += 1;
             Ok(Some((0..per_page).map(|i| track(&format!("{p}{n}-{i}"))).collect()))
         })
+    }
+
+    #[test]
+    fn a_failed_skip_resumes_at_the_same_depth() {
+        let mut replies = [Ok("second"), Err(CoreError::RepeatedCursor), Ok("third"), Ok("fourth")].into_iter();
+        let next = Box::new(move || replies.next().transpose().map(|id| id.map(|id| vec![track(id)])));
+        let mut source = start_deeper(next, Some(vec![track("first")]), 2);
+        assert!(matches!(source(), Err(CoreError::RepeatedCursor)));
+        assert_eq!(source().unwrap().unwrap()[0].id(), "third");
+        assert_eq!(source().unwrap().unwrap()[0].id(), "fourth");
+        assert!(source().unwrap().is_none());
     }
 
     #[test]

@@ -1,60 +1,79 @@
 //! Port of `internal/services/tidal`: maps API responses to the domain model.
 
-use crate::error::{bail, CoreError, CoreResult as Result};
+use crate::error::{CoreError, CoreResult as Result};
 
 use crate::api::{self, openapi};
 use crate::genres::{FavouriteTrack, resolve_favourite_tracks};
 use crate::sort::{AlbumSort, ArtistSort, CollectionKey, Order, PlaylistSort, TrackSort};
 use crate::model::{Track, track_from_openapi, Album, album_from_openapi, AlbumInfo, album_info_from_openapi, Artist, artist_page_from_v2, ArtistInfo, artist_from_openapi, Playlist, playlist_from_openapi, PlaylistInfo, playlist_info_from_openapi, StreamRequest, TrackManifest, manifest_from_openapi};
 
-pub const CURSOR_END: &str = "END_REACHED";
-
 type PageFn = Box<dyn FnMut(&str) -> Result<openapi::Relationships> + Send + Sync>;
 type ResolveFn<T> = Box<dyn Fn(&openapi::Relationships) -> Vec<T> + Send + Sync>;
 
-/// Cursor based paginator (paginatorOpenAPI). Blocking; share it behind
-/// `Arc<Mutex<_>>` to use it from worker threads.
-pub struct Paginator<T> {
+pub struct PageStream<T> {
     fetch: PageFn,
     resolve: ResolveFn<T>,
-    cursor: String,
-    items: Vec<T>,
-    fixed: bool,
+    pages: api::Pagination,
 }
 
-impl<T> std::fmt::Debug for Paginator<T> {
+impl<T> std::fmt::Debug for PageStream<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Paginator").field("cursor", &self.cursor).field("items", &self.items.len()).field("fixed", &self.fixed).finish_non_exhaustive()
+        f.debug_struct("PageStream").field("consumed", &self.pages.is_consumed()).finish_non_exhaustive()
     }
+}
+
+impl<T> PageStream<T> {
+    pub fn next_page(&mut self) -> Result<Option<Vec<T>>> {
+        self.pages.next_page(|cursor| {
+            let response = (self.fetch)(cursor)?;
+            let items = (self.resolve)(&response);
+            Ok((items, response.links.meta.and_then(|meta| meta.next_cursor)))
+        })
+    }
+
+    pub fn next_nonempty_page(&mut self) -> Result<Option<Vec<T>>> {
+        const MAX_REQUESTS: usize = 8;
+        for _ in 0..MAX_REQUESTS {
+            let Some(items) = self.next_page()? else { return Ok(None) };
+            if !items.is_empty() {
+                return Ok(Some(items));
+            }
+        }
+        if self.pages.is_consumed() {
+            return Ok(None);
+        }
+        Err(CoreError::Other("No available items in eight pages. Retry to continue.".into()))
+    }
+}
+
+#[derive(Debug)]
+pub struct Paginator<T> {
+    stream: PageStream<T>,
+    items: Vec<T>,
 }
 
 impl<T: Clone> Paginator<T> {
     pub fn new(fetch: PageFn, resolve: ResolveFn<T>) -> Self {
-        Paginator { fetch, resolve, cursor: String::new(), items: vec![], fixed: false }
+        Self { stream: PageStream { fetch, resolve, pages: api::Pagination::new() }, items: Vec::new() }
+    }
+    pub fn into_stream(self) -> PageStream<T> {
+        self.stream
     }
     pub fn is_consumed(&self) -> bool {
-        self.cursor == CURSOR_END
+        self.stream.pages.is_consumed()
     }
     pub fn next_page(&mut self) -> Result<Vec<T>> {
-        if self.fixed {
-            return Ok(self.items.clone());
-        }
-        if self.is_consumed() {
-            bail!("no more pages");
-        }
-        let resp = (self.fetch)(&self.cursor)?;
-        let res = (self.resolve)(&resp);
-        self.cursor = resp.links.meta.as_ref().and_then(|m| m.next_cursor.clone()).unwrap_or_else(|| CURSOR_END.into());
-        self.items.extend(res.iter().cloned());
-        Ok(res)
+        let items = self.stream.next_page()?.ok_or_else(|| CoreError::Other("no more pages".into()))?;
+        self.items.extend_from_slice(&items);
+        Ok(items)
     }
     /// Items fetched so far.
     pub fn items(&self) -> &[T] {
         &self.items
     }
     pub fn get_all(&mut self) -> Result<Vec<T>> {
-        while !self.is_consumed() {
-            self.next_page()?;
+        while let Some(items) = self.stream.next_page()? {
+            self.items.extend(items);
         }
         Ok(self.items.clone())
     }
@@ -182,7 +201,7 @@ pub fn user_collection_tracks(user_id: &str) -> Paginator<Track> {
 
 pub(crate) const FAVOURITE_TRACK_INCLUDES: [&str; 3] = ["items.artists", "items.albums.coverArt", "items.genres"];
 
-/// Favourite tracks with their genres; [`crate::genres::tally`] counts the ones loaded so far.
+/// Favourite tracks with their genres; [`crate::genres::GenreTally`] counts the ones loaded so far.
 pub fn favourite_tracks(user_id: &str, order: Order<TrackSort>) -> Paginator<FavouriteTrack> {
     collection(user_id, order, &FAVOURITE_TRACK_INCLUDES, resolve_favourite_tracks)
 }
@@ -252,6 +271,62 @@ mod playlist_tests {
     use super::*;
 
     #[test]
+    fn a_mobile_list_reaches_playable_tracks_after_an_unavailable_page() {
+        let mut stream = Paginator::new(
+            Box::new(|cursor| {
+                let page = match cursor {
+                    "" => r#"{"data":[{"id":"1","type":"tracks"}],"links":{"meta":{"nextCursor":"more"}}}"#,
+                    "more" => r#"{"data":[{"id":"2","type":"tracks"}],"included":[{"id":"2","type":"tracks"}]}"#,
+                    _ => panic!("unexpected cursor"),
+                };
+                Ok(serde_json::from_str(page)?)
+            }),
+            Box::new(resolve_playlist_tracks),
+        ).into_stream();
+        let tracks = stream.next_nonempty_page().unwrap().expect("first visible page");
+        assert_eq!(tracks.iter().map(Track::id).collect::<Vec<_>>(), ["2"]);
+        assert!(stream.next_nonempty_page().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_long_gap_pauses_the_mobile_list_without_losing_its_place() {
+        let mut stream = Paginator::new(
+            Box::new(|cursor| {
+                let index = if cursor.is_empty() { 0 } else { cursor.parse::<usize>().unwrap() };
+                let mut page = openapi::Relationships::default();
+                if index < 8 {
+                    page.links.meta = Some(openapi::LinksMeta { next_cursor: Some((index + 1).to_string()) });
+                } else {
+                    page.links.self_ = "song".into();
+                }
+                Ok(page)
+            }),
+            Box::new(|page| page.links.self_.split_whitespace().map(str::to_owned).collect()),
+        ).into_stream();
+        assert!(stream.next_nonempty_page().is_err());
+        assert_eq!(stream.next_nonempty_page().unwrap().unwrap(), ["song"]);
+        assert!(stream.next_nonempty_page().unwrap().is_none());
+    }
+
+    #[test]
+    fn cursor_cycle_rejects_the_page_and_preserves_the_retry_position() {
+        let mut replies = [("", "one"), ("one", "two"), ("two", "one"), ("two", "")].into_iter();
+        let mut pager = Paginator::new(
+            Box::new(move |cursor| {
+                let (expected, next) = replies.next().expect("no more requests");
+                assert_eq!(cursor, expected);
+                let mut page = openapi::Relationships::default();
+                page.links.meta = Some(openapi::LinksMeta { next_cursor: Some(next.to_owned()) });
+                Ok(page)
+            }),
+            Box::new(|_| vec!["same song"]),
+        );
+        assert!(matches!(pager.get_all(), Err(CoreError::RepeatedCursor)));
+        assert_eq!(pager.items(), ["same song"; 2]);
+        assert_eq!(pager.get_all().unwrap(), ["same song"; 3]);
+    }
+
+    #[test]
     fn removes_selected_playlist_occurrence() {
         let mut pager = Paginator::new(
             Box::new(|cursor| {
@@ -259,9 +334,10 @@ mod playlist_tests {
                     r#"{
                         "data":[{"id":"A","type":"tracks","meta":{"itemId":"a1"}},{"id":"B","type":"tracks"}],
                         "included":[{"id":"A","type":"tracks"},{"id":"B","type":"tracks"}],
-                        "links":{"meta":{"nextCursor":"next"}}
+                        "links":{"meta":{"nextCursor":"END_REACHED"}}
                     }"#
                 } else {
+                    assert_eq!(cursor, "END_REACHED");
                     r#"{
                         "data":[
                             {"id":"missing","type":"tracks","meta":{"itemId":"unavailable"}},

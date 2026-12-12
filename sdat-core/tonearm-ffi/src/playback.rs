@@ -85,7 +85,7 @@ pub async fn lyrics(track_id: String) -> Result<Option<Lyrics>, FfiError> {
 #[uniffi::export]
 pub async fn track_radio(track_id: String) -> Result<Option<Arc<TrackPager>>, FfiError> {
     let r = run(move || service::get_track_radio(&track_id)).await?;
-    Ok(r.map(|p| TrackPager::new(service::get_playlist_tracks(&p.id, None))))
+    Ok(r.map(|p| TrackPager::radio(service::get_playlist_tracks(&p.id, None))))
 }
 
 /// Endless shuffle over Discover's mixes, then radios of what it played.

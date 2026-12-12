@@ -138,9 +138,10 @@ class AutoplayTest {
     @Test fun furtherPagesAreReadOnlyUntilOneHasNewSongs() = test { p ->
         p.play("a", "b", startAt = 1)
         settle()
-        p.answer(listOf("a", "b"), emptyList(), listOf("b", "r1"), listOf("r2"))
+        p.answer(*Array(8) { emptyList<String>() }, listOf("a", "b"), listOf("b", "r1"), listOf("r2"))
         assertEquals(listOf("r1"), p.queue.upNext)
-        assertEquals(3, p.pagesRead)
+        assertEquals(listOf("b"), p.asked)
+        assertEquals(10, p.pagesRead)
     }
 
     @Test fun aTrackWithoutARadioOrNewSongsIsAskedForOnce() {

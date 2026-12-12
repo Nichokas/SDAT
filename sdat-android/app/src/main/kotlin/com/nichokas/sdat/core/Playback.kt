@@ -786,16 +786,6 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         false
     }
 
-    private fun radioPages(t: Track) = flow {
-        trackRadio(t.id)?.use { pager ->
-            var page = pager.nextPage()
-            while (page != null) {
-                emit(page.filter { it.streamable })
-                page = pager.nextPage()
-            }
-        }
-    }
-
     private fun replaceInfinite(source: Shuffle?) {
         val old = infinite
         infinite = source
@@ -1215,6 +1205,15 @@ class Playback(context: Context, private val prefs: Preferences, secrets: Secret
         queue.play(listOf(track), 0, "Listen Together")
         replaceInfinite(null)
         start(track, playing, resumeAt = maxOf(atMs, 0) / 1000.0)
+    }
+}
+
+internal fun radioPages(track: Track) = flow {
+    trackRadio(track.id)?.use { pager ->
+        while (currentCoroutineContext().isActive) {
+            val page = pager.nextPage() ?: break
+            emit(page.filter { it.streamable })
+        }
     }
 }
 

@@ -19,6 +19,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.tonearm_ffi.FfiException
 import uniffi.tonearm_ffi.NoHandle
 import uniffi.tonearm_ffi.Playlist
 import uniffi.tonearm_ffi.SortDirection
@@ -42,6 +43,7 @@ class PlaylistModelTest {
     }
 
     private inner class Page(val scope: TestScope) {
+        var header: suspend () -> Playlist = { Playlist("p", "Mine", "", false, "Sam", null, null, 3u, 600u, null) }
         val pagers = mutableListOf<Pager>()
         val flashes = mutableListOf<String>()
         val moves = mutableListOf<CompletableDeferred<Unit>>()
@@ -49,7 +51,7 @@ class PlaylistModelTest {
             "p",
             scope = CoroutineScope(scope.coroutineContext + Job(scope.coroutineContext.job)),
             moveScope = scope,
-            header = { Playlist("p", "Mine", "", false, "Sam", null, null, 3u, 600u, null) },
+            header = { header() },
             open = { order -> Pager(order).also { pagers += it } },
             sendMove = { CompletableDeferred<Unit>().also { moves += it }.await() },
             loadOwn = {},
@@ -89,6 +91,65 @@ class PlaylistModelTest {
         open("b", "a")
         assertNull(pagers.single().order)
         assertEquals(listOf("b", "a"), rows)
+    }
+
+    @Test fun retryResumesAfterUnavailablePagesBeforeTheFirstSong() = test {
+        model.load()
+        settle()
+        pagers.single().answers.single().completeExceptionally(FfiException.Other("No available items in eight pages"))
+        settle()
+        assertTrue(model.state is PageLoad.Failed)
+        model.load()
+        settle()
+        assertEquals(1, pagers.size)
+        answer(0, 1, songs("a"))
+        answer(0, 2, null)
+        assertEquals(listOf("a"), rows)
+        assertTrue(page.complete)
+    }
+
+    @Test fun retryKeepsTheSongsThatArrivedAfterTheDeadline() = test {
+        model.load()
+        scope.advanceTimeBy(13_000)
+        assertEquals(PageLoad.Failed(TIMED_OUT), model.state)
+        answer(0, 0, songs("a"))
+        assertEquals(PageLoad.Failed(TIMED_OUT), model.state)
+        model.load()
+        settle()
+        assertEquals(1, pagers.size)
+        answer(0, 1, songs("b"))
+        answer(0, 2, null)
+        assertEquals(listOf("a", "b"), rows)
+        assertTrue(page.complete)
+    }
+
+    @Test fun retryJoinsThePendingReadUntilThePageCloses() = test {
+        model.load()
+        scope.advanceTimeBy(13_000)
+        model.load()
+        settle()
+        assertEquals(1, pagers.single().answers.size)
+        model.close()
+        assertTrue(pagers.single().uniffiIsDestroyed)
+        answer(0, 0, songs("late"))
+        assertTrue(rows.isEmpty())
+    }
+
+    @Test fun aFailedHeaderDoesNotLoseTheFirstSongsOnRetry() = test {
+        val retry = header
+        val pending = CompletableDeferred<Playlist>()
+        header = { pending.await() }
+        model.load()
+        settle()
+        answer(0, 0, songs("a"))
+        pending.completeExceptionally(IOException())
+        settle()
+        assertTrue(pagers.single().uniffiIsDestroyed)
+        header = retry
+        model.load()
+        settle()
+        answer(1, 0, songs("a"))
+        assertEquals(listOf("a"), rows)
     }
 
     @Test fun anotherOrderStartsOverFromItsFirstPage() = test {

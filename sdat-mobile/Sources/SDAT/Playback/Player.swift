@@ -1443,7 +1443,7 @@ final class Player: LivePlaybackPort {
         radio = asked
         Task {
             do {
-                let songs = try await newSongs(fromRadioOf: last.track.id)
+                let songs = try await newSongs(fromRadioOf: last.track.id, end: end, asked: asked)
                 guard radio == asked else { return }
                 guard queueEnd == end else { radio = .idle; return }
                 radio = .answered(entry: end.entry)
@@ -1461,9 +1461,10 @@ final class Player: LivePlaybackPort {
     }
 
     /// The first page of a track's radio with songs the queue neither has nor had.
-    private func newSongs(fromRadioOf id: String) async throws -> [Track] {
+    private func newSongs(fromRadioOf id: String, end: QueueEnd, asked: Radio) async throws -> [Track] {
         guard let pager = try await trackRadio(trackId: id) else { return [] }
-        while let page = try await pager.nextPage() {
+        while !Task.isCancelled, radio == asked, queueEnd == end, let page = try await pager.nextPage() {
+            if page.isEmpty { continue }
             var seen = recentIDs.union(queue.map(\.track.id))
             let songs = page.filter { $0.streamable && seen.insert($0.id).inserted }
             if !songs.isEmpty { return songs }

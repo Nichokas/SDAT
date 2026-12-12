@@ -22,7 +22,7 @@ use crate::ui::components::sort_menu::{self, Choice, Sorted};
 use crate::ui::components::{self as comp, RowTitle, media_card, tracklist_header};
 use crate::ui::dsl::{W, vstack, label, spacing, hstack, clamp, on_signal, spacer};
 use crate::{api, imgutil, player, secrets};
-use tonearm_core::error::CoreResult;
+use tonearm_core::error::{CoreError, CoreResult};
 use tonearm_core::sort::{AlbumSort, ArtistSort, CollectionKey, Order, PlaylistSort, TrackSort};
 
 pub fn register() {
@@ -78,65 +78,96 @@ fn play(fut: impl std::future::Future<Output = anyhow::Result<()>> + 'static, to
 /// of the content, which left the spinner visible on long lists.
 const PREFETCH_SCREENS: f64 = 3.0;
 
-/// Whether to fetch another page: one request at a time, never after the end,
-/// and whenever less than `PREFETCH_SCREENS` viewports remain below the view
-/// (which also covers content that doesn't fill the viewport yet).
-fn should_fetch(busy: bool, done: bool, value: f64, page: f64, upper: f64) -> bool {
-    !busy && !done && upper - (value + page) <= PREFETCH_SCREENS * page.max(1.0)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageState {
+    Ready,
+    Loading,
+    Paused,
+    Done,
 }
 
-/// Port of ConnectReachEdgeSoon(PosBottom), prefetching ahead. Calls `more` with a
-/// completion callback (true = more pages may exist). After each page it checks
-/// again, so pages chain until the buffer is filled.
-fn on_reach_bottom_soon(sw: &gtk::ScrolledWindow, more: impl Fn(Rc<dyn Fn(bool)>) + 'static) {
-    let adj = sw.vadjustment();
-    let busy = Rc::new(Cell::new(false));
-    let done = Rc::new(Cell::new(false));
-    let more = Rc::new(more);
-    let check = {
-        let (busy, done) = (Rc::clone(&busy), Rc::clone(&done));
-        Rc::new(move |adj: &gtk::Adjustment| {
-            if !should_fetch(busy.get(), done.get(), adj.value(), adj.page_size(), adj.upper()) {
+fn should_fetch(state: PageState, all: bool, value: f64, page: f64, upper: f64) -> bool {
+    state == PageState::Ready && (all || upper - (value + page) <= PREFETCH_SCREENS * page.max(1.0))
+}
+
+struct PageLoader {
+    state: Cell<PageState>,
+    adjustment: glib::WeakRef<gtk::Adjustment>,
+    retry: adw::Banner,
+}
+
+impl PageLoader {
+    fn new(scroll: &gtk::ScrolledWindow) -> Rc<Self> {
+        let retry = adw::Banner::new(&tr("Error loading collection"));
+        retry.set_button_label(Some(&tr("Try Again")));
+        Rc::new(Self { state: Cell::new(PageState::Ready), adjustment: scroll.vadjustment().downgrade(), retry })
+    }
+
+    fn connect(self: &Rc<Self>, wants_all: impl Fn() -> bool + 'static, more: impl Fn(Rc<Self>) + 'static) {
+        let Some(adj) = self.adjustment.upgrade() else { return };
+        let loader = Rc::clone(self);
+        let check = Rc::new(move |adj: &gtk::Adjustment, manual: bool| {
+            if manual {
+                if loader.state.get() != PageState::Paused { return; }
+            } else if !should_fetch(loader.state.get(), wants_all(), adj.value(), adj.page_size(), adj.upper()) {
                 return;
             }
-            busy.set(true);
-            let (busy, done, adj) = (Rc::clone(&busy), Rc::clone(&done), adj.downgrade());
-            more(Rc::new(move |has_more| {
-                busy.set(false);
-                if has_more {
-                    if let Some(adj) = adj.upgrade() {
-                        // Chain: new rows change `upper`, which re-runs the check; also
-                        // nudge it in case the layout didn't change.
-                        adj.emit_by_name::<()>("changed", &[]);
-                    }
-                } else {
-                    done.set(true);
-                }
-            }));
-        })
-    };
-    let c = Rc::clone(&check);
-    adj.connect_value_changed(move |a| c(a));
-    let c = Rc::clone(&check);
-    adj.connect_changed(move |a| c(a));
-    // Start prefetching right away, not only once the user scrolls.
-    let adj = adj.downgrade();
-    glib::idle_add_local_once(move || {
-        if let Some(adj) = adj.upgrade() {
-            check(&adj);
+            loader.state.set(PageState::Loading);
+            loader.retry.set_revealed(false);
+            more(Rc::clone(&loader));
+        });
+        let retry = Rc::downgrade(&check);
+        let scroll = self.adjustment.clone();
+        self.retry.connect_button_clicked(move |_| {
+            if let (Some(check), Some(adj)) = (retry.upgrade(), scroll.upgrade()) {
+                check(&adj, true);
+            }
+        });
+        let changed = Rc::clone(&check);
+        adj.connect_value_changed(move |adj| changed(adj, false));
+        adj.connect_changed(move |adj| check(adj, false));
+        let loader = Rc::clone(self);
+        glib::idle_add_local_once(move || loader.check());
+    }
+
+    fn check(&self) {
+        if let Some(adj) = self.adjustment.upgrade() {
+            adj.emit_by_name::<()>("changed", &[]);
         }
-    });
+    }
+
+    fn finish(&self, more: bool) {
+        if self.state.get() == PageState::Done { return; }
+        self.state.set(if more { PageState::Ready } else { PageState::Done });
+        if more { self.check(); } else { self.retry.set_revealed(false); }
+    }
+
+    fn failed(self: Rc<Self>, error: &anyhow::Error) {
+        if self.state.get() == PageState::Done { return; }
+        if matches!(error.downcast_ref::<CoreError>(), Some(CoreError::RepeatedCursor)) {
+            self.state.set(PageState::Paused);
+            self.retry.set_revealed(true);
+        } else {
+            glib::timeout_add_local_once(std::time::Duration::from_secs(5), move || self.finish(true));
+        }
+    }
+
+    fn page(&self, scroll: &gtk::ScrolledWindow) -> gtk::Widget {
+        scroll.set_vexpand(true);
+        vstack(&[scroll.upcast_ref(), self.retry.upcast_ref()]).upcast()
+    }
 }
 
-/// After a failed page load, allow another attempt in a few seconds instead of
-/// retrying in a tight loop or giving up for good.
-fn retry_later(finish: Rc<dyn Fn(bool)>) {
-    glib::timeout_add_local_once(std::time::Duration::from_secs(5), move || finish(true));
+fn retry_cursor<T>(mut fetch: impl FnMut() -> CoreResult<T>) -> CoreResult<T> {
+    match fetch() {
+        Err(CoreError::RepeatedCursor) => fetch(),
+        result => result,
+    }
 }
 
 #[cfg(test)]
 mod pagination_tests {
-    use super::should_fetch;
+    use super::{PageLoader, PageState, should_fetch};
 
     #[test]
     fn playback_drains_scrolled_pages_even_after_the_final_page() -> anyhow::Result<()> {
@@ -172,12 +203,14 @@ mod pagination_tests {
             track
         };
         for shuffled in [false, true] {
-            let mut pages = ["A,B,C", "A,D,D"].into_iter().peekable();
+            let mut pages = [("", "A,B,C", Some("next")), ("next", "rejected", Some("next")), ("next", "A,D,D", None)].into_iter();
             let mut paginator = super::Paginator::new(
-                Box::new(move |_| {
+                Box::new(move |cursor| {
+                    let (expected, tracks, next) = pages.next().expect("no fetch after EOF");
+                    assert_eq!(cursor, expected);
                     let mut page = Relationships::default();
-                    page.links.self_ = pages.next().expect("no fetch after EOF").into();
-                    page.links.meta = Some(LinksMeta { next_cursor: pages.peek().map(|p| (*p).into()) });
+                    page.links.self_ = tracks.into();
+                    page.links.meta = Some(LinksMeta { next_cursor: next.map(str::to_owned) });
                     Ok(page)
                 }),
                 Box::new(move |page| page.links.self_.split(',').map(track).collect()),
@@ -228,7 +261,7 @@ mod pagination_tests {
             Box::new(move |_| {
                 let mut page = Relationships::default();
                 page.links.self_ = pages.next().expect("no fetch after EOF").into();
-                page.links.meta = Some(LinksMeta { next_cursor: pages.peek().map(|p| (*p).into()) });
+                page.links.meta = Some(LinksMeta { next_cursor: pages.peek().map(|row| format!("page-{row}")) });
                 Ok(page)
             }),
             Box::new(|page| page.links.self_.chars().map(|c| c.to_string()).collect()),
@@ -302,32 +335,34 @@ mod pagination_tests {
     #[test]
     fn fetches_only_when_close_to_the_end() {
         // 600px viewport at the top of 10000px of content: far from the end.
-        assert!(!should_fetch(false, false, 0.0, 600.0, 10_000.0));
+        assert!(!should_fetch(PageState::Ready, false, 0.0, 600.0, 10_000.0));
+        assert!(should_fetch(PageState::Ready, true, 0.0, 600.0, 10_000.0));
         // Within three screens of the end: prefetch.
-        assert!(should_fetch(false, false, 7_700.0, 600.0, 10_000.0));
+        assert!(should_fetch(PageState::Ready, false, 7_700.0, 600.0, 10_000.0));
         // Content shorter than the viewport.
-        assert!(should_fetch(false, false, 0.0, 600.0, 300.0));
+        assert!(should_fetch(PageState::Ready, false, 0.0, 600.0, 300.0));
         // Just opened, first page fills 2 screens: prefetch the next one.
-        assert!(should_fetch(false, false, 0.0, 600.0, 1_200.0));
+        assert!(should_fetch(PageState::Ready, false, 0.0, 600.0, 1_200.0));
     }
 
     #[test]
     fn single_flight_and_stops_at_end() {
-        assert!(!should_fetch(true, false, 0.0, 600.0, 300.0));
-        assert!(!should_fetch(false, true, 0.0, 600.0, 300.0));
+        for state in [PageState::Loading, PageState::Paused, PageState::Done] {
+            assert!(!should_fetch(state, false, 0.0, 600.0, 300.0));
+            assert!(!should_fetch(state, true, 0.0, 600.0, 300.0));
+        }
     }
 
     #[test]
     fn unrealized_viewport_still_fetches_small_content() {
-        assert!(should_fetch(false, false, 0.0, 0.0, 0.0));
+        assert!(should_fetch(PageState::Ready, false, 0.0, 0.0, 0.0));
     }
 
     #[test]
-    fn on_reach_bottom_soon_drops_closed_page_and_stops_retry() {
+    fn a_closed_page_stops_retrying_and_releases_the_list() {
         use std::cell::{Cell, RefCell};
         use std::rc::Rc;
 
-        type Finish = Rc<dyn Fn(bool)>;
         crate::ui::components::tracklist::run_gtk_test(|| {
             let list = super::TrackList::new(vec![super::Col::duration()]);
             list.add_track(super::Track::default());
@@ -336,29 +371,77 @@ mod pagination_tests {
             let probe = Rc::new(());
             let weak_probe = Rc::downgrade(&probe);
             let calls = Rc::new(Cell::new(0usize));
-            let captured_finish: Rc<RefCell<Option<Finish>>> = Rc::default();
-            let (lw, c, cf) = (list.downgrade(), Rc::clone(&calls), Rc::clone(&captured_finish));
-            super::on_reach_bottom_soon(&sw, move |finish| {
+            let pending = Rc::new(RefCell::new(None));
+            let (lw, count, captured) = (list.downgrade(), Rc::clone(&calls), Rc::clone(&pending));
+            PageLoader::new(&sw).connect(|| false, move |loader| {
                 let _ = Rc::strong_count(&probe);
-                c.set(c.get() + 1);
+                count.set(count.get() + 1);
                 if lw.upgrade().is_none() {
-                    return finish(false);
+                    return loader.finish(false);
                 }
-                *cf.borrow_mut() = Some(finish);
+                *captured.borrow_mut() = Some(loader);
             });
             let ctx = glib::MainContext::default();
             while ctx.iteration(false) {}
             assert_eq!(calls.get(), 1);
-            let finish = captured_finish.borrow_mut().take().expect("initial fetch captured finish");
+            let loader = pending.borrow_mut().take().expect("initial fetch started");
             drop(list);
             assert!(weak_list.upgrade().is_some(), "tracklist dropped while scrolled window is alive");
             drop(sw);
-            assert!(weak_list.upgrade().is_none(), "tracklist leaked through on_reach_bottom_soon");
+            assert!(weak_list.upgrade().is_none(), "tracklist leaked through the scroll handler");
             assert!(weak_probe.upgrade().is_none(), "scroll handler leaked while retry callback is pending");
-            finish(true);
+            loader.finish(true);
             while ctx.iteration(false) {}
             assert_eq!(calls.get(), 1, "closed page retried after finish(true)");
         });
+    }
+
+    #[test]
+    fn retry_resumes_at_the_rejected_cursor_and_rearms_scrolling() {
+        use adw::prelude::*;
+        use crate::api::openapi::{LinksMeta, Relationships};
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+
+        crate::ui::components::tracklist::run_gtk_test(|| {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let count = Arc::clone(&calls);
+            let paginator = super::Paginator::new(
+                Box::new(move |cursor| {
+                    let step = count.fetch_add(1, Ordering::SeqCst);
+                    assert_eq!(cursor, ["", "next", "next", "next", "last"][step]);
+                    let mut page = Relationships::default();
+                    let next = ["next", "next", "next", "last", ""][step];
+                    page.links.meta = Some(LinksMeta { next_cursor: Some(next.into()) });
+                    Ok(page)
+                }),
+                Box::new(|_| vec![super::Track::default()]),
+            );
+            let context = glib::MainContext::default();
+            let super::TrackPage { page, list, scroll } = context
+                .block_on(super::paginated_tracklist_page(crate::service::shared(paginator), vec![super::Col::duration()], 0, None, None))
+                .expect("opens");
+            let retry = page.last_child().and_then(|child| child.downcast::<adw::Banner>().ok()).expect("missing retry banner");
+            wait(|| retry.is_revealed());
+            scroll.vadjustment().emit_by_name::<()>("changed", &[]);
+            while context.iteration(false) {}
+            assert_eq!(calls.load(Ordering::SeqCst), 3);
+            assert_eq!(list.len(), 1);
+            retry.emit_by_name::<()>("button-clicked", &[]);
+            wait(|| list.len() == 3);
+            assert_eq!(calls.load(Ordering::SeqCst), 5);
+            assert!(!retry.is_revealed());
+        });
+    }
+
+    pub(super) fn wait(done: impl Fn() -> bool) {
+        use std::time::{Duration, Instant};
+        let (ctx, start) = (glib::MainContext::default(), Instant::now());
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(10), "it never happens");
+            if !ctx.iteration(false) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
     }
 
     #[test]
@@ -380,13 +463,13 @@ mod pagination_tests {
                 Box::new(|_| vec![super::Track::default()]),
             );
             let ctx = glib::MainContext::default();
-            let (sw, list) = ctx
+            let super::TrackPage { page, list, .. } = ctx
                 .block_on(super::paginated_tracklist_page(crate::service::shared(paginator), vec![super::Col::duration()], 0, None, None))
                 .expect("paginated tracklist page");
             let weak_list = list.downgrade();
             drop(list);
             assert!(weak_list.upgrade().is_some(), "tracklist dropped while scrolled window is alive");
-            drop(sw);
+            drop(page);
             assert!(weak_list.upgrade().is_none(), "paginated tracklist leaked after closing");
         });
     }
@@ -402,13 +485,20 @@ fn card_place(card: &gtk::Button) -> gtk::CenterBox {
 
 /// Port of `NewPaginatedMediaCardPage`.
 async fn paginated_media_card_page<T: Clone + Send + 'static>(p: Paginator<T>, factory: fn(&T) -> gtk::Button) -> anyhow::Result<gtk::Widget> {
-    Ok(paginated_media_cards(p, factory).await?.0.upcast())
+    Ok(paginated_media_cards(p, factory).await?.0)
 }
 
 /// The card page and the box of its cards.
-async fn paginated_media_cards<T: Clone + Send + 'static>(p: Paginator<T>, factory: fn(&T) -> gtk::Button) -> anyhow::Result<(gtk::ScrolledWindow, adw::WrapBox)> {
-    let p = service::shared(p);
-    let first = service::next_page(&p).await?;
+async fn paginated_media_cards<T: Clone + Send + 'static>(p: Paginator<T>, factory: fn(&T) -> gtk::Button) -> anyhow::Result<(gtk::Widget, adw::WrapBox)> {
+    let pages = Arc::new(std::sync::Mutex::new(p.into_stream()));
+    let next_page = move || {
+        let pages = Arc::clone(&pages);
+        api::run(move || {
+            let mut pages = pages.lock().unwrap_or_else(PoisonError::into_inner);
+            retry_cursor(|| pages.next_page())
+        })
+    };
+    let first = next_page().await?.unwrap_or_default();
     let list = adw::WrapBox::new().vmargin(20).hmargin(40).valign(gtk::Align::Start);
     list.set_justify(adw::JustifyMode::Fill);
     list.set_justify_last_line(true);
@@ -418,7 +508,7 @@ async fn paginated_media_cards<T: Clone + Send + 'static>(p: Paginator<T>, facto
         }
     };
     // Later pages are appended a few cards per main-loop iteration to avoid jank.
-    let add_batched = move |list: &adw::WrapBox, items: Vec<T>, finish: Rc<dyn Fn(bool)>| {
+    let add_batched = move |list: &adw::WrapBox, items: Vec<T>, loader: Rc<PageLoader>| {
         const BATCH: usize = 12;
         let lw = list.downgrade();
         let mut rest = items.into_iter();
@@ -430,7 +520,7 @@ async fn paginated_media_cards<T: Clone + Send + 'static>(p: Paginator<T>, facto
                     glib::ControlFlow::Continue
                 }
                 upgraded => {
-                    finish(upgraded.is_some());
+                    loader.finish(upgraded.is_some());
                     glib::ControlFlow::Break
                 }
             }
@@ -439,31 +529,25 @@ async fn paginated_media_cards<T: Clone + Send + 'static>(p: Paginator<T>, facto
     add(&list, &first);
     let sw = scrolled(&comp::main_content(&list));
     let lw = list.downgrade();
-    on_reach_bottom_soon(&sw, move |finish| {
-        let p: SharedPaginator<T> = std::sync::Arc::clone(&p);
+    let loader = PageLoader::new(&sw);
+    loader.connect(|| false, move |loader| {
+        let pending = next_page();
         let lw = lw.clone();
         glib::spawn_future_local(async move {
-            if p.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_consumed() {
-                log::debug!("No more items to fetch");
-                return finish(false);
-            }
-            match service::next_page(&p).await {
-                Ok(items) => match lw.upgrade() {
-                    Some(l) => add_batched(&l, items, finish),
-                    None => finish(false),
+            match pending.await {
+                Ok(None) => loader.finish(false),
+                Ok(Some(items)) => match lw.upgrade() {
+                    Some(l) => add_batched(&l, items, loader),
+                    None => loader.finish(false),
                 },
                 Err(e) => {
                     log::error!("loading next page failed error={e:#}");
-                    if lw.upgrade().is_some() {
-                        retry_later(finish);
-                    } else {
-                        finish(false);
-                    }
+                    loader.failed(&e);
                 }
             }
         });
     });
-    Ok((sw, list))
+    Ok((loader.page(&sw), list))
 }
 
 /// Port of `NewPaginatedTracklistPage`. Returns the scrolled window and the list.
@@ -513,7 +597,7 @@ fn rows_after(tracks: &[Track], skip: usize) -> Vec<Track> {
 fn next_queue_batch<T: Clone, R>(p: &mut Paginator<T>, rows: impl Fn(&[T], usize) -> Vec<R>, queued: usize) -> CoreResult<(Vec<R>, bool)> {
     let mut pending = rows(p.items(), queued);
     if pending.is_empty() && !p.is_consumed() {
-        p.next_page()?;
+        retry_cursor(|| p.next_page())?;
         pending = rows(p.items(), queued);
     }
     Ok((pending, !p.is_consumed()))
@@ -606,7 +690,13 @@ fn page_feeder<T: Clone + Send + 'static>(
     })
 }
 
-async fn paginated_tracklist_page(p: SharedPaginator<Track>, columns: Vec<Col>, margin: i32, cache: Option<cache::Job>, source: Option<PlaybackSource>) -> anyhow::Result<(gtk::ScrolledWindow, TrackList)> {
+struct TrackPage {
+    page: gtk::Widget,
+    scroll: gtk::ScrolledWindow,
+    list: TrackList,
+}
+
+async fn paginated_tracklist_page(p: SharedPaginator<Track>, columns: Vec<Col>, margin: i32, cache: Option<cache::Job>, source: Option<PlaybackSource>) -> anyhow::Result<TrackPage> {
     let key = cache.as_ref().map(cache::Job::key);
     if let (Some(job), Some(cached)) = (cache, key.as_deref().and_then(cache::get)) {
         let list = TrackList::new(columns);
@@ -618,7 +708,7 @@ async fn paginated_tracklist_page(p: SharedPaginator<Track>, columns: Vec<Col>, 
         }
         let sw = tracklist_scroller(&list, margin);
         revalidate(job, cached, &list);
-        return Ok((sw, list));
+        return Ok(TrackPage { page: sw.clone().upcast(), scroll: sw, list });
     }
     let generation_at_start = key.as_deref().map(cache::generation);
     let first = {
@@ -634,18 +724,19 @@ async fn paginated_tracklist_page(p: SharedPaginator<Track>, columns: Vec<Col>, 
     }
     let sw = tracklist_scroller(&list, margin);
     let lw = list.downgrade();
-    on_reach_bottom_soon(&sw, move |finish| {
+    let loader = PageLoader::new(&sw);
+    loader.connect(|| false, move |loader| {
         let (p, lw, key) = (std::sync::Arc::clone(&p), lw.clone(), key.clone());
         glib::spawn_future_local(async move {
             let Some(start) = lw.upgrade().map(|l| l.len()) else {
-                return finish(false);
+                return loader.finish(false);
             };
             let has_cache = key.is_some();
             let fg = cache::Foreground::begin();
             let page = api::run(move || {
                 let mut paginator = p.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 if !paginator.is_consumed() {
-                    paginator.next_page()?;
+                    retry_cursor(|| paginator.next_page())?;
                 }
                 let more = !paginator.is_consumed();
                 let rows = paginator.items().get(start..).unwrap_or_default().to_vec();
@@ -659,23 +750,19 @@ async fn paginated_tracklist_page(p: SharedPaginator<Track>, columns: Vec<Col>, 
                         cache::put(k, g, tracks);
                     }
                     let Some(l) = lw.upgrade() else {
-                        return finish(false);
+                        return loader.finish(false);
                     };
                     append_loaded_tracks(&l, start, &rows);
-                    finish(more);
+                    loader.finish(more);
                 }
                 Err(e) => {
                     log::error!("loading next page failed error={e:#}");
-                    if lw.upgrade().is_some() {
-                        retry_later(finish);
-                    } else {
-                        finish(false);
-                    }
+                    loader.failed(&e);
                 }
             }
         });
     });
-    Ok((sw, list))
+    Ok(TrackPage { page: loader.page(&sw), scroll: sw, list })
 }
 
 fn tracklist_scroller(list: &TrackList, margin: i32) -> gtk::ScrolledWindow {
@@ -760,7 +847,7 @@ async fn album(id: String) -> Response {
         Ok(a) => a,
         Err(e) => return Response::from_error(tr("Album"), e),
     };
-    let (page, list) = match tracklist.await.unwrap_or_else(|e| Err(anyhow::anyhow!("{e}"))) {
+    let TrackPage { page, list, .. } = match tracklist.await.unwrap_or_else(|e| Err(anyhow::anyhow!("{e}"))) {
         Ok(r) => r,
         Err(e) => return Response::from_error(a.info.title.clone(), e),
     };
@@ -784,7 +871,7 @@ async fn album(id: String) -> Response {
     .hmargin(40);
     page.set_vexpand(true);
     page.set_margin_top(20);
-    Response::new(a.info.title.clone(), vstack(&[&comp::main_content(&header), page.upcast_ref()]))
+    Response::new(a.info.title.clone(), vstack(&[&comp::main_content(&header), &page]))
 }
 
 /// The tracks of a playlist in `order`, and their pages.
@@ -793,12 +880,12 @@ async fn playlist_tracks(id: String, order: Option<Order<TrackSort>>, reorder: R
     let mut columns = std_columns();
     columns.insert(0, reorder.handle_column());
     let job = order.is_none().then(|| cache::Job::Playlist(id.clone()));
-    let (page, list) = paginated_tracklist_page(Arc::clone(&pages), columns, 30, job, None).await?;
-    comp::sidebar::queue::scroll_while_dragging(&page);
+    let TrackPage { page, scroll, list } = paginated_tracklist_page(Arc::clone(&pages), columns, 30, job, None).await?;
+    comp::sidebar::queue::scroll_while_dragging(&scroll);
     if order.is_some() {
         play_whole_list_on_click(&list, Some(Arc::clone(&pages)), move || PlaybackSource::Playlist(info.get().cloned().unwrap_or_default()));
     } else {
-        play_playlist_on_click(&list, &page, id, &reorder);
+        play_playlist_on_click(&list, &scroll, id, &reorder);
         let shown = list.downgrade();
         list.widget().connect_map(move |_| {
             if let Some(list) = shown.upgrade() {
@@ -808,7 +895,7 @@ async fn playlist_tracks(id: String, order: Option<Order<TrackSort>>, reorder: R
     }
     page.set_vexpand(true);
     page.set_margin_top(20);
-    Ok((page.upcast(), pages))
+    Ok((page, pages))
 }
 
 fn play_playlist_on_click(list: &TrackList, page: &gtk::ScrolledWindow, id: String, reorder: &Rc<Reorder>) {
@@ -1218,7 +1305,7 @@ async fn search_playlists(q: String) -> Response {
 }
 async fn search_tracks(q: String) -> Response {
     match paginated_tracklist_page(service::shared(service::search_tracks(SearchTarget::ResultId(&q))), std_columns(), 40, None, Some(PlaybackSource::List { title: tr("Search"), route: search_route(&q, "tracks") })).await {
-        Ok((v, _)) => Response::new(tr("Search"), v),
+        Ok(view) => Response::new(tr("Search"), view.page),
         Err(e) => Response::from_error(tr("Search"), e),
     }
 }
@@ -1346,7 +1433,7 @@ async fn playlist_cards(order: Option<Order<PlaylistSort>>) -> anyhow::Result<(g
             }
         });
     }
-    Ok((page.upcast(), ()))
+    Ok((page, ()))
 }
 
 async fn my_playlists() -> Response {

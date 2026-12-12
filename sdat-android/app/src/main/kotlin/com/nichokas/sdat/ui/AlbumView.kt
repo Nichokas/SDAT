@@ -34,11 +34,11 @@ import com.nichokas.sdat.core.year
 import com.nichokas.sdat.ui.kit.MenuAction
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -60,8 +60,11 @@ private const val PLAYLIST_DEADLINE_MS = 12_000L
 private const val PLAYLIST_CAP = 5000
 
 /** Runs [op], turning a timeout or a failure into a message; a hung request can't keep a page on its skeleton. */
-private suspend fun <T : Any> loadWithin(ms: Long, op: suspend () -> T): PageLoad<T> = try {
-    withTimeoutOrNull(ms) { op() }?.let { PageLoad.Ready(it) } ?: PageLoad.Failed(TIMED_OUT)
+private suspend fun <T : Any> loadWithin(ms: Long, op: suspend () -> T): PageLoad<T> =
+    withTimeoutOrNull(ms) { loadResult(op) } ?: PageLoad.Failed(TIMED_OUT)
+
+private suspend fun <T : Any> loadResult(op: suspend () -> T): PageLoad<T> = try {
+    PageLoad.Ready(op())
 } catch (e: CancellationException) {
     throw e
 } catch (e: Exception) {
@@ -156,6 +159,7 @@ internal class PlaylistModel(
     private val moves = songMoves.getOrPut(id) { Mutex() }
     private var job: Job? = null
     private var pager: TrackPager? = null
+    private var firstPage: Deferred<PageLoad<List<Track>>>? = null
     private var tracksFetched = 0
     private var closed = false
 
@@ -184,23 +188,37 @@ internal class PlaylistModel(
         // Kept out of the job: the ownership lookup has no deadline and must not hold off a Retry.
         scope.launch { loadOwn() }
         job = scope.launch {
-            val currentPager = openPager()
+            val currentPager = pager ?: openPager()
             if (currentPager == null) {
                 state = PageLoad.Failed(TIMED_OUT)
                 return@launch
             }
-            when (val first = loadPlaylist(header, currentPager)) {
+            val read = firstPage ?: scope.async { loadResult { currentPager.nextPage().orEmpty() } }.also { firstPage = it }
+            val first = async { withTimeoutOrNull(PLAYLIST_DEADLINE_MS) { read.await() } }
+            val playlist = when (val result = loadWithin(PLAYLIST_DEADLINE_MS) { header() }) {
+                is PageLoad.Ready -> result.value
+                is PageLoad.Failed -> {
+                    first.cancel()
+                    closePager()
+                    state = result
+                    return@launch
+                }
+                PageLoad.Loading -> return@launch
+            }
+            val songs = first.await()
+            if (songs == null) {
+                state = PageLoad.Failed(TIMED_OUT)
+                return@launch
+            }
+            firstPage = null
+            when (songs) {
                 is PageLoad.Ready -> {
-                    val (header, songs) = first.value
-                    mover.songs = PlaylistSongs(songs)
-                    tracksFetched = songs.size
-                    state = PageLoad.Ready(PlaylistPage(header))
+                    mover.songs = PlaylistSongs(songs.value)
+                    tracksFetched = songs.value.size
+                    state = PageLoad.Ready(PlaylistPage(playlist))
                     loadMore()
                 }
-                is PageLoad.Failed -> {
-                    state = first
-                    closePager()
-                }
+                is PageLoad.Failed -> state = songs
                 PageLoad.Loading -> closePager()
             }
         }
@@ -280,6 +298,8 @@ internal class PlaylistModel(
     }
 
     private fun closePager() {
+        firstPage?.cancel()
+        firstPage = null
         pager?.close()
         pager = null
     }
@@ -355,21 +375,3 @@ fun PlaylistView(id: String) {
 }
 
 private fun <T> PageLoad<T>.mapReady(f: (T) -> T): PageLoad<T> = if (this is PageLoad.Ready) PageLoad.Ready(f(value)) else this
-
-/** The header and the first songs. */
-private suspend fun loadPlaylist(header: suspend () -> Playlist, pager: TrackPager): PageLoad<Pair<Playlist, List<Track>>> = coroutineScope {
-    val first = async { loadWithin(PLAYLIST_DEADLINE_MS) { pager.nextPage().orEmpty() } }
-    val playlist = when (val result = loadWithin(PLAYLIST_DEADLINE_MS) { header() }) {
-        is PageLoad.Ready -> result.value
-        is PageLoad.Failed -> {
-            first.cancel()
-            return@coroutineScope result
-        }
-        PageLoad.Loading -> return@coroutineScope PageLoad.Loading
-    }
-    when (val result = first.await()) {
-        is PageLoad.Ready -> PageLoad.Ready(playlist to result.value)
-        is PageLoad.Failed -> result
-        PageLoad.Loading -> PageLoad.Loading
-    }
-}

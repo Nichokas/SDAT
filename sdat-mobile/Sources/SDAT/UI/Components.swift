@@ -209,8 +209,12 @@ struct TrackMenu: View {
         Button("Start Radio", systemImage: "dot.radiowaves.left.and.right") {
             if Live.shared.guestRefuses() { return }
             Task {
-                if let pager = try? await trackRadio(trackId: track.id), let list = try? await pager.nextPage() {
-                    player.play([track] + list, from: "\(track.title) Radio")
+                guard let pager = try? await trackRadio(trackId: track.id) else { return }
+                while !Task.isCancelled, let page = try? await pager.nextPage() {
+                    let songs = page.filter(\.streamable)
+                    if songs.isEmpty { continue }
+                    player.play([track] + songs, from: "\(track.title) Radio")
+                    return
                 }
             }
         }
