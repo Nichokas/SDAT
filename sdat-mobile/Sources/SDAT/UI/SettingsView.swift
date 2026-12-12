@@ -42,18 +42,18 @@ struct SettingsView: View {
             }
 
             Section {
-                qualityRow("Streaming quality", selection: Binding(
-                    get: { prefs.streamingQuality },
-                    set: { prefs.streamingQuality = $0; player.reloadQuality() }
-                ))
-                Toggle(isOn: Binding(
-                    get: { prefs.dolbyAtmos && !prefs.bitPerfect },
-                    set: { prefs.dolbyAtmos = $0; player.reloadQuality() }
-                )) {
-                    Text("Dolby Atmos")
-                    Text(prefs.bitPerfect ? "Off while bit-perfect is on." : "Play the Atmos mix of tracks that have one.")
+                HStack {
+                    Text("Streaming quality")
+                    Spacer()
+                    QualityMenu {
+                        HStack(spacing: 4) {
+                            QualityLogo(delivery: .stereo(prefs.streamingQuality), height: 15)
+                            if prefs.streamRequest.atmos { QualityLogo(delivery: .atmos, height: 15) }
+                            Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                        }
+                        .foregroundStyle(.secondary)
+                    }
                 }
-                .disabled(prefs.bitPerfect)
                 Toggle("Preload next tracks", isOn: $prefs.preloadNext)
                 Toggle("Autoplay similar music", isOn: $prefs.autoplay)
                 Picker("Normalize volume", selection: Binding(
@@ -156,20 +156,6 @@ struct SettingsView: View {
         } message: { Text("Downloads stay.") }
         .confirmationDialog("Log out of TIDAL?", isPresented: $confirmLogout, titleVisibility: .visible) {
             Button("Log out", role: .destructive) { session.logOut() }
-        }
-    }
-
-    private func qualityRow(_ title: String, selection: Binding<Quality>) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            QualityMenu(selection: selection) {
-                HStack(spacing: 4) {
-                    QualityLogo(quality: selection.wrappedValue, height: 15)
-                    Image(systemName: "chevron.up.chevron.down").font(.caption2)
-                }
-                .foregroundStyle(.secondary)
-            }
         }
     }
 
