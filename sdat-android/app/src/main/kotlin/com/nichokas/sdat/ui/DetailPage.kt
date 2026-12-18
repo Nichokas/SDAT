@@ -75,6 +75,7 @@ fun DetailPage(
     subtitle: String,
     subtitleRoute: Route?,
     cover: String?,
+    coverVideo: String? = null,
     mosaic: List<String>,
     tracks: List<Track>,
     loadingMore: Boolean,
@@ -136,7 +137,7 @@ fun DetailPage(
     ) {
         item(key = "header") {
             Column(Modifier.fillMaxWidth().padding(horizontal = ListGutter, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Artwork(cover, mosaic)
+                Artwork(cover, coverVideo, mosaic)
                 Text(title, style = SdatType.title2.copy(fontSize = 24.sp, lineHeight = 30.sp), fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 20.dp))
                 if (subtitleRoute != null) {
                     Text(
@@ -186,7 +187,7 @@ fun DetailPage(
 
 /** Up to 220 dp wide; a 2x2 grid when the playlist has four distinct album covers. */
 @Composable
-private fun Artwork(cover: String?, mosaic: List<String>) {
+private fun Artwork(cover: String?, video: String?, mosaic: List<String>) {
     BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         val side = min(maxWidth, 220.dp)
         val shape = RoundedCornerShape(24.dp)
@@ -198,7 +199,7 @@ private fun Artwork(cover: String?, mosaic: List<String>) {
                     }
                 }
             } else {
-                Cover(cover, side, radius = 24.dp)
+                Cover(cover, side, radius = 24.dp, video = video)
             }
         }
     }

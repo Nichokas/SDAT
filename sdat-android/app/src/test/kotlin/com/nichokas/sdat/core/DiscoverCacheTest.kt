@@ -15,7 +15,7 @@ class DiscoverCacheTest {
     private val full = Track(
         id = "1", title = "Song", version = "(Remastered)", durationSecs = 4_000_000_000u, explicit = true, streamable = false,
         artists = listOf(ArtistRef("a1", "First", null), ArtistRef("a2", "Second", null)),
-        album = AlbumRef("al", "Album", "https://c/80x80.jpg", "https://c/1280x1280.jpg"), bpm = 121.5,
+        album = AlbumRef("al", "Album", "https://c/80x80.jpg", "https://c/1280x1280.jpg", "https://v/1080x1080.mp4"), bpm = 121.5,
     )
     private val bare = Track(
         id = "2", title = "Bare", version = "", durationSecs = 0u, explicit = false, streamable = true,

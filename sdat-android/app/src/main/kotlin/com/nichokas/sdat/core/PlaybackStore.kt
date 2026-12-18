@@ -67,16 +67,16 @@ class PlaybackStore(private val dir: File) {
      * both files. */
     fun load(): Pair<SavedState<Track>, SavedQueue<Track>?>? {
         val state = read(stateFile) {
-            SavedState(readInt(), readTrack(), readOptional(this::readInt), readDouble(), Repeat.valueOf(readUTF()), readBoolean())
+            SavedState(readInt(), readTrack(it), readOptional(this::readInt), readDouble(), Repeat.valueOf(readUTF()), readBoolean())
         } ?: return null.also { clear() }
-        val queue = read(queueFile) {
+        val queue = read(queueFile) { format ->
             val id = readInt()
             val offset = readInt()
-            val original = readTracks()
+            val original = readTracks(format)
             val order = buildList { repeat(readCount()) { add(readInt()) } }
             // The window's tracks, each played once.
             require(order.sorted() == original.indices.toList())
-            SavedQueue(id, offset, original, order, readTracks(), readBoolean(), readOptional(this::readUTF))
+            SavedQueue(id, offset, original, order, readTracks(format), readBoolean(), readOptional(this::readUTF))
         }
         return state to queue?.takeIf { it.id == state.queueId }
     }
@@ -96,8 +96,9 @@ class PlaybackStore(private val dir: File) {
         return ok
     }
 
-    private fun <R> read(file: File, body: DataInputStream.() -> R): R? = try {
-        DataInputStream(file.inputStream().buffered()).use { if (it.readInt() == FORMAT) it.body() else null }
+    /** [body] gets the file's format, which may be an older one it can still read. */
+    private fun <R> read(file: File, body: DataInputStream.(format: Int) -> R): R? = try {
+        DataInputStream(file.inputStream().buffered()).use { s -> s.readInt().takeIf { it in OLDEST..FORMAT }?.let { s.body(it) } }
     } catch (_: IOException) {
         null
     } catch (_: IllegalArgumentException) {
@@ -105,7 +106,9 @@ class PlaybackStore(private val dir: File) {
     }
 
     private companion object {
-        const val FORMAT = 2
+        /** 3 added the album's cover video. */
+        const val FORMAT = 3
+        const val OLDEST = 2
     }
 }
 
@@ -126,7 +129,7 @@ private fun DataInputStream.readCount() = readInt().also { require(it in 0..MAX_
 
 private const val MAX_COUNT = 100_000
 
-private fun DataInputStream.readTracks(): List<Track> = buildList { repeat(readCount()) { add(readTrack()) } }
+private fun DataInputStream.readTracks(format: Int): List<Track> = buildList { repeat(readCount()) { add(readTrack(format)) } }
 
 private fun DataOutputStream.writeTrack(t: Track) {
     writeUTF(t.id)
@@ -146,11 +149,12 @@ private fun DataOutputStream.writeTrack(t: Track) {
         writeUTF(it.title)
         writeOptional(it.coverUrl, this::writeUTF)
         writeOptional(it.coverUrlLarge, this::writeUTF)
+        writeOptional(it.coverVideoUrl, this::writeUTF)
     }
     writeOptional(t.bpm, this::writeDouble)
 }
 
-private fun DataInputStream.readTrack() = Track(
+private fun DataInputStream.readTrack(format: Int) = Track(
     id = readUTF(),
     title = readUTF(),
     version = readUTF(),
@@ -158,6 +162,8 @@ private fun DataInputStream.readTrack() = Track(
     explicit = readBoolean(),
     streamable = readBoolean(),
     artists = buildList { repeat(readCount()) { add(ArtistRef(readUTF(), readUTF(), readOptional(this@readTrack::readUTF))) } },
-    album = readOptional { AlbumRef(readUTF(), readUTF(), readOptional(this::readUTF), readOptional(this::readUTF)) },
+    album = readOptional {
+        AlbumRef(readUTF(), readUTF(), readOptional(this::readUTF), readOptional(this::readUTF), if (format >= 3) readOptional(this::readUTF) else null)
+    },
     bpm = readOptional(this::readDouble),
 )

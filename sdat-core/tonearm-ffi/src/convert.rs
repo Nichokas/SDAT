@@ -8,6 +8,8 @@ const SMALL: i32 = 320;
 const LARGE: i32 = 1280;
 /// Largest artist picture TIDAL serves (artists: 160/320/480/750; 1280 is 403).
 const ARTIST_LARGE: i32 = 750;
+/// Animated album covers: sharp on a phone-wide cover, at about half the bytes of the 1280 file.
+const VIDEO: i32 = 1080;
 
 fn opt(s: String) -> Option<String> {
     (!s.is_empty()).then_some(s)
@@ -80,11 +82,20 @@ pub struct AlbumRef {
     pub title: String,
     pub cover_url: Option<String>,
     pub cover_url_large: Option<String>,
+    /// Looping, silent MP4 that some albums have in place of a still cover.
+    #[uniffi(default = None)]
+    pub cover_video_url: Option<String>,
 }
 
 impl From<&model::AlbumInfo> for AlbumRef {
     fn from(a: &model::AlbumInfo) -> Self {
-        AlbumRef { id: a.id.clone(), title: a.title.clone(), cover_url: opt(a.cover(SMALL).static_), cover_url_large: opt(a.cover(LARGE).static_) }
+        AlbumRef {
+            id: a.id.clone(),
+            title: a.title.clone(),
+            cover_url: opt(a.cover(SMALL).static_),
+            cover_url_large: opt(a.cover(LARGE).static_),
+            cover_video_url: opt(a.cover(VIDEO).animated),
+        }
     }
 }
 
@@ -161,6 +172,7 @@ pub struct Album {
     pub artists: Vec<ArtistRef>,
     pub cover_url: Option<String>,
     pub cover_url_large: Option<String>,
+    pub cover_video_url: Option<String>,
     /// `YYYY-MM-DD`.
     pub release_date: Option<String>,
     pub track_count: u32,
@@ -175,6 +187,7 @@ impl From<&model::Album> for Album {
             artists: a.artists.iter().map(ArtistRef::from).collect(),
             cover_url: opt(a.info.cover(SMALL).static_),
             cover_url_large: opt(a.info.cover(LARGE).static_),
+            cover_video_url: opt(a.info.cover(VIDEO).animated),
             release_date: a.info.released_at.map(|d| d.to_string()),
             track_count: u32::try_from(a.count).unwrap_or(0),
             duration_secs: u32::try_from(a.info.duration.as_secs()).unwrap_or(u32::MAX),

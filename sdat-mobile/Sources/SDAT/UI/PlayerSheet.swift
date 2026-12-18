@@ -52,7 +52,8 @@ private struct NowPlayingPage: View {
         VStack(spacing: 0) {
             Spacer(minLength: 0)
             ZStack {
-                Cover(url: player.current?.album?.coverUrlLarge ?? player.current?.album?.coverUrl, radius: 16)
+                Cover(url: player.current?.album?.coverUrlLarge ?? player.current?.album?.coverUrl,
+                      video: player.current?.album?.coverVideoUrl, radius: 16)
                     .shadow(color: .black.opacity(0.45), radius: 28, y: 14)
                     .id(player.current?.id)
                     .transition(slide)

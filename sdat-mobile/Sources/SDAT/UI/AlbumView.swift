@@ -17,6 +17,7 @@ struct AlbumView: View {
                     subtitle: [d.album.artistLine, d.album.releaseDate.map { String($0.prefix(4)) }].compactMap { $0 }.joined(separator: " · "),
                     subtitleRoute: d.album.artists.first.map { Route.artist($0.id) },
                     cover: d.album.coverUrlLarge ?? d.album.coverUrl,
+                    coverVideo: d.album.coverVideoUrl,
                     mosaic: [],
                     tracks: d.tracks,
                     loadingMore: false,
@@ -271,6 +272,7 @@ struct DetailPage: View {
     let subtitle: String
     let subtitleRoute: Route?
     let cover: String?
+    var coverVideo: String? = nil
     let mosaic: [String]
     let tracks: [Track]
     let loadingMore: Bool
@@ -388,7 +390,7 @@ struct DetailPage: View {
             }
             .clipShape(.rect(cornerRadius: 14))
         } else {
-            Cover(url: cover, radius: 14)
+            Cover(url: cover, video: coverVideo, radius: 14)
         }
     }
 

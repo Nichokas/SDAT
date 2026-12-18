@@ -133,7 +133,7 @@ object CoverUrl {
 
 /** Square cover sized for its frame. */
 @Composable
-fun Cover(url: String?, size: Dp, modifier: Modifier = Modifier, radius: Dp = 8.dp, circle: Boolean = false) {
+fun Cover(url: String?, size: Dp, modifier: Modifier = Modifier, radius: Dp = 8.dp, circle: Boolean = false, video: String? = null) {
     val px = with(LocalDensity.current) { size.roundToPx() }
     val kind = if (circle) CoverUrl.Kind.Artist else CoverUrl.Kind.Album
     Box(
@@ -168,6 +168,8 @@ fun Cover(url: String?, size: Dp, modifier: Modifier = Modifier, radius: Dp = 8.
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
+            // An animated cover plays over the still one, unless animations are off (Android's reduce motion).
+            if (video != null && animate) LoopingVideo(video, Modifier.fillMaxSize())
         }
     }
 }

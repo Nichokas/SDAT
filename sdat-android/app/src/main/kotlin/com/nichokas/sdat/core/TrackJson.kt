@@ -21,6 +21,7 @@ object TrackJson {
         .put("cover", t.album?.coverUrl)
         .put("coverLarge", t.album?.coverUrlLarge)
         .put("bpm", t.bpm)
+        .put("coverVideo", t.album?.coverVideoUrl)
 
     /** Throws on a malformed object. */
     fun decode(o: JSONObject): Track {
@@ -36,7 +37,7 @@ object TrackJson {
                 val a = artists.getJSONArray(it)
                 ArtistRef(a.getString(0), a.optString(1), null)
             },
-            album = o.string("albumId")?.let { AlbumRef(it, o.string("albumTitle") ?: "", o.string("cover"), o.string("coverLarge")) },
+            album = o.string("albumId")?.let { AlbumRef(it, o.string("albumTitle") ?: "", o.string("cover"), o.string("coverLarge"), o.string("coverVideo")) },
             bpm = if (o.isNull("bpm")) null else o.getDouble("bpm"),
         )
     }

@@ -5589,6 +5589,7 @@ public struct Album: Equatable, Hashable {
     public var artists: [ArtistRef]
     public var coverUrl: String?
     public var coverUrlLarge: String?
+    public var coverVideoUrl: String?
     /**
      * `YYYY-MM-DD`.
      */
@@ -5598,7 +5599,7 @@ public struct Album: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, title: String, artists: [ArtistRef], coverUrl: String?, coverUrlLarge: String?, 
+    public init(id: String, title: String, artists: [ArtistRef], coverUrl: String?, coverUrlLarge: String?, coverVideoUrl: String?, 
         /**
          * `YYYY-MM-DD`.
          */releaseDate: String?, trackCount: UInt32, durationSecs: UInt32) {
@@ -5607,6 +5608,7 @@ public struct Album: Equatable, Hashable {
         self.artists = artists
         self.coverUrl = coverUrl
         self.coverUrlLarge = coverUrlLarge
+        self.coverVideoUrl = coverVideoUrl
         self.releaseDate = releaseDate
         self.trackCount = trackCount
         self.durationSecs = durationSecs
@@ -5633,6 +5635,7 @@ public struct FfiConverterTypeAlbum: FfiConverterRustBuffer {
                 artists: FfiConverterSequenceTypeArtistRef.read(from: &buf), 
                 coverUrl: FfiConverterOptionString.read(from: &buf), 
                 coverUrlLarge: FfiConverterOptionString.read(from: &buf), 
+                coverVideoUrl: FfiConverterOptionString.read(from: &buf), 
                 releaseDate: FfiConverterOptionString.read(from: &buf), 
                 trackCount: FfiConverterUInt32.read(from: &buf), 
                 durationSecs: FfiConverterUInt32.read(from: &buf)
@@ -5645,6 +5648,7 @@ public struct FfiConverterTypeAlbum: FfiConverterRustBuffer {
         FfiConverterSequenceTypeArtistRef.write(value.artists, into: &buf)
         FfiConverterOptionString.write(value.coverUrl, into: &buf)
         FfiConverterOptionString.write(value.coverUrlLarge, into: &buf)
+        FfiConverterOptionString.write(value.coverVideoUrl, into: &buf)
         FfiConverterOptionString.write(value.releaseDate, into: &buf)
         FfiConverterUInt32.write(value.trackCount, into: &buf)
         FfiConverterUInt32.write(value.durationSecs, into: &buf)
@@ -5783,14 +5787,22 @@ public struct AlbumRef: Equatable, Hashable {
     public var title: String
     public var coverUrl: String?
     public var coverUrlLarge: String?
+    /**
+     * Looping, silent MP4 that some albums have in place of a still cover.
+     */
+    public var coverVideoUrl: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, title: String, coverUrl: String?, coverUrlLarge: String?) {
+    public init(id: String, title: String, coverUrl: String?, coverUrlLarge: String?, 
+        /**
+         * Looping, silent MP4 that some albums have in place of a still cover.
+         */coverVideoUrl: String? = nil) {
         self.id = id
         self.title = title
         self.coverUrl = coverUrl
         self.coverUrlLarge = coverUrlLarge
+        self.coverVideoUrl = coverVideoUrl
     }
 
     
@@ -5812,7 +5824,8 @@ public struct FfiConverterTypeAlbumRef: FfiConverterRustBuffer {
                 id: FfiConverterString.read(from: &buf), 
                 title: FfiConverterString.read(from: &buf), 
                 coverUrl: FfiConverterOptionString.read(from: &buf), 
-                coverUrlLarge: FfiConverterOptionString.read(from: &buf)
+                coverUrlLarge: FfiConverterOptionString.read(from: &buf), 
+                coverVideoUrl: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -5821,6 +5834,7 @@ public struct FfiConverterTypeAlbumRef: FfiConverterRustBuffer {
         FfiConverterString.write(value.title, into: &buf)
         FfiConverterOptionString.write(value.coverUrl, into: &buf)
         FfiConverterOptionString.write(value.coverUrlLarge, into: &buf)
+        FfiConverterOptionString.write(value.coverVideoUrl, into: &buf)
     }
 }
 
