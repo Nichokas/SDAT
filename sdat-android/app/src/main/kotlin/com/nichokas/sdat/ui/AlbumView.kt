@@ -115,6 +115,7 @@ fun AlbumView(id: String) {
             subtitle = joinDot(a.artistLine, year(a.releaseDate)),
             subtitleRoute = a.artists.firstOrNull()?.let { Route.Artist(it.id) },
             cover = a.coverUrlLarge ?: a.coverUrl,
+            coverVideo = a.coverVideoUrl,
             mosaic = emptyList(),
             tracks = d.tracks,
             loadingMore = false,

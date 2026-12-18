@@ -110,8 +110,14 @@ pub enum CoverSource {
 pub fn image_url(id: &str) -> String {
     format!("{}/images/{}/160x160.jpg", crate::config::get().resources_base_url(), id.replace('-', "/"))
 }
-pub fn video_url(id: &str) -> String {
-    format!("{}/videos/{}/160x160.mp4", crate::config::get().resources_base_url(), id.replace('-', "/"))
+/// Square sizes TIDAL serves video covers in.
+const VIDEO_SIZES: [i64; 7] = [80, 160, 320, 640, 750, 1080, 1280];
+
+/// The smallest video cover at least `size` wide, or the largest.
+pub fn video_url(id: &str, size: i64) -> String {
+    let [.., largest] = VIDEO_SIZES;
+    let px = VIDEO_SIZES.into_iter().find(|&s| s >= size).unwrap_or(largest);
+    format!("{}/videos/{}/{px}x{px}.mp4", crate::config::get().resources_base_url(), id.replace('-', "/"))
 }
 
 impl CoverSource {
@@ -125,7 +131,7 @@ impl CoverSource {
                 a.at_least(size, openapi::ARTWORK_MEDIA_TYPE_IMAGE),
             ),
             CoverSource::Ids { image, video } => Cover::new(
-                if video.is_empty() { String::new() } else { video_url(video) },
+                if video.is_empty() { String::new() } else { video_url(video, size) },
                 if image.is_empty() { String::new() } else { image_url(image) },
             ),
             CoverSource::Url(u) => Cover::new("", u.clone()),
@@ -771,6 +777,14 @@ mod cover_tests {
         assert_eq!(src.cover(i32::MAX).static_, "1280.jpg");
         assert_eq!(src.cover(80).static_, "80.jpg");
         assert_eq!(src.cover(100).static_, "320.jpg");
+    }
+
+    #[test]
+    fn legacy_video_cover_follows_the_size() {
+        let src = CoverSource::Ids { image: String::new(), video: "ab-cd".into() };
+        assert!(src.cover(80).animated.ends_with("/videos/ab/cd/80x80.mp4"));
+        assert!(src.cover(1000).animated.ends_with("/videos/ab/cd/1080x1080.mp4"));
+        assert!(src.cover(i32::MAX).animated.ends_with("/videos/ab/cd/1280x1280.mp4"));
     }
 }
 

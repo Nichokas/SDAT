@@ -1,5 +1,6 @@
 package com.nichokas.sdat.core
 
+import java.io.DataOutputStream
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -17,7 +18,7 @@ class PlaybackStoreTest {
     private val full = Track(
         id = "1", title = "Song", version = "(Live)", durationSecs = 4_000_000_000u, explicit = true, streamable = true,
         artists = listOf(ArtistRef("a1", "Ünïcødé", "https://p"), ArtistRef("a2", "", null)),
-        album = AlbumRef("al", "Album", "https://c", null), bpm = 121.5,
+        album = AlbumRef("al", "Album", "https://c", null, "https://v"), bpm = 121.5,
     )
     private val bare = Track(id = "2", title = "", version = "", durationSecs = 0u, explicit = false, streamable = false, artists = emptyList(), album = null)
     private val queue = SavedQueue(7, 40, listOf(bare, full), listOf(1, 0), listOf(bare), endless = true, source = "Discover")
@@ -67,6 +68,29 @@ class PlaybackStoreTest {
         file.writeBytes(file.readBytes().copyOf(20))
         assertNull(store().load())
         assertEquals(emptyList<String>(), dir.root.list()!!.toList())
+    }
+
+    @Test fun readsAStateSavedBeforeCoverVideos() {
+        DataOutputStream(File(dir.root, "playback-state").outputStream()).use {
+            it.writeInt(2)
+            it.writeInt(7)
+            listOf("1", "Song", "").forEach(it::writeUTF)
+            it.writeInt(200)
+            it.writeBoolean(false)
+            it.writeBoolean(true)
+            it.writeInt(0)
+            it.writeBoolean(true)
+            listOf("al", "Album").forEach(it::writeUTF)
+            it.writeBoolean(false)
+            it.writeBoolean(false)
+            it.writeBoolean(false)
+            it.writeBoolean(false)
+            it.writeDouble(3.0)
+            it.writeUTF(Repeat.One.name)
+            it.writeBoolean(false)
+        }
+        val track = Track("1", "Song", "", 200u, false, true, emptyList(), AlbumRef("al", "Album", null, null))
+        assertEquals(SavedState(7, track, null, 3.0, Repeat.One, shuffle = false) to null, store().load())
     }
 
     @Test fun clearForgetsEverything() {

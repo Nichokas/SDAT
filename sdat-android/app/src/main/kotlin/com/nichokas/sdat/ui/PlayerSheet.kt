@@ -144,6 +144,7 @@ private fun NowPlayingPage(playback: Playback, track: Track, onDismiss: () -> Un
                     side,
                     Modifier.graphicsLayer { scaleX = scale; scaleY = scale },
                     radius = 28.dp,
+                    video = t.album?.coverVideoUrl,
                 )
             }
         }

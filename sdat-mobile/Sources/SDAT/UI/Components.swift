@@ -1,18 +1,66 @@
+import AVFoundation
 import SwiftUI
 import UIKit
 
-/// Square cover served from the shared image cache (no flash when cached).
+/// Square cover served from the shared image cache (no flash when cached). An animated
+/// cover (`video`) plays over it once its first frame is in, except under Reduce Motion.
 struct Cover: View {
     let url: String?
+    var video: String? = nil
     var size: CGFloat? = nil
     var radius: CGFloat = 8
     var circle = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         CachedImage(url: url, kind: circle ? .artist : .album)
+            .overlay {
+                if !reduceMotion, let video = video.flatMap(URL.init(string:)) {
+                    LoopingVideo(url: video).allowsHitTesting(false)
+                }
+            }
             .frame(width: size, height: size)
             .aspectRatio(1, contentMode: .fit)
             .clipShape(circle ? AnyShape(.circle) : AnyShape(.rect(cornerRadius: radius)))
+    }
+}
+
+/// A muted video that loops, filling its frame; transparent until its first frame is decoded.
+struct LoopingVideo: UIViewRepresentable {
+    let url: URL
+
+    func makeUIView(context: Context) -> PlayerView { PlayerView() }
+    func updateUIView(_ view: PlayerView, context: Context) { view.load(url) }
+    static func dismantleUIView(_ view: PlayerView, coordinator: ()) { view.player.pause() }
+
+    final class PlayerView: UIView {
+        override static var layerClass: AnyClass { AVPlayerLayer.self }
+        let player = AVQueuePlayer()
+        private var looper: AVPlayerLooper?
+        private var url: URL?
+
+        init() {
+            super.init(frame: .zero)
+            player.isMuted = true
+            player.preventsDisplaySleepDuringVideoPlayback = false
+            // The app keeps playing audio in the background; the cover need not, and resumes on return.
+            player.audiovisualBackgroundPlaybackPolicy = .pauses
+            NotificationCenter.default.addObserver(self, selector: #selector(resume),
+                                                   name: UIApplication.willEnterForegroundNotification, object: nil)
+            let playerLayer = layer as! AVPlayerLayer
+            playerLayer.player = player
+            playerLayer.videoGravity = .resizeAspectFill
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
+        @objc private func resume() { player.play() }
+
+        func load(_ url: URL) {
+            guard url != self.url else { return }
+            self.url = url
+            looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
+            player.play()
+        }
     }
 }
 
