@@ -100,6 +100,8 @@ fn main() -> glib::ExitCode {
     tonearm_core::config::install(Box::new(settings::GSettingsConfig));
     tonearm_core::auth::install(Box::new(secrets::KeyringTokens));
     tonearm_core::lastfm_stats::open(glib::user_cache_dir().join(settings::CONFIG_DIR_NAME).join("lastfm-stats.json"));
+    // Data, not cache: this file is the only record of the plays.
+    tonearm_core::lastfm_stats::device::open(glib::user_data_dir().join(settings::CONFIG_DIR_NAME).join("plays.jsonl"));
 
     register_resources();
     let app = adw::Application::new(Some(settings::APP_ID), gio::ApplicationFlags::HANDLES_COMMAND_LINE);

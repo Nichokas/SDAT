@@ -5,9 +5,10 @@ import UIKit
 struct LeaderboardView: View {
     var body: some View {
         @Bindable var store = StatsStore.shared
+        let source = store.source
         Group {
-            if let user = LastFmAccount.shared.name {
-                let key = store.key(for: user)
+            if case .lastFm = source {
+                let key = store.key(for: source)
                 let page = store.page(key)
                 LeaderboardPage(state: Self.state(page), selection: $store.selection) {
                     store.retry(page.overview.isFailed ? .overview : .leaderboard, key)

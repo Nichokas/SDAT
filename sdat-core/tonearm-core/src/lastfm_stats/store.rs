@@ -374,7 +374,7 @@ pub mod tests {
     use super::*;
     use crate::error::CoreError;
     use crate::lastfm_stats::fetch::{self, ChartEntry};
-    use crate::lastfm_stats::{Period, PeriodKind, leaderboard, mainstream, overview};
+    use crate::lastfm_stats::{Period, PeriodKind, leaderboard, mainstream, lastfm_overview};
 
     type Fake = Arc<dyn Fn(&str, &[(&str, String)]) -> Value + Send + Sync>;
     static FAKE: Mutex<Option<Fake>> = Mutex::new(None);
@@ -495,12 +495,12 @@ pub mod tests {
         });
         NOW.store(WEDNESDAY_NOON, Relaxed);
         let last_week = THIS_WEEK.previous();
-        let before = overview(generation(), "maya", last_week).expect("first overview");
+        let before = lastfm_overview(generation(), "maya", last_week).expect("first overview");
         assert_eq!((before.scrobbles.value, before.artists.value), (1, 1));
         assert_eq!((before.scrobbles.previous, before.artists.previous), (1, 1));
         count.store(2, Relaxed);
         app.relaunch();
-        let after = overview(generation(), "maya", last_week).expect("fresh overview");
+        let after = lastfm_overview(generation(), "maya", last_week).expect("fresh overview");
         let board = leaderboard(generation(), "maya", last_week).expect("fresh leaderboard");
         assert_eq!((after.scrobbles.value, after.artists.value, board.entries[0].scrobbles), (2, 2, 2));
         assert_eq!((after.scrobbles.previous, after.artists.previous), (2, 2));
@@ -536,7 +536,7 @@ pub mod tests {
     #[test]
     fn an_overview_that_outlasts_a_sign_out_leaves_nothing_for_the_next_account() {
         let app = App::new(one_artist(forget));
-        overview(generation(), "maya", THIS_WEEK).expect("overview");
+        lastfm_overview(generation(), "maya", THIS_WEEK).expect("overview");
         assert_nothing_left_for_the_next_account(&app);
     }
 
@@ -552,7 +552,7 @@ pub mod tests {
             }
         });
         let old_generation = generation();
-        overview(old_generation, "maya", LONG_AGO).expect("old account overview");
+        lastfm_overview(old_generation, "maya", LONG_AGO).expect("old account overview");
         assert!(app.saved().contains("maya"));
 
         let queued = Barrier::new(2);
@@ -583,7 +583,7 @@ pub mod tests {
             json!({})
         });
         let charts = || {
-            overview(generation(), "maya", LONG_AGO).expect("overview");
+            lastfm_overview(generation(), "maya", LONG_AGO).expect("overview");
             CHARTS.swap(0, Relaxed)
         };
         assert_eq!([charts(), charts()], [2, 0]);
@@ -594,7 +594,7 @@ pub mod tests {
     #[test]
     fn a_sign_out_before_the_file_is_read_deletes_it() {
         let app = App::new(one_artist(|| ()));
-        overview(generation(), "maya", THIS_WEEK).expect("overview");
+        lastfm_overview(generation(), "maya", THIS_WEEK).expect("overview");
         app.relaunch();
         forget();
         assert_eq!(app.left(), Vec::<std::ffi::OsString>::new());
@@ -604,7 +604,7 @@ pub mod tests {
     #[test]
     fn a_sign_out_before_open_deletes_the_file() {
         let app = App::new(one_artist(|| ()));
-        overview(generation(), "maya", THIS_WEEK).expect("overview");
+        lastfm_overview(generation(), "maya", THIS_WEEK).expect("overview");
         *store() = Store::new();
         forget();
         open(app.file());
@@ -639,7 +639,7 @@ pub mod tests {
     #[test]
     fn a_sign_out_deletes_what_a_killed_save_left() {
         let app = App::new(one_artist(|| ()));
-        overview(generation(), "maya", THIS_WEEK).expect("overview");
+        lastfm_overview(generation(), "maya", THIS_WEEK).expect("overview");
         fs::copy(app.file(), app.file().with_extension("tmp")).expect("a save killed before its rename");
         forget();
         assert_eq!(app.left(), Vec::<std::ffi::OsString>::new());
@@ -682,7 +682,7 @@ pub mod tests {
     #[test]
     fn an_overview_saves_the_artists_it_looked_up() {
         let app = App::new(one_artist(|| ()));
-        overview(generation(), "maya", THIS_WEEK).expect("overview");
+        lastfm_overview(generation(), "maya", THIS_WEEK).expect("overview");
         assert!(app.saved().contains("mira lane"), "{}", app.saved());
     }
 

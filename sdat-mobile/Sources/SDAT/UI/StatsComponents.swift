@@ -50,9 +50,6 @@ extension FingerprintKind {
 }
 
 enum StatsFmt {
-    /// A plausible day of listening, for the Connect screen's clock.
-    static let sampleHours: [UInt32] = [8, 3, 1, 0, 0, 0, 2, 6, 14, 20, 22, 24, 28, 14, 19, 31, 52, 48, 45, 63, 57, 41, 30, 17]
-
     static func date(_ secs: Int64) -> Date { Date(timeIntervalSince1970: TimeInterval(secs)) }
 
     /// "23 – 29 Nov 2026", "1 – 30 Nov 2026" or "2026".
@@ -302,18 +299,16 @@ struct ClockWedges: Shape {
 struct ClockFace: View {
     let hours: [UInt32]
     var size: CGFloat = 270
-    /// The Connect screen's decorative clock: grey wedges, the peak in blue, no labels.
-    var dimmed = false
 
     var body: some View {
         let peak = StatsFmt.peak(hours)
         let s = size / 300
         ZStack {
-            if !dimmed { ring(85 * s) }
+            ring(85 * s)
             ring(124 * s)
-            ClockWedges(hours: hours, peak: peak, peakOnly: false).fill(dimmed ? Color(.systemFill) : Color.blue)
-            ClockWedges(hours: hours, peak: peak, peakOnly: true).fill(dimmed ? Color.blue : Color.primary)
-            if !dimmed, let peak {
+            ClockWedges(hours: hours, peak: peak, peakOnly: false).fill(Color.blue)
+            ClockWedges(hours: hours, peak: peak, peakOnly: true).fill(Color.primary)
+            if let peak {
                 VStack(spacing: 0) {
                     Text(StatsFmt.hour(peak)).font(.title3.bold())
                     Text("busiest hour").font(.caption2).foregroundStyle(.secondary)
@@ -335,7 +330,7 @@ struct ClockFace: View {
     }
 
     @ViewBuilder private func axis(_ h: Int) -> some View {
-        if !dimmed { Text(StatsFmt.hour(h)).font(.caption2).foregroundStyle(.secondary) }
+        Text(StatsFmt.hour(h)).font(.caption2).foregroundStyle(.secondary)
     }
 
     private func ring(_ r: CGFloat) -> some View {

@@ -101,6 +101,7 @@ final class Preferences {
     var playlistSort: PlaylistOrder? { didSet { d.set(playlistSort?.key, forKey: "playlistSort") } }
     var scrobbleLastFm: Bool { didSet { d.set(scrobbleLastFm, forKey: "scrobbleLastFm") } }
     var scrobbleListenBrainz: Bool { didSet { d.set(scrobbleListenBrainz, forKey: "scrobbleListenBrainz") } }
+    var statsFromLastFm: Bool { didSet { d.set(statsFromLastFm, forKey: "statsFromLastFm") } }
 
     /// This install's identity as a TIDAL player (Handoff), created once.
     var handoffKey: String {
@@ -126,6 +127,7 @@ final class Preferences {
         playlistSort = PlaylistOrder(key: d.string(forKey: "playlistSort"))
         scrobbleLastFm = d.bool(forKey: "scrobbleLastFm")
         scrobbleListenBrainz = d.bool(forKey: "scrobbleListenBrainz")
+        statsFromLastFm = d.bool(forKey: "statsFromLastFm")
     }
 
     func reset() {
@@ -144,6 +146,7 @@ final class Preferences {
         playlistSort = nil
         scrobbleLastFm = false
         scrobbleListenBrainz = false
+        statsFromLastFm = false
     }
 }
 

@@ -1,9 +1,11 @@
-//! A Last.fm user's listening for a calendar week, month or year, and how their Last.fm friends compare.
+//! The listening on this device or of a Last.fm user for a calendar week, month or year, and how their Last.fm
+//! friends compare.
 //!
-//! Blocking. Read-only calls with the app's API key and the user's name; no session key. `fetch` talks to Last.fm
-//! and TIDAL, `store` keeps their answers, `compute` and `period` are pure.
+//! Blocking. Read-only calls with the app's API key and the user's name; no session key. `device` keeps this
+//! device's plays, `fetch` talks to Last.fm and TIDAL, `store` keeps their answers, `compute` and `period` are pure.
 
 mod compute;
+pub mod device;
 mod fetch;
 mod period;
 mod store;
@@ -21,6 +23,15 @@ use compute::Habits;
 use fetch::{Chart, ChartEntry, ChartKind, join, par_map};
 use store::now_unix;
 pub use store::{forget, generation, open};
+
+/// Whose listening the stats describe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// The plays on this device, from [`device`].
+    Device,
+    /// A Last.fm user's scrobbles.
+    LastFm(String),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeriodKind {
@@ -287,7 +298,7 @@ fn with_images(chart: &Chart, known: &BTreeMap<fetch::Key, String>, lookup: impl
 }
 
 /// The overview of `period`: totals, the period chart and the top lists, in about two rounds of requests.
-pub fn overview(generation: u64, user: &str, period: Period) -> Result<Overview> {
+fn lastfm_overview(generation: u64, user: &str, period: Period) -> Result<Overview> {
     store::call(generation, || {
         let now = now_unix();
         let range = range_of(period, now)?;
@@ -421,7 +432,7 @@ fn top5_plays(artists: &Chart) -> u32 {
 }
 
 /// The busiest hours and the listening time, the first cards below the overview.
-pub fn listening(generation: u64, user: &str, period: Period) -> Result<Listening> {
+fn lastfm_listening(generation: u64, user: &str, period: Period) -> Result<Listening> {
     store::call(generation, || {
         let now = now_unix();
         let range = range_of(period, now)?;
@@ -465,7 +476,7 @@ pub fn genres(generation: u64, user: &str, period: Period) -> Result<Genres> {
 }
 
 /// What was new to the user and the fingerprint, which counts the plays of those new artists.
-pub fn discovery(generation: u64, user: &str, period: Period) -> Result<Discovery> {
+fn lastfm_discovery(generation: u64, user: &str, period: Period) -> Result<Discovery> {
     store::call(generation, || {
         let now = now_unix();
         let range = range_of(period, now)?;
@@ -508,7 +519,7 @@ pub fn discovery(generation: u64, user: &str, period: Period) -> Result<Discover
 }
 
 /// Oldest first, only decades with scrobbles.
-pub fn decades(generation: u64, user: &str, period: Period) -> Result<Vec<Decade>> {
+fn lastfm_decades(generation: u64, user: &str, period: Period) -> Result<Vec<Decade>> {
     store::call(generation, || {
         let now = now_unix();
         let range = range_of(period, now)?;
@@ -541,6 +552,38 @@ pub fn mainstream(generation: u64, user: &str, period: Period) -> Result<Mainstr
             Ok(Mainstream { score: score.unwrap_or(0.0), previous, most_obscure_artist })
         })
     })
+}
+
+/// The overview of `period`: totals, the period chart and the top lists.
+pub fn overview(generation: u64, source: &Source, period: Period) -> Result<Overview> {
+    match source {
+        Source::Device => device::overview(period),
+        Source::LastFm(user) => lastfm_overview(generation, user, period),
+    }
+}
+
+/// The busiest hours and the listening time, the first cards below the overview.
+pub fn listening(generation: u64, source: &Source, period: Period) -> Result<Listening> {
+    match source {
+        Source::Device => device::listening(period),
+        Source::LastFm(user) => lastfm_listening(generation, user, period),
+    }
+}
+
+/// What was new to the user and the fingerprint, which counts the plays of those new artists.
+pub fn discovery(generation: u64, source: &Source, period: Period) -> Result<Discovery> {
+    match source {
+        Source::Device => device::discovery(period),
+        Source::LastFm(user) => lastfm_discovery(generation, user, period),
+    }
+}
+
+/// Oldest first, only decades with scrobbles.
+pub fn decades(generation: u64, source: &Source, period: Period) -> Result<Vec<Decade>> {
+    match source {
+        Source::Device => device::decades(period),
+        Source::LastFm(user) => lastfm_decades(generation, user, period),
+    }
 }
 
 struct Person {

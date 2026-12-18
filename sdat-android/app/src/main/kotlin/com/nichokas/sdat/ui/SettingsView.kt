@@ -179,8 +179,8 @@ fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashRe
         item {
             Section("Scrobbling") {
                 ToggleRow("Last.fm", prefs.scrobbleLastFm, { prefs.scrobbleLastFm = it }, first = true)
+                val user = statsUser(secrets.lastFmUser)
                 if (prefs.scrobbleLastFm) {
-                    val user = statsUser(secrets.lastFmUser)
                     if (user != null) {
                         ListRow("Connected as", detail = user)
                         ListRow("Disconnect Last.fm", titleColor = destructive, showDisclosure = false, onClick = secrets::disconnectLastFm)
@@ -194,6 +194,10 @@ fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashRe
                         )
                         lastFm.error?.let { ListRow(it, titleColor = destructive) }
                     }
+                }
+                // Outside the scrobbling rows, so a stored "on" can still be turned off while scrobbling is off.
+                if (user != null) {
+                    ToggleRow("Stats from Last.fm", prefs.statsFromLastFm, { prefs.statsFromLastFm = it }, subtitle = "Off: stats count only the plays on this device")
                 }
                 ToggleRow("ListenBrainz", prefs.scrobbleListenBrainz, { prefs.scrobbleListenBrainz = it })
                 if (prefs.scrobbleListenBrainz) {

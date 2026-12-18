@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -20,9 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -62,16 +59,14 @@ import com.nichokas.sdat.core.StatsSections
 import com.nichokas.sdat.core.StatsSelection
 import com.nichokas.sdat.core.friendsPreview
 import com.nichokas.sdat.core.ranking
-import com.nichokas.sdat.core.statsUser
+import com.nichokas.sdat.core.statsSource
 import com.nichokas.sdat.core.value
 import com.nichokas.sdat.ui.kit.Button
 import com.nichokas.sdat.ui.kit.ButtonSize
-import com.nichokas.sdat.ui.kit.Emphasis
 import com.nichokas.sdat.ui.kit.IconButton
 import com.nichokas.sdat.ui.kit.SdatTheme
 import com.nichokas.sdat.ui.kit.SdatType
 import com.nichokas.sdat.ui.kit.SegmentedControl
-import com.nichokas.sdat.ui.kit.SheetPage
 import com.nichokas.sdat.ui.kit.capsule
 import java.time.Instant
 import java.time.ZoneId
@@ -88,6 +83,7 @@ import uniffi.tonearm_ffi.StatsItem
 import uniffi.tonearm_ffi.StatsListening
 import uniffi.tonearm_ffi.StatsOverview
 import uniffi.tonearm_ffi.StatsPeriodKind
+import uniffi.tonearm_ffi.StatsSource
 
 /** What the Stats screens format with: the time now, the periods' zone and the device's clock style. */
 data class StatsClock(val nowMs: Long, val zone: ZoneId, val is24Hour: Boolean) {
@@ -100,16 +96,16 @@ internal fun rememberStatsClock(utcOffsetSecs: Int): StatsClock {
     return StatsClock(System.currentTimeMillis(), ZoneOffset.ofTotalSeconds(utcOffsetSecs), is24)
 }
 
-/** The Stats tab root: Connect until a Last.fm name is stored, then the selected period. */
+/** The Stats tab root: the selected period, from Last.fm or from the plays on this device. */
 @Composable
 fun StatsView(prefs: Preferences, secrets: Secrets) {
-    val connect = rememberLastFmConnect(prefs, secrets)
-    val name = statsUser(secrets.lastFmUser) ?: return StatsConnectPage(connect.pending, connect.error, connect::start)
-    val stats = Stats.period(name)
+    val source = statsSource(prefs.statsFromLastFm, secrets.lastFmUser)
+    val stats = Stats.period(source)
     LaunchedEffect(stats) { stats.load() }
     StatsPage(
         selection = Stats.selection,
         sections = stats.sections,
+        lastFm = source is StatsSource.LastFm,
         clock = rememberStatsClock(stats.period.utcOffsetSecs),
         refreshing = stats.refreshing,
         onSelect = { Stats.selection = it },
@@ -127,6 +123,7 @@ internal fun StatsPeriodKind.label() = StatsFmt.unit(this).replaceFirstChar { it
 fun StatsPage(
     selection: StatsSelection,
     sections: StatsSections,
+    lastFm: Boolean,
     clock: StatsClock,
     refreshing: Boolean,
     onSelect: (StatsSelection) -> Unit,
@@ -138,13 +135,13 @@ fun StatsPage(
         "Stats",
         isRefreshing = refreshing,
         onRefresh = onRefresh,
-        actions = { IconButton(onLeaderboard) { SdatIcon("trophy", "Friends leaderboard", size = 20.dp) } },
+        actions = { if (lastFm) IconButton(onLeaderboard) { SdatIcon("trophy", "Friends leaderboard", size = 20.dp) } },
     ) {
         item(key = "period") { PeriodPicker(selection, sections.overview.value, clock, onSelect) }
         when (val overview = sections.overview) {
             Load.Loading -> item(key = "loading") { OverviewSkeleton() }
             is Load.Failed -> item(key = "failed") { PageError(overview.message, onRetry) }
-            is Load.Ready -> statsSections(selection, overview.value, sections, clock, onRetry, onLeaderboard)
+            is Load.Ready -> statsSections(selection, overview.value, sections, lastFm, clock, onRetry, onLeaderboard)
         }
     }
 }
@@ -153,6 +150,7 @@ private fun LazyListScope.statsSections(
     selection: StatsSelection,
     overview: StatsOverview,
     sections: StatsSections,
+    lastFm: Boolean,
     clock: StatsClock,
     onRetry: () -> Unit,
     onLeaderboard: () -> Unit,
@@ -161,20 +159,22 @@ private fun LazyListScope.statsSections(
     item(key = "summary") { Summary(selection, overview, clock) }
     item(key = "facts") { Facts(selection, overview, sections.listening, clock) }
     item(key = "clock") { Section(sections.listening, "Listening clock", 270.dp, onRetry) { ClockCard(kind, it, clock) } }
-    item(key = "genres") { Section(sections.genres, "Genres", 150.dp, onRetry) { GenresCard(kind, it) } }
+    if (lastFm) item(key = "genres") { Section(sections.genres, "Genres", 150.dp, onRetry) { GenresCard(kind, it) } }
     if (overview.topArtists.isNotEmpty()) item(key = "artists") { TopList("Top artists", overview.topArtists) { ArtistItem(it) } }
     if (overview.topAlbums.isNotEmpty()) item(key = "albums") { AlbumShelf(overview.topAlbums) }
     if (overview.topTracks.isNotEmpty()) item(key = "tracks") { TopList("Top tracks", overview.topTracks) { TrackItem(it) } }
     item(key = "discoveries") { Section(sections.discovery, "Discoveries", 120.dp, onRetry) { DiscoveriesCard(kind, it) } }
     item(key = "fingerprint") { Section(sections.discovery, "Listening fingerprint", 260.dp, onRetry) { FingerprintCard(selection, it) } }
     item(key = "decades") { Section(sections.decades, "Music by decade", 160.dp, onRetry) { DecadesCard(it) } }
-    item(key = "mainstream") { Section(sections.mainstream, "Mainstream score", 90.dp, onRetry) { MainstreamCard(selection, it) } }
-    item(key = "friends") { Section(sections.leaderboard, "Friends", 210.dp, onRetry) { FriendsCard(it, onLeaderboard) } }
-    val matches = sections.leaderboard
-    if (matches !is Load.Ready || matches.value.matches.isNotEmpty()) {
-        item(key = "matches") { Section(matches, "Musical matches", 100.dp, onRetry) { MatchesCard(it.matches) } }
+    if (lastFm) {
+        item(key = "mainstream") { Section(sections.mainstream, "Mainstream score", 90.dp, onRetry) { MainstreamCard(selection, it) } }
+        item(key = "friends") { Section(sections.leaderboard, "Friends", 210.dp, onRetry) { FriendsCard(it, onLeaderboard) } }
+        val matches = sections.leaderboard
+        if (matches !is Load.Ready || matches.value.matches.isNotEmpty()) {
+            item(key = "matches") { Section(matches, "Musical matches", 100.dp, onRetry) { MatchesCard(it.matches) } }
+        }
     }
-    item(key = "footer") { Footer(sections.updatedAt, clock) }
+    item(key = "footer") { Footer(lastFm, sections.updatedAt, clock) }
 }
 
 @Composable
@@ -716,51 +716,12 @@ private fun matchText(match: MusicalMatch) = buildAnnotatedString {
 }
 
 @Composable
-private fun Footer(updatedAt: Long?, clock: StatsClock) {
+private fun Footer(lastFm: Boolean, updatedAt: Long?, clock: StatsClock) {
     val updated = updatedAt?.let { " · updated ${Fmt.ago(it, clock.nowMs)}" }.orEmpty()
     Text(
-        "Data from Last.fm$updated",
+        (if (lastFm) "Data from Last.fm" else "Counts the plays on this device") + updated,
         Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
         style = SdatType.footnote,
         color = SdatTheme.colors.secondaryContent,
     )
 }
-
-/** Shown until a Last.fm name is stored: the same web auth as Settings. */
-@Composable
-fun StatsConnectPage(pending: Boolean, error: String?, onConnect: () -> Unit) {
-    val colors = SdatTheme.colors
-    SheetPage("Stats", onNavigateBack = null) {
-        Column(
-            // Scrolls so the Connect button stays reachable in landscape and split screen.
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 32.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterVertically),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            ClockFace(connectHours, colors.fill, colors.accent, Modifier.size(200.dp), rings = listOf(124f))
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("See how you listen", style = SdatType.title1.copy(fontWeight = FontWeight.Bold), textAlign = TextAlign.Center)
-                Text(
-                    "Connect Last.fm and SDAT scrobbles what you play. Your week, month and year show up here, with a leaderboard of your Last.fm friends.",
-                    style = SdatType.body,
-                    color = colors.secondaryContent,
-                    textAlign = TextAlign.Center,
-                )
-            }
-            Button(onConnect, Modifier.fillMaxWidth(), enabled = !pending, emphasis = Emphasis.Prominent, size = ButtonSize.Large) {
-                SdatIcon("link", null, size = 20.dp)
-                Text(if (pending) "Connecting…" else "Connect Last.fm", Modifier.padding(start = 8.dp))
-            }
-            if (error != null) Text(error, style = SdatType.footnote, color = colors.destructive, textAlign = TextAlign.Center)
-            Text(
-                "Already scrobbling from another app? Those plays count too. You can disconnect any time in Settings.",
-                style = SdatType.footnote,
-                color = colors.secondaryContent,
-                textAlign = TextAlign.Center,
-            )
-        }
-    }
-}
-
-// The Connect page's decorative clock: an evening listener.
-private val connectHours = listOf(8, 3, 1, 0, 0, 0, 2, 6, 14, 20, 22, 24, 28, 14, 19, 31, 52, 48, 45, 63, 57, 41, 30, 17).map { it.toUInt() }

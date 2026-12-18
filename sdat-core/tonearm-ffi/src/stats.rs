@@ -1,10 +1,21 @@
-//! Stats tab: a Last.fm user's listening for a calendar week, month or year,
-//! and how their Last.fm friends compare. Read-only calls with the app's API
-//! key and the user's name; no session key needed.
+//! Stats tab: the listening on this device, or a Last.fm user's, for a
+//! calendar week, month or year, and how their Last.fm friends compare.
+//! Last.fm calls are read-only, with the app's API key and the user's name;
+//! no session key needed.
 
 use tonearm_core::lastfm_stats as s;
 
-use crate::{FfiError, run};
+use crate::{FfiError, Track, run};
+
+/// Whose listening the overview, listening, discovery and decades describe. Genres, the mainstream score and the
+/// leaderboard need Last.fm.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum StatsSource {
+    /// Every play on this device that reached the scrobble threshold, from [`stats_record_play`].
+    Device,
+    /// `user`: the Last.fm name from [`crate::LastFmSession`].
+    LastFm { user: String },
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum StatsPeriodKind {
@@ -202,6 +213,37 @@ pub fn lastfm_stats_open(path: String) {
     s::open(path.into());
 }
 
+/// Keeps this device's plays in `path`, a file in the app's data directory (not a cache: it is the only copy).
+///
+/// Call once at startup, before the first play is recorded.
+#[uniffi::export]
+pub fn stats_history_open(path: String) {
+    s::device::open(path.into());
+}
+
+/// Forgets this device's plays and deletes their file, for "Erase all app data".
+#[uniffi::export]
+pub fn stats_history_forget() {
+    s::device::forget();
+}
+
+/// Records a play for the device stats when it reaches the scrobble threshold, whether or not scrobbling is on.
+/// `started_at`: Unix seconds.
+#[uniffi::export]
+pub async fn stats_record_play(track: Track, started_at: i64) {
+    let artist = track.artists.first();
+    let play = s::device::Play {
+        at: started_at,
+        title: s::device::Play::title(&track.title, &track.version),
+        artist: artist.map_or_default(|a| a.name.clone()),
+        album: track.album.as_ref().map_or_default(|a| a.title.clone()),
+        duration_secs: track.duration_secs,
+        cover_url: track.album.as_ref().and_then(|a| a.cover_url.clone()),
+        artist_picture_url: artist.and_then(|a| a.picture_url.clone()),
+    };
+    blocking::unblock(move || s::device::record(play)).await;
+}
+
 /// Clears the cached stats when the Last.fm account is disconnected.
 #[uniffi::export]
 pub fn lastfm_stats_forget() {
@@ -214,31 +256,31 @@ pub fn lastfm_stats_generation() -> u64 {
     s::generation()
 }
 
+#[uniffi::export]
+pub async fn stats_overview(generation: u64, source: StatsSource, period: StatsPeriod) -> Result<StatsOverview, FfiError> {
+    run(move || s::overview(generation, &source.into(), period.into()).map(Into::into)).await
+}
+
+#[uniffi::export]
+pub async fn stats_listening(generation: u64, source: StatsSource, period: StatsPeriod) -> Result<StatsListening, FfiError> {
+    run(move || s::listening(generation, &source.into(), period.into()).map(Into::into)).await
+}
+
 /// `user`: the Last.fm name from [`crate::LastFmSession`].
-#[uniffi::export]
-pub async fn lastfm_stats_overview(generation: u64, user: String, period: StatsPeriod) -> Result<StatsOverview, FfiError> {
-    run(move || s::overview(generation, &user, period.into()).map(Into::into)).await
-}
-
-#[uniffi::export]
-pub async fn lastfm_stats_listening(generation: u64, user: String, period: StatsPeriod) -> Result<StatsListening, FfiError> {
-    run(move || s::listening(generation, &user, period.into()).map(Into::into)).await
-}
-
 #[uniffi::export]
 pub async fn lastfm_stats_genres(generation: u64, user: String, period: StatsPeriod) -> Result<StatsGenres, FfiError> {
     run(move || s::genres(generation, &user, period.into()).map(Into::into)).await
 }
 
 #[uniffi::export]
-pub async fn lastfm_stats_discovery(generation: u64, user: String, period: StatsPeriod) -> Result<StatsDiscovery, FfiError> {
-    run(move || s::discovery(generation, &user, period.into()).map(Into::into)).await
+pub async fn stats_discovery(generation: u64, source: StatsSource, period: StatsPeriod) -> Result<StatsDiscovery, FfiError> {
+    run(move || s::discovery(generation, &source.into(), period.into()).map(Into::into)).await
 }
 
 /// Oldest first, only decades with scrobbles.
 #[uniffi::export]
-pub async fn lastfm_stats_decades(generation: u64, user: String, period: StatsPeriod) -> Result<Vec<Decade>, FfiError> {
-    run(move || s::decades(generation, &user, period.into()).map(map)).await
+pub async fn stats_decades(generation: u64, source: StatsSource, period: StatsPeriod) -> Result<Vec<Decade>, FfiError> {
+    run(move || s::decades(generation, &source.into(), period.into()).map(map)).await
 }
 
 #[uniffi::export]
@@ -253,6 +295,15 @@ pub async fn lastfm_leaderboard(generation: u64, user: String, period: StatsPeri
 
 fn map<A, B: From<A>>(v: Vec<A>) -> Vec<B> {
     v.into_iter().map(Into::into).collect()
+}
+
+impl From<StatsSource> for s::Source {
+    fn from(source: StatsSource) -> Self {
+        match source {
+            StatsSource::Device => Self::Device,
+            StatsSource::LastFm { user } => Self::LastFm(user),
+        }
+    }
 }
 
 impl From<StatsPeriod> for s::Period {

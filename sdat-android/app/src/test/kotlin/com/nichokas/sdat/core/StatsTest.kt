@@ -24,6 +24,7 @@ import uniffi.tonearm_ffi.StatsOverview
 import uniffi.tonearm_ffi.StatsPeriod
 import uniffi.tonearm_ffi.StatsPeriodKind
 import uniffi.tonearm_ffi.StatsRange
+import uniffi.tonearm_ffi.StatsSource
 
 private val range = StatsRange(0, 7 * 86_400)
 private val none = StatsCount(0u, 0u)
@@ -37,7 +38,7 @@ private val board = Leaderboard(range, emptyList(), emptyList())
 private val belowTheOverview = listOf("listening", "genres", "discovery", "decades", "mainstream", "leaderboard")
 
 /** Answers each call from its queue; an exception in the queue is thrown, and every call is logged. */
-private class FakeSource : StatsSource {
+private class FakeSource : StatsApi {
     val calls = mutableListOf<String>()
     val overviews = ArrayDeque<Any>()
     val failures = mutableMapOf<String, ArrayDeque<Exception>>()
@@ -53,8 +54,9 @@ private class FakeSource : StatsSource {
         return value
     }
 
-    override suspend fun overview(user: String, period: StatsPeriod): StatsOverview {
-        calls += "overview $user ${period.kind} ${period.offset}"
+    override suspend fun overview(source: StatsSource, period: StatsPeriod): StatsOverview {
+        val who = (source as? StatsSource.LastFm)?.user ?: "device"
+        calls += "overview $who ${period.kind} ${period.offset}"
         overviewGate?.await()
         return when (val v = overviews.removeFirstOrNull() ?: overview) {
             is Exception -> throw v
@@ -62,13 +64,15 @@ private class FakeSource : StatsSource {
         }
     }
 
-    override suspend fun listening(user: String, period: StatsPeriod) = answer("listening", listening)
+    override suspend fun listening(source: StatsSource, period: StatsPeriod) = answer("listening", listening)
     override suspend fun genres(user: String, period: StatsPeriod) = answer("genres", genres)
-    override suspend fun discovery(user: String, period: StatsPeriod) = answer("discovery", discovery)
-    override suspend fun decades(user: String, period: StatsPeriod) = answer("decades", decades)
+    override suspend fun discovery(source: StatsSource, period: StatsPeriod) = answer("discovery", discovery)
+    override suspend fun decades(source: StatsSource, period: StatsPeriod) = answer("decades", decades)
     override suspend fun mainstream(user: String, period: StatsPeriod) = answer("mainstream", mainstream)
     override suspend fun leaderboard(user: String, period: StatsPeriod) = answer("leaderboard", board)
 }
+
+private val rj = StatsSource.LastFm("rj")
 
 class StatsTest {
     private val flashes = mutableListOf<String>()
@@ -77,7 +81,7 @@ class StatsTest {
     private fun CoroutineScope.store() = StatsStore(this, { source }, { flashes += it }, clock = { now })
 
     @Test fun loadsTheOverviewThenTheRestTopToBottom() = runBlocking {
-        val stats = store().period("rj", utcOffsetSecs = 0)
+        val stats = store().period(rj, utcOffsetSecs = 0)
         stats.load()?.join()
         assertEquals(listOf("overview rj WEEK 0") + belowTheOverview, source.calls)
         val all = StatsSections(
@@ -89,7 +93,7 @@ class StatsTest {
 
     @Test fun aFailedSectionDoesNotStopTheOnesBelow() = runBlocking {
         source.fail("genres")
-        val stats = store().period("rj", 0)
+        val stats = store().period(rj, 0)
         stats.load()?.join()
         assertEquals(listOf("overview rj WEEK 0") + belowTheOverview, source.calls)
         assertTrue(stats.sections.genres is Load.Failed)
@@ -99,7 +103,7 @@ class StatsTest {
 
     @Test fun showsNothingButPlaceholdersWhileTheOverviewLoads() = runBlocking {
         source.overviewGate = CompletableDeferred()
-        val stats = store().period("rj", 0)
+        val stats = store().period(rj, 0)
         val job = stats.load()
         yield()
         assertEquals(StatsSections(), stats.sections)
@@ -112,17 +116,17 @@ class StatsTest {
     @Test fun resetStopsAQueuedLoadAndAnOverviewThatFinishesAfterSignOut() = runBlocking {
         val gate = CompletableDeferred<Unit>()
         source.overviewGate = gate
-        val blockedSource = object : StatsSource by source {
-            override suspend fun overview(user: String, period: StatsPeriod) =
-                withContext(NonCancellable) { source.overview(user, period) }
+        val blockedSource = object : StatsApi by source {
+            override suspend fun overview(source: StatsSource, period: StatsPeriod) =
+                withContext(NonCancellable) { this@StatsTest.source.overview(source, period) }
         }
         val store = StatsStore(this, { blockedSource }, {})
-        val old = store.period("rj", 0)
+        val old = store.period(rj, 0)
         val running = old.load()!!
         yield()
         assertEquals(listOf("overview rj WEEK 0"), source.calls)
         store.selection = store.selection.earlier()
-        val queued = store.period("rj", 0).load()!!
+        val queued = store.period(rj, 0).load()!!
 
         store.reset()
         gate.complete(Unit)
@@ -134,7 +138,7 @@ class StatsTest {
         assertEquals(StatsSections(), old.sections)
         assertNull(old.reload())
 
-        val fresh = store.period("rj", 0)
+        val fresh = store.period(rj, 0)
         assertNotSame(old, fresh)
         source.calls.clear()
         fresh.load()!!.join()
@@ -144,7 +148,7 @@ class StatsTest {
 
     @Test fun aFailedOverviewFailsTheRestWithoutAskingForIt() = runBlocking {
         source.overviews += IllegalStateException()
-        val stats = store().period("rj", 0)
+        val stats = store().period(rj, 0)
         stats.load()?.join()
         val failed = Load.Failed("Something went wrong. Please try again.")
         assertEquals(StatsSections(failed, failed, failed, failed, failed, failed, failed), stats.sections)
@@ -153,7 +157,7 @@ class StatsTest {
 
     @Test fun retryFetchesOnlyTheSectionsThatFailed() = runBlocking {
         source.fail("leaderboard")
-        val stats = store().period("rj", 0)
+        val stats = store().period(rj, 0)
         stats.load()?.join()
         assertTrue(stats.sections.leaderboard is Load.Failed)
         assertEquals(Load.Ready(mainstream), stats.sections.mainstream)
@@ -166,7 +170,7 @@ class StatsTest {
     @Test fun aRetryDoesNotWaitForTheSectionsStillLoading() = runBlocking {
         source.fail("genres")
         val decadesGate = CompletableDeferred<Unit>().also { source.gates["decades"] = it }
-        val stats = store().period("rj", 0)
+        val stats = store().period(rj, 0)
         val first = stats.load()!!
         while ("decades" !in source.calls) yield()
         assertTrue(stats.sections.genres is Load.Failed)
@@ -182,7 +186,7 @@ class StatsTest {
     }
 
     @Test fun aFailedRefreshKeepsWhatIsShownAndSaysWhy() = runBlocking {
-        val stats = store().period("rj", 0)
+        val stats = store().period(rj, 0)
         stats.load()?.join()
         source.calls.clear()
         source.fail("listening")
@@ -194,7 +198,7 @@ class StatsTest {
     }
 
     @Test fun aFailedRefreshKeepsTheTimeOfTheShownOverview() = runBlocking {
-        val stats = store().period("rj", 0)
+        val stats = store().period(rj, 0)
         stats.load()?.join()
         now = 5_000L
         source.overviews += IllegalStateException()
@@ -210,31 +214,54 @@ class StatsTest {
     @Test fun aNewWeekIsNotServedFromTheLastOne() = runBlocking {
         val store = store()
         now = 1_795_996_800_000L // Monday 30 Nov 2026 00:00 UTC
-        val thisWeek = store.period("rj", 0)
+        val thisWeek = store.period(rj, 0)
         now += 6 * 86_400_000L
-        assertSame(thisWeek, store.period("rj", 0))
+        assertSame(thisWeek, store.period(rj, 0))
         now += 86_400_000L
-        assertNotSame(thisWeek, store.period("rj", 0))
+        assertNotSame(thisWeek, store.period(rj, 0))
     }
 
     @Test fun lastFmNetworkTroubleNamesLastFm() = runBlocking {
         source.overviews += java.io.IOException("offline")
-        val stats = store().period("rj", 0)
+        val stats = store().period(rj, 0)
         stats.load()?.join()
         assertEquals(Load.Failed("Can't reach Last.fm. Check your connection."), stats.sections.overview)
     }
 
+    @Test fun theDeviceSkipsWhatOnlyLastFmHas() = runBlocking {
+        val stats = store().period(StatsSource.Device, 0)
+        stats.load()?.join()
+        assertEquals(listOf("overview device WEEK 0", "listening", "discovery", "decades"), source.calls)
+        assertEquals(Load.Ready(decades), stats.sections.decades)
+    }
+
+    @Test fun theDeviceReadsItsPlaysAgainOnEachVisit() = runBlocking {
+        val stats = store().period(StatsSource.Device, 0)
+        stats.load()?.join()
+        source.calls.clear()
+        stats.load()?.join()
+        assertEquals(listOf("overview device WEEK 0", "listening", "discovery", "decades"), source.calls)
+        assertEquals(false, stats.refreshing)
+    }
+
+    @Test fun deviceTroubleDoesNotNameLastFm() = runBlocking {
+        source.overviews += java.io.IOException("disk")
+        val stats = store().period(StatsSource.Device, 0)
+        stats.load()?.join()
+        assertEquals(Load.Failed("Couldn't read the plays on this device."), stats.sections.overview)
+    }
+
     @Test fun eachPeriodIsKeptAndComesBackAsItWas() = runBlocking {
         val store = store()
-        val week = store.period("rj", 0)
+        val week = store.period(rj, 0)
         week.load()?.join()
         store.selection = store.selection.select(StatsPeriodKind.MONTH)
-        val month = store.period("rj", 0)
+        val month = store.period(rj, 0)
         assertNotSame(week, month)
         store.selection = store.selection.select(StatsPeriodKind.WEEK)
-        assertSame(week, store.period("rj", 0))
+        assertSame(week, store.period(rj, 0))
         assertEquals(Load.Ready(discovery), week.sections.discovery)
-        assertNotSame(week, store.period("someone else", 0))
+        assertNotSame(week, store.period(StatsSource.LastFm("someone else"), 0))
     }
 
     @Test fun theSelectionNeverGoesPastTheCurrentPeriod() {

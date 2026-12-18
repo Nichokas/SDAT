@@ -5,7 +5,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use chrono::{FixedOffset, NaiveDate};
 use gtk::pango;
-use tonearm_core::lastfm_stats::{Decade, Discovery, Genres, Item, Leaderboard, Listening, Mainstream, MatchKind, MusicalMatch, Overview, PeriodKind};
+use tonearm_core::lastfm_stats::{Decade, Discovery, Genres, Item, Leaderboard, Listening, Mainstream, MatchKind, MusicalMatch, Overview, PeriodKind, Source};
 
 use super::charts;
 use super::format::{self as fmt, RankBy};
@@ -512,30 +512,11 @@ pub fn matches(matches: &[MusicalMatch]) -> gtk::Widget {
     body.upcast()
 }
 
-pub fn footer(updated_at: Option<i64>, now: i64) -> gtk::Widget {
+pub fn footer(source: &Source, updated_at: Option<i64>, now: i64) -> gtk::Widget {
+    let from = match source {
+        Source::Device => "Counts only the plays on this device",
+        Source::LastFm(_) => "Data from Last.fm",
+    };
     let updated = updated_at.map_or_else(String::new, |t| format!(" · updated {}", fmt::ago(t, now)));
-    caption(&format!("Data from Last.fm{updated}")).mstart(4).upcast()
-}
-
-/// Shown until a Last.fm name is stored.
-pub fn connect(on_connect: impl Fn(&gtk::Button) + 'static) -> gtk::Widget {
-    // An evening listener.
-    let hours = vec![8, 3, 1, 0, 0, 0, 2, 6, 14, 20, 22, 24, 28, 14, 19, 31, 52, 48, 45, 63, 57, 41, 30, 17];
-    let face = charts::clock(hours, 168, None, "");
-    let title = label("See how you listen").class("title-1");
-    let text = wrapped(dim("Connect Last.fm and SDAT scrobbles what you play. Your week, month and year show up here, with how you rank among your Last.fm friends."));
-    let note = wrapped(caption("Already scrobbling from another app? Those plays count too. You can log out any time in Preferences."));
-    for l in [&text, &note] {
-        l.set_justify(gtk::Justification::Center);
-        l.set_xalign(0.5);
-        l.set_halign(gtk::Align::Center);
-        l.set_max_width_chars(52);
-    }
-    let button = gtk::Button::with_label("Connect Last.fm…").class("pill").class("suggested-action").halign(gtk::Align::Center).mtop(10);
-    button.connect_clicked(on_connect);
-    let page = spacing(vstack(&[face.upcast_ref(), title.mtop(8).upcast_ref(), text.upcast_ref(), button.upcast_ref(), note.mtop(6).upcast_ref()]), 12)
-        .valign(gtk::Align::Center)
-        .halign(gtk::Align::Center)
-        .margin(24);
-    super::super::scrolled(&page).upcast()
+    caption(&format!("{from}{updated}")).mstart(4).upcast()
 }
