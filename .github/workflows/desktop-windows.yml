@@ -1,0 +1,100 @@
+name: Desktop Windows
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+    secrets:
+      SENTRY_DSN_DESKTOP:
+        required: false
+      SDAT_LASTFM_API_KEY:
+        required: false
+      SDAT_LASTFM_SECRET:
+        required: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing desktop release tag
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: desktop-windows-${{ inputs.tag }}
+      cancel-in-progress: false
+    env:
+      CARGO_HOME: ${{ github.workspace }}\..\cargo-home
+      MSYSTEM: UCRT64
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld
+      RELEASE_TAG: ${{ inputs.tag }}
+    steps:
+      - name: Check the tag
+        shell: bash
+        run: '[[ "$RELEASE_TAG" =~ ^desktop-v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+      - name: Configure MSYS2 path and Defender exclusions
+        run: |
+          $msys2Dir = "$env:RUNNER_TEMP\msys64"
+          Add-Content $env:GITHUB_ENV "MSYS2_DIR=$msys2Dir"
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:CARGO_HOME, $msys2Dir -ErrorAction SilentlyContinue
+      # rust.yml saves this environment on main.
+      - name: Restore MSYS2 UCRT64 environment
+        id: msys2-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.MSYS2_DIR }}
+          key: msys2-ucrt64-v1-${{ hashFiles('sdat-desktop/packaging/windows/msys2-packages.txt') }}
+      - name: Read MSYS2 package list
+        if: steps.msys2-cache.outputs.cache-hit != 'true'
+        id: msys2-pkgs
+        run: |
+          $pkgs = (Get-Content sdat-desktop/packaging/windows/msys2-packages.txt | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^#' }) -join ' '
+          Add-Content $env:GITHUB_OUTPUT "packages=$pkgs"
+      - uses: msys2/setup-msys2@v2
+        if: steps.msys2-cache.outputs.cache-hit != 'true'
+        with:
+          msystem: UCRT64
+          location: ${{ runner.temp }}
+          update: true
+          cache: false
+          install: ${{ steps.msys2-pkgs.outputs.packages }}
+      - name: Put the UCRT64 toolchain on PATH
+        run: Add-Content $env:GITHUB_PATH "$env:MSYS2_DIR\ucrt64\bin"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: desktop-windows-bundle
+          save-if: false
+      - name: Bundle the portable zip
+        timeout-minutes: 45
+        env:
+          CHERE_INVOKING: "1"
+          MSYS2_PATH_TYPE: minimal
+          SENTRY_DSN: ${{ secrets.SENTRY_DSN_DESKTOP }}
+          SDAT_LASTFM_API_KEY: ${{ secrets.SDAT_LASTFM_API_KEY }}
+          SDAT_LASTFM_SECRET: ${{ secrets.SDAT_LASTFM_SECRET }}
+        run: |
+          $env:TONEARM_VERSION = $env:RELEASE_TAG -replace '^desktop-v', ''
+          & "$env:MSYS2_DIR\usr\bin\bash.exe" -leo pipefail sdat-desktop/packaging/windows/bundle.sh
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Upload the zip to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          asset="dist/sdat-desktop-${RELEASE_TAG#desktop-v}-windows-x86_64.zip"
+          mv dist/SDAT-windows-x86_64.zip "$asset"
+          gh release upload "$RELEASE_TAG" "$asset" --clobber
