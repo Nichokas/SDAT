@@ -157,6 +157,19 @@ jobs:
       # Pass the name so publish-aur can use the key from its environment.
       AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
 
+  desktop-windows:
+    needs: [bump, release]
+    if: needs.bump.outputs.desktop != ''
+    permissions:
+      contents: write
+    uses: ./.github/workflows/desktop-windows.yml
+    with:
+      tag: ${{ needs.bump.outputs.desktop }}
+    secrets:
+      SENTRY_DSN_DESKTOP: ${{ secrets.SENTRY_DSN_DESKTOP }}
+      SDAT_LASTFM_API_KEY: ${{ secrets.SDAT_LASTFM_API_KEY }}
+      SDAT_LASTFM_SECRET: ${{ secrets.SDAT_LASTFM_SECRET }}
+
   ios:
     needs: [bump, release]
     if: needs.bump.outputs.ios != ''

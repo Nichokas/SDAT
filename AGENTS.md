@@ -29,14 +29,15 @@ Notes for coding agents working on SDAT, a TIDAL player for Fedora (GTK), iPhone
 
 ## CI (`.github/workflows/`)
 
-- `rust.yml` – core and desktop tests (desktop in a Fedora container, and on Windows with MSYS2 UCRT64); the Windows job also builds the portable zip `SDAT-windows-x86_64` (`sdat-desktop/packaging/windows/bundle.sh`) and uploads it as a workflow artifact. Releases do not attach it yet.
+- `rust.yml` – core and desktop tests (desktop in a Fedora container, and on Windows with MSYS2 UCRT64); the Windows job also builds the portable zip `SDAT-windows-x86_64` (`sdat-desktop/packaging/windows/bundle.sh`) and uploads it as a workflow artifact.
 - `codspeed.yml` – runs the core benchmarks in CodSpeed's CPU simulation on main and on every PR; CodSpeed comments on the PR with how they changed against main. Authenticates with OIDC, no secret.
 - `ios-build.yml` – builds the unsigned `.ipa` and its dSYM on macOS; on `v*` tags attaches the `.ipa` to the release and uploads the dSYM to Sentry (`SENTRY_AUTH_TOKEN` secret, `SENTRY_ORG` and `SENTRY_PROJECT_IOS` variables).
 - `android-build.yml` – Gradle build, lint and unit tests.
 - `android-release.yml` – signed per-ABI release APKs for an `android-v*` release, called by `release.yml`.
 - `feather-source.yml` – after an iOS release, commits the `feather/source.json` update straight to main.
 - `desktop-fedora.yml` / `desktop-copr.yml` – vendor archive for `desktop-v*` releases and the COPR rebuild.
-- `release.yml` – manual release: pick a bump (`patch`, `minor`, `major` or `none`) per platform; it bumps from that platform's newest tag via `scripts/release-bump.sh`, commits to main, creates the releases with GitHub-generated notes, then calls the desktop (vendor archive, COPR), iOS build, Feather and Android release workflows.
+- `desktop-windows.yml` – builds the portable zip for a `desktop-v*` release and attaches it as `sdat-desktop-X.Y.Z-windows-x86_64.zip`; run it by hand with an existing tag to add the zip to an older release.
+- `release.yml` – manual release: pick a bump (`patch`, `minor`, `major` or `none`) per platform; it bumps from that platform's newest tag via `scripts/release-bump.sh`, commits to main, creates the releases with GitHub-generated notes, then calls the desktop (vendor archive, COPR, Arch, Windows zip), iOS build, Feather and Android release workflows.
 - `review-bot.yml` – runs the reviewers on a PR and keeps one comment with the findings, and approves the PR when they are clean; `review-bot-test.yml` tests its script.
 - On PRs, `rust.yml`, `ios-build.yml` and `android-build.yml` start with `review-gate.yml`, a called workflow that waits for the review bot and fails when it reports findings or a failed reviewer; the builds run only after it passes. `review-gate-rerun.yml` reruns the failed gates after a passing `/review`.
 - `.depot/workflows/` – Depot CI copies of `rust.yml`, `android-build.yml` and `review-gate.yml`, made with `depot ci migrate workflows`; they run beside the GitHub ones until Depot is verified. The release chain stays on GitHub because iOS needs macOS (Depot CI is Ubuntu-only) and `feather-source.yml` / `desktop-fedora.yml` use the unsupported `release` trigger. The review bot and `review-gate-rerun.yml` also stay on GitHub; the rerun only finds GitHub Actions runs, so the Depot gate runs with `--keep-waiting` and releases itself when a `/review` passes. `scripts/migrate-depot-secrets.sh` imports into a new Depot org only the secrets and variables the `.depot/workflows/` files reference.
