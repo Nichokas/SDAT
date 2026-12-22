@@ -32,7 +32,7 @@ fn filtered_search_uses_opaque_id_and_reports_a_rejected_page() {
         {"id":"a-track","type":"artists","attributes":{"name":"Track Artist"}},
         {"id":"a-album","type":"artists","attributes":{"name":"Various Artists"}}
     ],"links":{"meta":{"nextCursor":"next+page"}}}"#;
-    const SECOND: &str = r#"{"data":[{"id":"2","type":"tracks"}],"included":[{"id":"2","type":"tracks"}]}"#;
+    const SECOND: &str = r#"{"data":[{"id":"2","type":"tracks"}],"included":[{"id":"2","type":"tracks"}],"links":{"meta":{"nextCursor":""}}}"#;
 
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock TIDAL");
     assert!(config::install(Box::new(Local(format!("http://{}", listener.local_addr().expect("mock address"))))));

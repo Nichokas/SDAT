@@ -74,6 +74,7 @@ impl From<CoreError> for FfiError {
             CoreError::Network(detail) => Self::Network { detail },
             CoreError::Http { status, message: detail } => Self::Http { status, detail },
             CoreError::Decode(detail) => Self::Decode { detail },
+            CoreError::RepeatedCursor => Self::Decode { detail: e.to_string() },
             CoreError::LastFm { code, message: detail } => Self::LastFm { code, detail },
             CoreError::Cancelled(_) => Self::Cancelled,
             CoreError::Io(detail) | CoreError::Other(detail) => Self::Other { detail },

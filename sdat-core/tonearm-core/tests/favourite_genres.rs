@@ -6,7 +6,7 @@ use std::net::{TcpListener, TcpStream};
 use serde_json::{Value, json};
 use tonearm_core::auth::{self, TokenStore, UserCredentials};
 use tonearm_core::config::{self, Config};
-use tonearm_core::genres::{self, FavouriteTrack, GenreCount};
+use tonearm_core::genres::{FavouriteTrack, GenreTally};
 use tonearm_core::service;
 use tonearm_core::sort::{Order, SortDirection, TrackSort};
 
@@ -85,8 +85,8 @@ fn genre_names(tracks: &[FavouriteTrack]) -> Vec<(&str, Vec<&str>)> {
     tracks.iter().map(|t| (t.track.id(), t.genres.iter().map(|g| g.name.as_str()).collect())).collect()
 }
 
-fn chips(counts: &[GenreCount]) -> Vec<(&str, &str, usize)> {
-    counts.iter().map(|c| (c.genre.id.as_str(), c.genre.name.as_str(), c.tracks)).collect()
+fn chips(counts: &GenreTally) -> Vec<(&str, &str, usize)> {
+    counts.ranked().into_iter().map(|count| (count.genre.id.as_str(), count.genre.name.as_str(), count.tracks)).collect()
 }
 
 #[test]
@@ -95,16 +95,19 @@ fn genres_are_counted_over_the_pages_loaded_so_far() {
     assert!(config::install(Box::new(Local(format!("http://{}", listener.local_addr().expect("mock address"))))));
     assert!(auth::install(Box::new(SignedIn)));
     std::thread::spawn(move || listener.incoming().for_each(|stream| serve(stream.expect("accept request"))));
-    let mut pages = service::favourite_tracks("me", Order { by: TrackSort::Artist, direction: SortDirection::Ascending });
-    assert_eq!(genres::tally(pages.items()), []);
+    let mut pages = service::favourite_tracks("me", Order { by: TrackSort::Artist, direction: SortDirection::Ascending }).into_stream();
+    let mut genres = GenreTally::default();
+    assert!(chips(&genres).is_empty());
 
-    let first = pages.next_page().expect("first page");
+    let first = pages.next_page().unwrap().expect("first page");
     assert_eq!(genre_names(&first), [("1", vec!["Hip Hop/Rap", "Hip Hop"]), ("2", vec!["Rock"]), ("3", vec![])]);
     assert_eq!(first[0].track.title(), "Song 1");
-    assert_eq!(chips(&genres::tally(pages.items())), [("25", "Hip Hop", 1), ("6", "Hip Hop/Rap", 1), ("2", "Rock", 1)]);
+    genres.add(&first);
+    assert_eq!(chips(&genres), [("25", "Hip Hop", 1), ("6", "Hip Hop/Rap", 1), ("2", "Rock", 1)]);
 
-    let second = pages.next_page().expect("second page");
+    let second = pages.next_page().unwrap().expect("second page");
     assert_eq!(genre_names(&second), [("4", vec!["Rock"]), ("5", vec!["Rock"])]);
-    assert_eq!(chips(&genres::tally(pages.items())), [("2", "Rock", 3), ("25", "Hip Hop", 1), ("6", "Hip Hop/Rap", 1)]);
-    assert!(pages.is_consumed());
+    genres.add(&second);
+    assert_eq!(chips(&genres), [("2", "Rock", 3), ("25", "Hip Hop", 1), ("6", "Hip Hop/Rap", 1)]);
+    assert!(pages.next_page().unwrap().is_none());
 }

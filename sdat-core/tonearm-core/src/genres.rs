@@ -27,15 +27,25 @@ pub struct GenreCount {
     pub tracks: usize,
 }
 
-/// The genres of `tracks`, the most common first, then by name.
-pub fn tally(tracks: &[FavouriteTrack]) -> Vec<GenreCount> {
-    let mut counts: HashMap<&str, GenreCount> = HashMap::new();
-    for genre in tracks.iter().flat_map(|t| &t.genres) {
-        counts.entry(&genre.id).or_insert_with(|| GenreCount { genre: genre.clone(), tracks: 0 }).tracks += 1;
+#[derive(Debug, Default)]
+pub struct GenreTally(HashMap<String, GenreCount>);
+
+impl GenreTally {
+    pub fn add(&mut self, tracks: &[FavouriteTrack]) {
+        for genre in tracks.iter().flat_map(|track| &track.genres) {
+            if let Some(count) = self.0.get_mut(&genre.id) {
+                count.tracks += 1;
+            } else {
+                self.0.insert(genre.id.clone(), GenreCount { genre: genre.clone(), tracks: 1 });
+            }
+        }
     }
-    let mut counts: Vec<_> = counts.into_values().collect();
-    counts.sort_by(|a, b| (Reverse(a.tracks), &a.genre.name, &a.genre.id).cmp(&(Reverse(b.tracks), &b.genre.name, &b.genre.id)));
-    counts
+
+    pub fn ranked(&self) -> Vec<&GenreCount> {
+        let mut counts: Vec<_> = self.0.values().collect();
+        counts.sort_unstable_by_key(|count| (Reverse(count.tracks), &count.genre.name, &count.genre.id));
+        counts
+    }
 }
 
 pub(crate) fn resolve_favourite_tracks(page: &openapi::Relationships) -> Vec<FavouriteTrack> {
@@ -69,8 +79,10 @@ mod live {
             Box::new(move |cursor| crate::api::playlist_items(&playlist, None, cursor, &FAVOURITE_TRACK_INCLUDES)),
             Box::new(resolve_favourite_tracks),
         );
-        pages.next_page().expect("songs with genres");
-        let (loaded, genres) = (pages.items(), tally(pages.items()));
+        let loaded = pages.next_page().expect("songs with genres");
+        let mut tally = GenreTally::default();
+        tally.add(&loaded);
+        let genres = tally.ranked();
         let with_genres = loaded.iter().filter(|t| !t.genres.is_empty()).count();
         eprintln!("{with_genres} of {} tracks have genres: {:?}", loaded.len(), genres.iter().map(|c| (&c.genre.name, c.tracks)).collect::<Vec<_>>());
         assert!(!loaded.is_empty() && with_genres * 10 >= loaded.len() * 9, "TIDAL leaves genres out");
