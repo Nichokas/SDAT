@@ -224,6 +224,7 @@ static COUNTRY: Mutex<CountryState> = Mutex::new(CountryState { lookup: None, in
 /// Forget the cached user access token (after sign-in/out).
 pub fn reset_user_token() {
     USER_TOKEN.reset_session();
+    clear_home_feed_cache();
 }
 
 /// [`crate::diag::net::send`] that forgets the cached access tokens on a 401, so the next
@@ -587,6 +588,8 @@ pub fn reset_country_code() {
     g.epoch = g.epoch.wrapping_add(1);
     g.lookup = None;
     g.in_flight = None;
+    drop(g);
+    clear_home_feed_cache();
 }
 
 fn utc_offset() -> String {
@@ -624,24 +627,36 @@ fn api_url(path: &str, query: &[(&str, String)], country: &str) -> Result<reqwes
     };
     let mut url = reqwest::Url::parse(&url).with_context(|| format!("invalid url {url}"))?;
     {
-        let existing: Vec<(String, String)> = url
-            .query_pairs()
-            .filter(|(k, _)| !matches!(k.as_ref(), "deviceType" | "platform" | "countryCode" | "timeOffset" | "locale"))
-            .map(|(k, v)| (k.into_owned(), v.into_owned()))
-            .collect();
-        let mut q = url.query_pairs_mut();
-        q.clear();
-        for (k, v) in &existing {
-            q.append_pair(k, v);
+        if url.query().is_some() {
+            let existing: Vec<(String, String)> = url
+                .query_pairs()
+                .filter(|(k, _)| !matches!(k.as_ref(), "deviceType" | "platform" | "countryCode" | "timeOffset" | "locale"))
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+            let mut q = url.query_pairs_mut();
+            q.clear();
+            for (k, v) in &existing {
+                q.append_pair(k, v);
+            }
+            for (k, v) in query {
+                q.append_pair(k, v);
+            }
+            q.append_pair("deviceType", "BROWSER");
+            q.append_pair("platform", "WEB");
+            q.append_pair("countryCode", country);
+            q.append_pair("timeOffset", &utc_offset());
+            q.append_pair("locale", &locale());
+        } else {
+            let mut q = url.query_pairs_mut();
+            for (k, v) in query {
+                q.append_pair(k, v);
+            }
+            q.append_pair("deviceType", "BROWSER");
+            q.append_pair("platform", "WEB");
+            q.append_pair("countryCode", country);
+            q.append_pair("timeOffset", &utc_offset());
+            q.append_pair("locale", &locale());
         }
-        for (k, v) in query {
-            q.append_pair(k, v);
-        }
-        q.append_pair("deviceType", "BROWSER");
-        q.append_pair("platform", "WEB");
-        q.append_pair("countryCode", country);
-        q.append_pair("timeOffset", &utc_offset());
-        q.append_pair("locale", &locale())
     };
     Ok(url)
 }
@@ -1547,8 +1562,81 @@ pub fn artist_page(id: &str) -> Result<legacy::ArtistPage> {
     get_json(&format!("/v2/artist/{id}"), &[])
 }
 
+const HOME_FEED_TTL: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
+struct HomeFeedCache {
+    cached: Option<(String, String, Instant, legacy::Page2)>,
+    in_flight: Option<(u64, String, String, Arc<InFlight<Result<legacy::Page2>>>)>,
+    epoch: u64,
+}
+
+static HOME_FEED: Mutex<HomeFeedCache> = Mutex::new(HomeFeedCache { cached: None, in_flight: None, epoch: 0 });
+
+pub fn clear_home_feed_cache() {
+    let mut g = HOME_FEED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    g.epoch = g.epoch.wrapping_add(1);
+    g.cached = None;
+    g.in_flight = None;
+}
+
 pub fn home_feed_static() -> Result<legacy::Page2> {
-    get_json("/v2/home/feed/static", &[])
+    struct FlightGuard {
+        flight: Arc<InFlight<Result<legacy::Page2>>>,
+        finished: bool,
+    }
+    impl Drop for FlightGuard {
+        fn drop(&mut self) {
+            if !self.finished {
+                let mut g = HOME_FEED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if g.in_flight.as_ref().is_some_and(|(_, _, _, f)| Arc::ptr_eq(f, &self.flight)) {
+                    g.in_flight = None;
+                }
+                drop(g);
+                self.flight.finish(Err(CoreError::Other("home feed fetch aborted".into())));
+            }
+        }
+    }
+
+    let user = crate::auth::tokens().user_id();
+    let country = country_code();
+    let (flight, epoch) = {
+        let mut g = HOME_FEED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((u, c, at, page)) = &g.cached
+            && *u == user
+            && *c == country
+            && at.elapsed() < HOME_FEED_TTL
+        {
+            return Ok(page.clone());
+        }
+        if let Some((_, u, c, running)) = &g.in_flight
+            && *u == user
+            && *c == country
+        {
+            let running = Arc::clone(running);
+            drop(g);
+            return running.wait();
+        }
+        let flight = InFlight::new();
+        g.in_flight = Some((g.epoch, user.clone(), country.clone(), Arc::clone(&flight)));
+        (flight, g.epoch)
+    };
+    let mut guard = FlightGuard { flight: Arc::clone(&flight), finished: false };
+    let res: Result<legacy::Page2> = get_json("/v2/home/feed/static", &[]);
+    {
+        let mut g = HOME_FEED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if g.in_flight.as_ref().is_some_and(|(_, _, _, f)| Arc::ptr_eq(f, &flight)) {
+            g.in_flight = None;
+        }
+        if let Ok(page) = &res
+            && g.epoch == epoch
+        {
+            g.cached = Some((user, country, Instant::now(), page.clone()));
+        }
+    }
+    guard.finished = true;
+    flight.finish(res.clone());
+    res
 }
 
 /// Items of a home row's "view all" page (`items` either at the top level or in its first row).

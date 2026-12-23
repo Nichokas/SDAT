@@ -76,17 +76,17 @@ fn resolve_playlist_tracks(r: &openapi::Relationships) -> Vec<Track> {
     r.data
         .iter()
         .filter_map(|item| {
-            let mut track = r.included.tracks(std::slice::from_ref(item)).first().map(track_from_openapi)?;
+            let mut track = track_from_openapi(&r.included.track(item)?);
             track.playlist_item_id = item.meta.as_ref().and_then(|meta| meta.get("itemId")?.as_str()).filter(|id| !id.is_empty()).map(str::to_owned);
             Some(track)
         })
         .collect()
 }
 
-const TRACK_INCLUDES: [&str; 2] = ["items.artists.profileArt", "items.albums.coverArt"];
+const TRACK_INCLUDES: [&str; 2] = ["items.artists", "items.albums.coverArt"];
 
 pub fn get_album(id: &str) -> Result<Album> {
-    Ok(album_from_openapi(&api::album(id, &["artists.profileArt", "coverArt"])?))
+    Ok(album_from_openapi(&api::album(id, &["artists", "coverArt"])?))
 }
 pub fn get_album_info(id: &str) -> Result<AlbumInfo> {
     Ok(album_info_from_openapi(&api::album(id, &["coverArt"])?))
@@ -102,7 +102,7 @@ pub fn get_artist_info(id: &str) -> Result<ArtistInfo> {
     Ok(artist_from_openapi(&api::artist(id, &["profileArt"])?))
 }
 pub fn get_playlist(id: &str) -> Result<Playlist> {
-    Ok(playlist_from_openapi(&api::playlist(id, &["coverArt", "ownerProfiles.profileArt"])?))
+    Ok(playlist_from_openapi(&api::playlist(id, &["coverArt", "ownerProfiles"])?))
 }
 pub fn get_playlist_info(id: &str) -> Result<PlaylistInfo> {
     Ok(playlist_info_from_openapi(&api::playlist(id, &["coverArt"])?))
@@ -113,17 +113,52 @@ pub fn get_playlist_tracks(id: &str, order: Option<Order<TrackSort>>) -> Paginat
     Paginator::new(Box::new(move |c| api::playlist_items(&id, order, c, &TRACK_INCLUDES)), Box::new(resolve_playlist_tracks))
 }
 
-const ONE_TRACK_INCLUDES: [&str; 2] = ["albums.coverArt", "artists.profileArt"];
+const ONE_TRACK_INCLUDES: [&str; 2] = ["albums.coverArt", "artists"];
 
 pub fn get_track(id: &str) -> Result<Track> {
     Ok(track_from_openapi(&api::track(id, &ONE_TRACK_INCLUDES)?))
 }
 
+const TRACK_BATCH_CONCURRENCY: usize = 4;
+
 /// The tracks with these ids, in this order, without the ones TIDAL does not have.
 pub fn get_tracks(ids: &[String]) -> Result<Vec<Track>> {
-    let mut found = std::collections::HashMap::new();
-    for chunk in ids.chunks(api::TRACKS_PER_REQUEST) {
-        let page = api::tracks(chunk, &ONE_TRACK_INCLUDES)?;
+    let chunks: Vec<&[String]> = ids.chunks(api::TRACKS_PER_REQUEST).collect();
+    if chunks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pages = if chunks.len() == 1 {
+        vec![api::tracks(chunks[0], &ONE_TRACK_INCLUDES)?]
+    } else {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let workers = chunks.len().min(TRACK_BATCH_CONCURRENCY);
+        let results: Vec<std::sync::Mutex<Option<Result<openapi::Response<Vec<openapi::TrackData>>>>>> =
+            (0..chunks.len()).map(|_| std::sync::Mutex::new(None)).collect();
+        std::thread::scope(|s| {
+            for _ in 0..workers {
+                s.spawn(|| {
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= chunks.len() {
+                            break;
+                        }
+                        let res = api::tracks(chunks[i], &ONE_TRACK_INCLUDES);
+                        *results[i].lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(res);
+                    }
+                });
+            }
+        });
+        let mut pages = Vec::with_capacity(chunks.len());
+        for slot in results {
+            let res = slot.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(r) = res {
+                pages.push(r?);
+            }
+        }
+        pages
+    };
+    let mut found = std::collections::HashMap::with_capacity(ids.len());
+    for page in pages {
         for data in page.data {
             let track = openapi::Track { data, included: page.included.clone(), links: openapi::Links::default() };
             found.insert(track.data.id.clone(), track_from_openapi(&track));

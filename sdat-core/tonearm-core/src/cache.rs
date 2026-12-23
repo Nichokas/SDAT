@@ -82,6 +82,7 @@ pub fn clear() {
         s.lists.clear();
         s.total = 0;
     });
+    crate::api::clear_home_feed_cache();
 }
 
 pub fn invalidate(key: &str) {

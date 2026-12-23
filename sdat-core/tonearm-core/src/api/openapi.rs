@@ -220,6 +220,14 @@ impl IncludedObjects {
     pub fn tracks(&self, rels: &[Relationship]) -> Vec<Track> {
         self.wrap(rels, OBJECT_TYPE_TRACKS)
     }
+    pub fn track(&self, rel: &Relationship) -> Option<Track> {
+        if !rel.type_.is_empty() && rel.type_ != OBJECT_TYPE_TRACKS {
+            return None;
+        }
+        let idx = *self.0.by_type.get(OBJECT_TYPE_TRACKS)?.get(&rel.id)?;
+        let data = TrackData::deserialize(&self.0.objects[idx].raw).ok()?;
+        Some(Response { data, included: self.clone(), links: Links::default() })
+    }
     pub fn plain_genres(&self, rels: &[Relationship]) -> Vec<GenreData> {
         self.plain(rels, OBJECT_TYPE_GENRES)
     }

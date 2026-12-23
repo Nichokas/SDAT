@@ -692,9 +692,9 @@ impl Worker {
 
     /// What follows the current entry of `queue`, from reads that agree on its revision.
     fn read_tail(queue: &str) -> Result<Tail> {
-        let head = wire::head(queue)?;
+        let head = wire::head_bare(queue)?;
         let (entries, tracks) = wire::future_tracks(queue, MAX_HANDOFF_FUTURE)?;
-        if wire::head(queue)?.revision != head.revision {
+        if wire::head_bare(queue)?.revision != head.revision {
             return Err(CoreError::Network("the queue changed while what follows was read".into()));
         }
         // Under repeat-one, TIDAL exposes the current occurrence instead of the tail.
