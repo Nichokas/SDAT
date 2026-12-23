@@ -26,7 +26,8 @@ final class DriveAccount {
                 self.login = login
                 let connection = try await login.wait()
                 guard self.attempt == attempt else { return }
-                if Keychain.set(Self.key, connection) {
+                // It names this device: a phone restored from its backup must connect under a name of its own.
+                if Keychain.set(Self.key, connection, thisDeviceOnly: true) {
                     connected = true
                 } else {
                     error = "Couldn't save the Google Drive connection to the Keychain."

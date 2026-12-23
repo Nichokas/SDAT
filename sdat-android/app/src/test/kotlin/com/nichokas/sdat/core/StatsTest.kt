@@ -248,6 +248,7 @@ class StatsTest {
 
     @Test fun aSyncThatBringsPlaysReloadsTheShownStats() = runBlocking {
         val store = store()
+        assertNull("never shown", store.reloadDevice())
         val stats = store.period(StatsSource.Device)
         stats.load()?.join()
         source.calls.clear()

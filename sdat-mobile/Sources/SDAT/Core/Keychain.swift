@@ -24,8 +24,9 @@ enum Keychain {
         SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service] as CFDictionary)
     }
 
+    /// `thisDeviceOnly`: a backup does not carry the item to another device.
     @discardableResult
-    static func set(_ key: String, _ value: String?) -> Bool {
+    static func set(_ key: String, _ value: String?, thisDeviceOnly: Bool = false) -> Bool {
         let base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -37,7 +38,7 @@ enum Keychain {
         }
         let attrs: [String: Any] = [
             kSecValueData as String: Data(value.utf8),
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+            kSecAttrAccessible as String: thisDeviceOnly ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly : kSecAttrAccessibleAfterFirstUnlock,
         ]
         let status = SecItemUpdate(base as CFDictionary, attrs as CFDictionary)
         if status == errSecItemNotFound {
