@@ -68,12 +68,27 @@ final class Boot {
         }
         // Cover prefetch once the library lists are in (or timed out).
         guard !Task.isCancelled else { return }
-        let list = covers.map { CoverURL.sized($0, points: 52) }
+        var seen = Set<String>()
+        let list = covers.map { CoverURL.sized($0, points: 52) }.filter { seen.insert($0).inserted }
         await Self.timed(6) {
             var n = 0
             await withTaskGroup(of: Void.self) { g in
-                for u in list { g.addTask { _ = await ImageStore.shared.image(u) } }
-                for await _ in g { n += 1; self.set("covers", Double(n) / Double(max(list.count, 1))) }
+                var idx = 0
+                let concurrency = min(6, list.count)
+                while idx < concurrency {
+                    let u = list[idx]
+                    idx += 1
+                    g.addTask { _ = await ImageStore.shared.image(u) }
+                }
+                for await _ in g {
+                    n += 1
+                    self.set("covers", Double(n) / Double(max(list.count, 1)))
+                    if idx < list.count, !Task.isCancelled {
+                        let u = list[idx]
+                        idx += 1
+                        g.addTask { _ = await ImageStore.shared.image(u) }
+                    }
+                }
             }
         }
         set("covers", 1)
@@ -87,6 +102,7 @@ final class Boot {
         let source = Shuffle(mixes: mixes)
         var pool: [Track] = []
         var ids = Set<String>(), albums = Set<String>(), seen = Set<String>()
+        defer { if !pool.isEmpty { DiscoverCache.save(pool) } }
         for _ in 0..<12 {
             guard !Task.isCancelled, let batch = try? await source.nextBatch(min: 60) else { break }
             for t in batch {
@@ -94,7 +110,6 @@ final class Boot {
                 if ids.insert(t.id).inserted, albums.insert(a.id).inserted, seen.insert(c).inserted { pool.append(t) }
             }
             guard !Task.isCancelled else { break }
-            if !pool.isEmpty { DiscoverCache.save(pool) }   // incremental: a timeout keeps what we have
             set("discover", Double(pool.count) / Double(Self.targetCovers))
             if pool.count >= 320 || (pool.count >= Self.targetCovers && batch.isEmpty) { break }
             if pool.count >= Self.targetCovers * 2 { break }

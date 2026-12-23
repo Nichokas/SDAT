@@ -61,18 +61,27 @@ final class KeychainTokenStore: TokenStore, @unchecked Sendable {
     private static let legacyRefreshKey = "tidal.refresh_token"
     private static let legacyUserKey = "tidal.user_id"
     private let lock = NSLock()
+    private var loaded = false
+    private var cached: StoredSession?
 
     private func readSession() -> StoredSession? {
         lock.lock()
         defer { lock.unlock() }
+        if loaded { return cached }
+        let session: StoredSession?
         if let raw = Keychain.get(Self.sessionKey),
            let data = raw.data(using: .utf8),
-           let session = try? JSONDecoder().decode(StoredSession.self, from: data)
+           let decoded = try? JSONDecoder().decode(StoredSession.self, from: data)
         {
-            return session
+            session = decoded
+        } else if let refresh = Keychain.get(Self.legacyRefreshKey) {
+            session = StoredSession(refreshToken: refresh, userId: Keychain.get(Self.legacyUserKey) ?? "")
+        } else {
+            session = nil
         }
-        guard let refresh = Keychain.get(Self.legacyRefreshKey) else { return nil }
-        return StoredSession(refreshToken: refresh, userId: Keychain.get(Self.legacyUserKey) ?? "")
+        cached = session
+        loaded = true
+        return session
     }
 
     func credentials() -> LoginTokens? {
@@ -90,6 +99,8 @@ final class KeychainTokenStore: TokenStore, @unchecked Sendable {
               Keychain.set(Self.sessionKey, String(decoding: data, as: UTF8.self)) else { return false }
         Keychain.set(Self.legacyRefreshKey, nil)
         Keychain.set(Self.legacyUserKey, nil)
+        cached = session
+        loaded = true
         return true
     }
 
@@ -99,5 +110,7 @@ final class KeychainTokenStore: TokenStore, @unchecked Sendable {
         Keychain.set(Self.sessionKey, nil)
         Keychain.set(Self.legacyRefreshKey, nil)
         Keychain.set(Self.legacyUserKey, nil)
+        cached = nil
+        loaded = true
     }
 }

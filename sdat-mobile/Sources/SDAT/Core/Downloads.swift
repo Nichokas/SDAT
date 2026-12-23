@@ -309,17 +309,24 @@ final class Downloads {
         }
     }
 
-    private func session() -> URLSession {
+    @ObservationIgnored private lazy var wifiSession: URLSession = Self.makeSession(cellular: false)
+    @ObservationIgnored private lazy var cellularSession: URLSession = Self.makeSession(cellular: true)
+
+    private static func makeSession(cellular: Bool) -> URLSession {
         let c = URLSessionConfiguration.default
-        c.allowsCellularAccess = Preferences.shared.downloadOverCellular
+        c.allowsCellularAccess = cellular
         c.waitsForConnectivity = false
         c.timeoutIntervalForRequest = 30
+        c.httpMaximumConnectionsPerHost = 6
         return URLSession(configuration: c)
+    }
+
+    private func session() -> URLSession {
+        Preferences.shared.downloadOverCellular ? cellularSession : wifiSession
     }
 
     private func fetch(_ t: Track) async throws -> Entry {
         let net = session()
-        defer { net.finishTasksAndInvalidate() }
         // Always the top tier (core asks TIDAL for FLAC_HIRES,FLAC,AACLC,HEAACV1 and it
         // returns the best the account/track allows), independent of the streaming setting.
         let s = try await SDAT.stream(trackId: t.id, request: StreamRequest(quality: .hiFi, atmos: false))

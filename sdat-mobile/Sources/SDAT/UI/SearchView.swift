@@ -60,16 +60,21 @@ struct SearchView: View {
                 let r = try await search(query: q)
                 // Only the latest query may write results (the FFI call can't be cancelled).
                 guard !Task.isCancelled, current(q, gen) else { return }
-                var artist: ArtistOverview?
-                if let a = r.artists.first, a.name.localizedCaseInsensitiveContains(q) || q.localizedCaseInsensitiveContains(a.name) {
-                    artist = ArtistCache.overviews[a.id]
-                    if artist == nil { artist = try? await artistOverview(id: a.id) }
-                    if let artist { ArtistCache.overviews[a.id] = artist }
-                    guard !Task.isCancelled, current(q, gen) else { return }
+                let match = r.artists.first.flatMap {
+                    ($0.name.localizedCaseInsensitiveContains(q) || q.localizedCaseInsensitiveContains($0.name)) ? $0 : nil
                 }
+                let cachedArtist = match.flatMap { ArtistCache.overviews[$0.id] }
                 var t = Transaction(); t.disablesAnimations = true
                 withTransaction(t) {
-                    debounced = q; results = r; topArtist = artist; error = nil; searching = false
+                    debounced = q; results = r; topArtist = cachedArtist; error = nil; searching = false
+                }
+                if let a = match, !ArtistCache.isFresh(a.id) {
+                    if let fetched = try? await artistOverview(id: a.id) {
+                        ArtistCache.putOverview(a.id, fetched)
+                        if !Task.isCancelled, current(q, gen) {
+                            topArtist = fetched
+                        }
+                    }
                 }
             } catch {
                 guard !Task.isCancelled, current(q, gen) else { return }
