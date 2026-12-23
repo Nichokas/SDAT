@@ -16,6 +16,7 @@ import uniffi.tonearm_ffi.Track
 import uniffi.tonearm_ffi.homeMixes
 
 private const val POOL_TARGET = 320
+private const val POOL_TTL_MS = 6L * 3600_000L
 
 /**
  * Discover's plane and home mixes for the session. They outlive the tab, as on iOS, so switching tabs neither
@@ -44,10 +45,15 @@ object Discover {
         error = null
         if (tracks.isEmpty()) tracks = withContext(Dispatchers.IO) { cache.load() }
         val hadCache = tracks.isNotEmpty()
+        val cacheFresh = hadCache && withContext(Dispatchers.IO) { cache.isFresh(POOL_TTL_MS) }
         val pool = CoverPool()
         var cutShort = false
         try {
             mixes = homeMixes()
+            if (cacheFresh) {
+                loaded = true
+                return
+            }
             Shuffle(mixes).use { source ->
                 repeat(10) {
                     val batch = try {

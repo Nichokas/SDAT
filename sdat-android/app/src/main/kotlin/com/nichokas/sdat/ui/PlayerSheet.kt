@@ -44,6 +44,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -261,6 +262,9 @@ private fun Scrubber(playback: Playback, modifier: Modifier = Modifier) {
         }
         val end = dragEnd ?: maxOf(playback.duration, 1.0)
         val displayed = if (locked) shown else scrub ?: shown
+        val shownSec by remember(locked, playback.duration) {
+            derivedStateOf { (if (locked) shown else scrub ?: shown).toInt() }
+        }
         Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Slider(
                 value = displayed.coerceIn(0.0, end).toFloat(),
@@ -283,14 +287,19 @@ private fun Scrubber(playback: Playback, modifier: Modifier = Modifier) {
                     dragEnd = null
                 },
             )
-            Row(Modifier.fillMaxWidth()) {
-                val digits = SdatType.caption1.copy(fontFeatureSettings = "tnum")
-                val secondary = SdatTheme.colors.secondaryContent
-                Text(Fmt.time(displayed), style = digits, color = secondary)
-                Spacer(Modifier.weight(1f))
-                Text("-" + Fmt.time(maxOf(0.0, playback.duration - displayed)), style = digits, color = secondary)
-            }
+            ScrubberTimes(shownSec, playback.duration)
         }
+    }
+}
+
+@Composable
+private fun ScrubberTimes(shownSec: Int, duration: Double) {
+    Row(Modifier.fillMaxWidth()) {
+        val digits = SdatType.caption1.copy(fontFeatureSettings = "tnum")
+        val secondary = SdatTheme.colors.secondaryContent
+        Text(Fmt.time(shownSec.toDouble()), style = digits, color = secondary)
+        Spacer(Modifier.weight(1f))
+        Text("-" + Fmt.time(maxOf(0.0, duration - shownSec.toDouble())), style = digits, color = secondary)
     }
 }
 

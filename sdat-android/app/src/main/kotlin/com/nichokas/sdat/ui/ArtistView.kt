@@ -66,9 +66,10 @@ fun ArtistView(id: String) {
     val more = remember(id) { MoreTopTracks(id, scope) }
     DisposableEffect(more) { onDispose { more.close() } }
     LaunchedEffect(id, attempt) {
+        if (attempt == 0 && ArtistCache.isFresh(id)) return@LaunchedEffect
         try {
             val o = artistOverview(id)
-            ArtistCache.overviews[id] = o
+            ArtistCache.putOverview(id, o)
             // The extra tracks were picked against the old list.
             if ((state as? PageLoad.Ready)?.value?.topTracks?.map { it.id } != o.topTracks.map { it.id }) more.reset()
             state = PageLoad.Ready(o)

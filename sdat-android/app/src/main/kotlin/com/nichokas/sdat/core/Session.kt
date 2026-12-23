@@ -36,6 +36,9 @@ import uniffi.tonearm_ffi.sessionChanged
 class Session(context: Context) : TokenStore {
     private val app = context.applicationContext
     private val prefs = context.getSharedPreferences("session", Context.MODE_PRIVATE)
+    private val tokenLock = Any()
+    private var tokenLoaded = false
+    private var cachedTokens: LoginTokens? = null
 
     var signedIn by mutableStateOf(refreshToken() != null)
         private set
@@ -74,15 +77,20 @@ class Session(context: Context) : TokenStore {
         }
     }
 
-    override fun credentials(): LoginTokens? {
-        val session = prefs.all
-        val refresh = (session[REFRESH] as? String)?.let(Vault::decrypt) ?: return null
-        return LoginTokens(refresh, session[USER] as? String ?: "")
+    private fun readCached(): LoginTokens? = synchronized(tokenLock) {
+        if (!tokenLoaded) {
+            val refresh = prefs.getString(REFRESH, null)?.let(Vault::decrypt)
+            cachedTokens = refresh?.let { LoginTokens(it, prefs.getString(USER, null) ?: "") }
+            tokenLoaded = true
+        }
+        cachedTokens
     }
 
-    override fun refreshToken(): String? = prefs.getString(REFRESH, null)?.let(Vault::decrypt)
+    override fun credentials(): LoginTokens? = readCached()
 
-    override fun userId(): String? = prefs.getString(USER, null)
+    override fun refreshToken(): String? = readCached()?.refreshToken
+
+    override fun userId(): String? = readCached()?.userId
 
     fun signIn(tokens: LoginTokens) {
         val replacing = signedIn
@@ -100,6 +108,10 @@ class Session(context: Context) : TokenStore {
             clear()
             putString(REFRESH, Vault.encrypt(tokens.refreshToken))
             putString(USER, tokens.userId)
+        }
+        synchronized(tokenLock) {
+            cachedTokens = tokens
+            tokenLoaded = true
         }
         Favs.clear()
         OwnPlaylists.clear()
@@ -122,6 +134,10 @@ class Session(context: Context) : TokenStore {
         DiscoverCache.of(app).clear()
         Downloads.removeAll()
         prefs.edit { clear() }
+        synchronized(tokenLock) {
+            cachedTokens = null
+            tokenLoaded = true
+        }
         picture.value = null
         pictureLoaded = false
         Favs.clear()

@@ -102,15 +102,18 @@ private class RemoteRecents {
     var items by mutableStateOf(emptyList<RecentItem>())
     var error by mutableStateOf<String?>(null)
     private var loading = false
+    private var loadedAt = 0L
     var refreshing by mutableStateOf(false)
         private set
 
     suspend fun load(manual: Boolean = false) {
         if (loading) return
+        if (!manual && loadedAt > 0L && System.currentTimeMillis() - loadedAt < RECENTS_TTL_MS) return
         loading = true
         refreshing = manual
         try {
             items = recents()
+            loadedAt = System.currentTimeMillis()
             error = null
         } catch (e: CancellationException) {
             throw e
@@ -120,6 +123,10 @@ private class RemoteRecents {
             loading = false
             refreshing = false
         }
+    }
+
+    private companion object {
+        const val RECENTS_TTL_MS = 5L * 60_000L
     }
 }
 
