@@ -75,7 +75,7 @@ fn now_playing(meta: TrackMeta) {
     });
 }
 
-/// Also keeps the play for the device's own stats, whatever scrobbling is set to.
+/// Also keeps the play for the device's own stats and syncs them, whatever scrobbling is set to.
 fn scrobble(meta: TrackMeta, play: Play) {
     let c = config();
     std::thread::spawn(move || {
@@ -92,6 +92,7 @@ fn scrobble(meta: TrackMeta, play: Play) {
                 log_error_or_log_out("scrobbling", &e, c.lfm_sk);
             }
         }
+        crate::drive::sync();
     });
 }
 

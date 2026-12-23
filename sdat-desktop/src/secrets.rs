@@ -2,7 +2,7 @@
 //! on Unix, the Credential Manager on Windows. Sign-ins stored under the legacy `dev.dergs.Tonearm`
 //! schema are copied over by `migrate` on first start.
 
-use std::sync::RwLock;
+use std::sync::{Mutex, PoisonError, RwLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::Engine;
@@ -17,6 +17,7 @@ mod store;
 pub(crate) use store::{lookup as lookup_in, store as store_in};
 
 pub(crate) const REFRESH_TOKEN_KEY: &str = "refresh_token";
+const DRIVE_KEY: &str = "google_drive";
 
 static SESSION: Session = Session { gate: RwLock::new(()), generation: AtomicU64::new(0) };
 
@@ -128,6 +129,37 @@ fn delete_refresh_token() -> anyhow::Result<()> {
     })
 }
 
+/// Held by every change, so that deleting a connection Google refused cannot hit the one that replaces it.
+static DRIVE_CHANGE: Mutex<()> = Mutex::new(());
+
+/// The Google Drive connection, a secret.
+pub fn drive_connection() -> Result<Option<String>, store::Error> {
+    lookup(DRIVE_KEY)
+}
+
+pub fn set_drive_connection(connection: &str) -> Result<(), store::Error> {
+    let _guard = DRIVE_CHANGE.lock().unwrap_or_else(PoisonError::into_inner);
+    store::store(crate::settings::APP_ID, DRIVE_KEY, "SDAT Google Drive Connection", connection)
+}
+
+pub fn delete_drive_connection() -> Result<(), store::Error> {
+    let _guard = DRIVE_CHANGE.lock().unwrap_or_else(PoisonError::into_inner);
+    store::clear(crate::settings::APP_ID, DRIVE_KEY)
+}
+
+/// Deletes the connection only while it is still `used`. True when it did.
+pub fn delete_drive_connection_if(used: &str) -> Result<bool, store::Error> {
+    let _guard = DRIVE_CHANGE.lock().unwrap_or_else(PoisonError::into_inner);
+    delete_if(used, drive_connection, || store::clear(crate::settings::APP_ID, DRIVE_KEY))
+}
+
+fn delete_if<E>(used: &str, stored: impl FnOnce() -> Result<Option<String>, E>, delete: impl FnOnce() -> Result<(), E>) -> Result<bool, E> {
+    if stored()?.as_deref() != Some(used) {
+        return Ok(false);
+    }
+    delete().map(|()| true)
+}
+
 /// Extracts the `uid` claim from the refresh token JWT.
 pub fn user_id_from_token(token: &str) -> String {
     let parts: Vec<&str> = token.split('.').collect();
@@ -164,6 +196,23 @@ mod tests {
         let stale: Option<()> = session.run(before, || panic!("write reached the replacement account")).unwrap();
         assert_eq!(stale, None);
         assert_eq!(session.run(session.generation(), || Ok("saved")).unwrap(), Some("saved"));
+    }
+
+    #[test]
+    fn a_refused_connection_is_deleted_only_while_it_is_the_stored_one() {
+        let refuse = |stored: Option<&str>| {
+            let mut deleted = false;
+            let told = super::delete_if("used", || Ok::<_, ()>(stored.map(Into::into)), || {
+                deleted = true;
+                Ok(())
+            });
+            assert_eq!(told, Ok(deleted));
+            deleted
+        };
+        assert!(refuse(Some("used")));
+        assert!(!refuse(Some("its replacement")));
+        assert!(!refuse(None));
+        assert_eq!(super::delete_if("used", || Ok(Some("used".into())), || Err("locked")), Err("locked"));
     }
 
     #[test]

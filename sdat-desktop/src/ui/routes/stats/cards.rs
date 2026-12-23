@@ -512,8 +512,9 @@ pub fn matches(matches: &[MusicalMatch]) -> gtk::Widget {
     body.upcast()
 }
 
-pub fn footer(source: &Source, updated_at: Option<i64>, now: i64) -> gtk::Widget {
+pub fn footer(source: &Source, drive: bool, updated_at: Option<i64>, now: i64) -> gtk::Widget {
     let from = match source {
+        Source::Device if drive => "Counts the plays on your devices connected to Google Drive",
         Source::Device => "Counts only the plays on this device",
         Source::LastFm(_) => "Data from Last.fm",
     };

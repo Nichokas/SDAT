@@ -11,8 +11,8 @@ use crate::i18n::{tr, trf, trn};
 use crate::ui::accels::PRIMARY;
 use crate::ui::components::sidebar::{lyrics, player_view, queue};
 use crate::ui::components::{RouteButton, linking, media_viewer};
-use crate::ui::dsl::{on_signal, clamp, W, spacing, hstack, on_state, on_state_lazy, vstack};
-use crate::{api, model, player, router, secrets, settings, state};
+use crate::ui::dsl::{on_signal, clamp, W, label, spacing, hstack, on_state, on_state_lazy, vstack};
+use crate::{api, drive, model, player, router, secrets, settings, state};
 
 thread_local! {
     static WINDOW: RefCell<Option<adw::ApplicationWindow>> = const { RefCell::new(None) };
@@ -1160,7 +1160,7 @@ fn present_preferences(window: &adw::ApplicationWindow) {
     lfm_row.add_suffix(&lfm_button);
     let logged_in = Rc::new(std::cell::Cell::new(!settings::lastfm_token().is_empty()));
     let stats_row = settings::has_scrobbling_key(settings::STATS_FROM_LASTFM)
-        .then(|| switch_row(&tr("Stats from Last.fm"), &tr("Off: stats count only the plays on this device"), &scr, settings::STATS_FROM_LASTFM));
+        .then(|| switch_row(&tr("Stats from Last.fm"), &tr("Off: stats count the plays recorded by SDAT"), &scr, settings::STATS_FROM_LASTFM));
     let refresh: Rc<dyn Fn()> = {
         let (row, btn, li) = (lfm_row.downgrade(), lfm_button.downgrade(), Rc::clone(&logged_in));
         let stats_row = stats_row.as_ref().map(ObjectExt::downgrade);
@@ -1250,9 +1250,103 @@ fn present_preferences(window: &adw::ApplicationWindow) {
                     .chain(stats_row.as_ref().map(Cast::upcast_ref::<gtk::Widget>))
                     .collect::<Vec<_>>(),
             ),
+            drive_group(&d, window),
         ],
     ));
     d.present(Some(window));
+}
+
+fn drive_group(d: &adw::PreferencesDialog, window: &adw::ApplicationWindow) -> adw::PreferencesGroup {
+    let row = adw::ActionRow::builder().subtitle(tr("Stats count the plays on all your connected devices")).build();
+    let button = gtk::Button::new().valign(gtk::Align::Center);
+    row.add_suffix(&button);
+    let g = group("Google Drive", "", &[row.upcast_ref()]);
+    let b = button.downgrade();
+    on_state(drive::connected(), &g, move |g, &connected| {
+        g.set_visible(connected || drive::available());
+        row.set_title(&if connected { tr("Disconnect Google Drive") } else { tr("Connect Google Drive…") });
+        if let Some(b) = b.upgrade() {
+            b.set_icon_name(if connected { "system-log-out-symbolic" } else { "key-login-symbolic" });
+        }
+    });
+    let (dw, win) = (d.downgrade(), window.downgrade());
+    button.connect_clicked(move |b| {
+        let (b, dw, win) = (b.clone(), dw.clone(), win.clone());
+        b.set_sensitive(false);
+        glib::spawn_future_local(async move {
+            if drive::connected().get() {
+                match drive::disconnect().await {
+                    Ok(()) => dialog_toast(&dw, &tr("Disconnected from Google Drive")),
+                    Err(e) => {
+                        log::error!("error deleting the Google Drive connection from the keyring: {e:#}");
+                        dialog_toast(&dw, &tr("The keyring could not delete the connection to Google Drive"));
+                    }
+                }
+            } else {
+                connect_drive(&dw, win.upgrade()).await;
+            }
+            b.set_sensitive(true);
+        });
+    });
+    g
+}
+
+async fn connect_drive(d: &glib::WeakRef<adw::PreferencesDialog>, window: Option<adw::ApplicationWindow>) {
+    match drive_configure(window).await {
+        Err(e) => {
+            log::log!(crate::diagnostics::warn_on_network(&e), "Google Drive connection failed error={e:#}");
+            dialog_toast(d, &tr("An error occurred while connecting to Google Drive"));
+        }
+        Ok(None) => {}
+        Ok(Some(connection)) => match drive::connect(connection).await {
+            Ok(()) => dialog_toast(d, &tr("Connected to Google Drive")),
+            Err(e) => {
+                log::error!("failed to store the Google Drive connection error={e:#}");
+                dialog_toast(d, &tr("Google Drive is not connected: the keyring could not store the connection"));
+            }
+        },
+    }
+}
+
+/// Shows the code to type at Google and waits for the approval. Returns the connection, or `None` when the user cancelled.
+async fn drive_configure(window: Option<adw::ApplicationWindow>) -> anyhow::Result<Option<String>> {
+    let challenge = api::run(drive::begin).await?;
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let ad = drive_dialog(&challenge, window.as_ref(), &cancelled);
+    ad.present(window.as_ref());
+    let c = Arc::clone(&cancelled);
+    let result = api::run(move || drive::finish(&challenge, &|| c.load(Ordering::SeqCst))).await;
+    if cancelled.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
+    ad.close();
+    result.map(Some)
+}
+
+fn drive_dialog(challenge: &drive::Challenge, window: Option<&adw::ApplicationWindow>, cancelled: &Arc<AtomicBool>) -> adw::AlertDialog {
+    let ad = adw::AlertDialog::new(Some(&tr("Connect Google Drive")), Some(&tr("Enter this code on the Google page, then allow SDAT to keep your plays in its own hidden folder.")));
+    ad.add_css_class("no-response");
+    let c = Arc::clone(cancelled);
+    ad.connect_closed(move |_| c.store(true, Ordering::SeqCst));
+    let code = label(&challenge.user_code).class("title-1");
+    code.set_selectable(true);
+    let open = gtk::Button::with_label(&tr("Copy Code and Open Google")).class("suggested-action").hpadding(20).vpadding(10);
+    let (text, url, w) = (challenge.user_code.clone(), challenge.verification_url.clone(), window.cloned());
+    open.connect_clicked(move |b| {
+        b.clipboard().set_text(&text);
+        gtk::UriLauncher::new(&url).launch(w.as_ref(), gio::Cancellable::NONE, |_| {});
+    });
+    let cancel = gtk::Button::with_label(&tr("Cancel")).hpadding(20).vpadding(10);
+    let a = ad.downgrade();
+    cancel.connect_clicked(move |_| {
+        if let Some(a) = a.upgrade() {
+            a.close();
+        }
+    });
+    ad.set_extra_child(Some(&spacing(vstack(&[code.upcast_ref(), spacing(vstack(&[open.upcast_ref(), cancel.upcast_ref()]), 10).upcast_ref()]), 20)));
+    // Otherwise the code gets the focus and shows as selected.
+    ad.set_focus(Some(&open));
+    ad
 }
 
 /// Port of LastFm.Configure: token, browser auth, poll every 5s for a session.
