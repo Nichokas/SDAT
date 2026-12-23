@@ -62,6 +62,9 @@ fn config() -> Config {
 
 fn now_playing(meta: TrackMeta) {
     let c = config();
+    if !c.lb && !c.lfm {
+        return;
+    }
     std::thread::spawn(move || {
         if c.lb {
             listenbrainz_send(&c.lb_url, &c.lb_token, &listenbrainz_request(&meta, None));
@@ -76,6 +79,9 @@ fn now_playing(meta: TrackMeta) {
 
 fn scrobble(meta: TrackMeta, listened_at: i64) {
     let c = config();
+    if !c.lb && !c.lfm {
+        return;
+    }
     std::thread::spawn(move || {
         if c.lb {
             listenbrainz_send(&c.lb_url, &c.lb_token, &listenbrainz_request(&meta, Some(listened_at)));

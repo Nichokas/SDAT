@@ -429,6 +429,21 @@ impl TrackList {
         i.store.append(&empty());
     }
 
+    pub fn add_tracks(&self, tracks: impl IntoIterator<Item = Track>) {
+        let i = &self.0;
+        let mut store_tracks = i.tracks.borrow_mut();
+        let before = store_tracks.len();
+        store_tracks.extend(tracks);
+        let added = store_tracks.len() - before;
+        drop(store_tracks);
+        if added == 0 {
+            return;
+        }
+        cancel_drag(i);
+        let items: Vec<glib::Object> = (0..added).map(|_| empty()).collect();
+        i.store.splice(before as u32, 0, &items);
+    }
+
     /// Keeps the list in sync with `state` for the lifetime of the widget.
     pub fn bind_tracks(&self, st: &'static State<Vec<Track>>) {
         let w = Rc::downgrade(&self.0);

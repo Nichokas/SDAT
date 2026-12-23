@@ -14,9 +14,56 @@ mod store;
 #[path = "secrets/secret_service.rs"]
 mod store;
 
-pub(crate) use store::{lookup as lookup_in, store as store_in};
+pub(crate) use store::lookup as lookup_in;
+
+pub(crate) fn store_in(schema: &str, key: &str, label: &str, value: &str) -> Result<(), store::Error> {
+    store::store(schema, key, label, value)?;
+    if schema == crate::settings::APP_ID && key == REFRESH_TOKEN_KEY {
+        cache_token(value);
+    }
+    Ok(())
+}
 
 pub(crate) const REFRESH_TOKEN_KEY: &str = "refresh_token";
+
+#[derive(Clone)]
+struct CachedToken {
+    refresh_token: String,
+    user_id: String,
+}
+
+/// Session-scoped RAM cache of the refresh token and its derived `uid`,
+/// avoiding a synchronous libsecret D-Bus round-trip on every API request and UI row bind.
+static TOKEN_CACHE: RwLock<Option<CachedToken>> = RwLock::new(None);
+
+fn cache_token(refresh_token: &str) {
+    let entry = CachedToken {
+        user_id: user_id_from_token(refresh_token),
+        refresh_token: refresh_token.to_owned(),
+    };
+    *TOKEN_CACHE.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(entry);
+}
+
+fn read_cached_token() -> CachedToken {
+    if let Some(entry) = TOKEN_CACHE.read().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
+        return entry.clone();
+    }
+    match lookup(REFRESH_TOKEN_KEY) {
+        Ok(v) => {
+            let refresh_token = v.unwrap_or_default();
+            let entry = CachedToken {
+                user_id: user_id_from_token(&refresh_token),
+                refresh_token,
+            };
+            *TOKEN_CACHE.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(entry.clone());
+            entry
+        }
+        Err(e) => {
+            log::error!("error reading refresh token from keyring: {e}");
+            CachedToken { refresh_token: String::new(), user_id: String::new() }
+        }
+    }
+}
 
 static SESSION: Session = Session { gate: RwLock::new(()), generation: AtomicU64::new(0) };
 
@@ -96,28 +143,12 @@ pub fn healthcheck() -> Option<ServiceError> {
 }
 
 pub fn has_refresh_token() -> bool {
-    match lookup(REFRESH_TOKEN_KEY) {
-        Ok(Some(v)) => !v.is_empty(),
-        Ok(None) => false,
-        Err(e) => {
-            log::error!("error checking refresh token in keyring: {e}");
-            false
-        }
-    }
-}
-
-pub fn get_refresh_token() -> String {
-    match lookup(REFRESH_TOKEN_KEY) {
-        Ok(v) => v.unwrap_or_default(),
-        Err(e) => {
-            log::error!("error reading refresh token from keyring: {e}");
-            String::new()
-        }
-    }
+    !read_cached_token().refresh_token.is_empty()
 }
 
 fn set_refresh_token(token: &str) -> anyhow::Result<()> {
     store::store(crate::settings::APP_ID, REFRESH_TOKEN_KEY, "SDAT TIDAL Refresh Token", token)?;
+    cache_token(token);
     Ok(())
 }
 
@@ -125,7 +156,9 @@ fn delete_refresh_token() -> anyhow::Result<()> {
     store::clear(crate::settings::APP_ID, REFRESH_TOKEN_KEY).map_err(|e| {
         log::error!("error deleting refresh token from keyring: {e}");
         anyhow::anyhow!(e)
-    })
+    })?;
+    cache_token("");
+    Ok(())
 }
 
 /// Extracts the `uid` claim from the refresh token JWT.
@@ -149,7 +182,7 @@ pub fn user_id_from_token(token: &str) -> String {
 }
 
 pub fn user_id() -> String {
-    user_id_from_token(&get_refresh_token())
+    read_cached_token().user_id
 }
 
 #[cfg(test)]
@@ -195,8 +228,11 @@ impl tonearm_core::auth::TokenStore for KeyringTokens {
         has_refresh_token()
     }
     fn credentials(&self) -> Option<tonearm_core::auth::UserCredentials> {
-        let refresh_token = get_refresh_token();
-        (!refresh_token.is_empty()).then(|| tonearm_core::auth::UserCredentials { user_id: user_id_from_token(&refresh_token), refresh_token })
+        let cached = read_cached_token();
+        (!cached.refresh_token.is_empty()).then_some(tonearm_core::auth::UserCredentials {
+            user_id: cached.user_id,
+            refresh_token: cached.refresh_token,
+        })
     }
     fn user_id(&self) -> String {
         user_id()

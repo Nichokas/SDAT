@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use crate::model::Track;
 
@@ -29,7 +30,7 @@ const MAX_TRACKS: usize = 50_000;
 
 #[derive(Default)]
 struct Store {
-    lists: HashMap<String, Vec<Track>>,
+    lists: HashMap<String, (Vec<Track>, Instant)>,
     /// Bumped on invalidation so in-flight fetches started earlier don't write stale data.
     generation: HashMap<String, u64>,
     /// Bumped by [`clear`]; part of every key's generation, so it also
@@ -52,7 +53,11 @@ fn with<R>(f: impl FnOnce(&mut Store) -> R) -> R {
 }
 
 pub fn get(key: &str) -> Option<Vec<Track>> {
-    with(|s| s.lists.get(key).cloned())
+    with(|s| s.lists.get(key).map(|(v, _)| v.clone()))
+}
+
+pub fn is_fresh(key: &str, max_age: Duration) -> bool {
+    with(|s| s.lists.get(key).is_some_and(|(_, stored_at)| stored_at.elapsed() < max_age))
 }
 
 pub fn generation(key: &str) -> u64 {
@@ -65,12 +70,12 @@ pub fn put(key: &str, generation_at_start: u64, tracks: Vec<Track>) -> bool {
         if s.generation(key) != generation_at_start {
             return false;
         }
-        let new_total = s.total - s.lists.get(key).map_or(0, Vec::len) + tracks.len();
+        let new_total = s.total - s.lists.get(key).map_or(0, |(v, _)| v.len()) + tracks.len();
         if new_total > MAX_TRACKS {
             return false;
         }
         s.total = new_total;
-        s.lists.insert(key.to_owned(), tracks);
+        s.lists.insert(key.to_owned(), (tracks, Instant::now()));
         true
     })
 }
@@ -87,7 +92,7 @@ pub fn clear() {
 
 pub fn invalidate(key: &str) {
     with(|s| {
-        if let Some(old) = s.lists.remove(key) {
+        if let Some((old, _)) = s.lists.remove(key) {
             s.total -= old.len();
         }
         *s.generation.entry(key.to_owned()).or_default() += 1;

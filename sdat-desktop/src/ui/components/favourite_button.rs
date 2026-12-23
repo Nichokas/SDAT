@@ -45,6 +45,12 @@ pub fn favourite_button(cache: &'static FavouriteCache, id: &str) -> gtk::Button
                 render(b, false, false);
                 return;
             }
+            if let Some(cached) = cache.contains_cached(&id) {
+                fav.set(cached);
+                loading.set(false);
+                render(b, false, cached);
+                return;
+            }
             loading.set(true);
             render(b, true, fav.get());
             let w = b.downgrade();
@@ -195,6 +201,11 @@ pub fn track_favourite_button() -> (gtk::Button, SetId) {
                 render(&b, false, false);
                 return;
             };
+            if let Some(favourite) = state::TRACKS.contains_cached(id) {
+                binding.favourite.set(Some(favourite));
+                render(&b, false, favourite);
+                return;
+            }
             render(&b, true, false);
             let (w, binding, id) = (w.clone(), Rc::clone(&binding), id.to_owned());
             glib::spawn_future_local(async move {

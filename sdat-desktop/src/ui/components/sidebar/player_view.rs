@@ -136,7 +136,7 @@ fn track_cover() -> gtk::Picture {
             p.set_paintable(Some(&imgutil::missing_album()));
             return;
         };
-        let cover = event.track.cover(i32::MAX);
+        let cover = event.track.cover(640);
         let w = p.downgrade();
         *token.borrow_mut() = Some(render_cover(cover, move |pt| {
             if let Some(p) = w.upgrade() {

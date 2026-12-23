@@ -626,38 +626,36 @@ fn api_url(path: &str, query: &[(&str, String)], country: &str) -> Result<reqwes
         format!("{}{}", crate::config::get().api_base_url(), path)
     };
     let mut url = reqwest::Url::parse(&url).with_context(|| format!("invalid url {url}"))?;
-    {
-        if url.query().is_some() {
-            let existing: Vec<(String, String)> = url
-                .query_pairs()
-                .filter(|(k, _)| !matches!(k.as_ref(), "deviceType" | "platform" | "countryCode" | "timeOffset" | "locale"))
-                .map(|(k, v)| (k.into_owned(), v.into_owned()))
-                .collect();
-            let mut q = url.query_pairs_mut();
-            q.clear();
-            for (k, v) in &existing {
-                q.append_pair(k, v);
-            }
-            for (k, v) in query {
-                q.append_pair(k, v);
-            }
-            q.append_pair("deviceType", "BROWSER");
-            q.append_pair("platform", "WEB");
-            q.append_pair("countryCode", country);
-            q.append_pair("timeOffset", &utc_offset());
-            q.append_pair("locale", &locale());
-        } else {
-            let mut q = url.query_pairs_mut();
-            for (k, v) in query {
-                q.append_pair(k, v);
-            }
-            q.append_pair("deviceType", "BROWSER");
-            q.append_pair("platform", "WEB");
-            q.append_pair("countryCode", country);
-            q.append_pair("timeOffset", &utc_offset());
-            q.append_pair("locale", &locale());
+    if url.query().is_some() {
+        let existing: Vec<(String, String)> = url
+            .query_pairs()
+            .filter(|(k, _)| !matches!(k.as_ref(), "deviceType" | "platform" | "countryCode" | "timeOffset" | "locale"))
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        let mut q = url.query_pairs_mut();
+        q.clear();
+        for (k, v) in &existing {
+            q.append_pair(k, v);
         }
-    };
+        for (k, v) in query {
+            q.append_pair(k, v);
+        }
+        q.append_pair("deviceType", "BROWSER");
+        q.append_pair("platform", "WEB");
+        q.append_pair("countryCode", country);
+        q.append_pair("timeOffset", &utc_offset());
+        q.append_pair("locale", &locale());
+    } else {
+        let mut q = url.query_pairs_mut();
+        for (k, v) in query {
+            q.append_pair(k, v);
+        }
+        q.append_pair("deviceType", "BROWSER");
+        q.append_pair("platform", "WEB");
+        q.append_pair("countryCode", country);
+        q.append_pair("timeOffset", &utc_offset());
+        q.append_pair("locale", &locale());
+    }
     Ok(url)
 }
 

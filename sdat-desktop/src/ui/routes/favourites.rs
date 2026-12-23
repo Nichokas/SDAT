@@ -290,9 +290,7 @@ impl View {
             return;
         }
         let rows = self.data.borrow().rows(list.len());
-        for track in rows {
-            list.add_track(track);
-        }
+        list.add_tracks(rows);
     }
 
     /// Shows the genres, and whether more rows may come or there are none.
