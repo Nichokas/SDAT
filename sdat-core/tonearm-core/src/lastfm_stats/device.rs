@@ -1,10 +1,12 @@
-//! Stats from the plays on this device alone: every play that reached the scrobble threshold, kept in a file that
-//! never leaves the device. No Last.fm; only the decades ask TIDAL for release years.
+//! Stats from the plays on this device: every play that reached the scrobble threshold, kept in a file.
+//!
+//! With Google Drive connected ([`super::drive`]), the plays of the user's other devices count too. No Last.fm; only the
+//! decades ask TIDAL for release years.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
@@ -12,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::fetch::{self, Chart, ChartEntry, Key, Scrobble, par_map};
 use super::store::now_unix;
 use super::{ALL_TIME_ARTISTS, Bucket, Count, DECADE_ALBUMS, Decade, Discoveries, Discovery, Item, Listening, Overview, Period, Range, TOP_ITEMS, bar_ranges, compute, range_of, top};
-use crate::error::CoreResult as Result;
+use crate::error::{CoreError, CoreResult as Result};
 
 /// One counted play. `at` is when it started, in Unix seconds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,28 +53,96 @@ impl Play {
 }
 
 #[derive(Default)]
-struct History {
+pub(super) struct History {
     path: Option<PathBuf>,
-    /// Oldest first; read from the file on first use.
+    /// This device's plays, oldest first; read from the file on first use.
     plays: Option<Vec<Play>>,
     /// The file ends in a line cut short by a crash, so the next line starts on a new one.
     torn: bool,
+    /// The plays in the copies of the Google Drive files; read on first use after a sync changed them.
+    synced: Option<Vec<Play>>,
+    /// Counts the times the copies were deleted, so a sync that started before writes none back.
+    pub(super) epoch: u64,
 }
 
-static HISTORY: Mutex<History> = Mutex::new(History { path: None, plays: None, torn: false });
+pub(super) static HISTORY: Mutex<History> = Mutex::new(History { path: None, plays: None, torn: false, synced: None, epoch: 0 });
+
+pub(super) fn lock(history: &Mutex<History>) -> MutexGuard<'_, History> {
+    history.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn history() -> MutexGuard<'static, History> {
-    HISTORY.lock().unwrap_or_else(PoisonError::into_inner)
+    lock(&HISTORY)
+}
+
+/// The plays in `bytes`, one JSON object per line. Skips lines it cannot read.
+pub(super) fn parse(bytes: &[u8]) -> Vec<Play> {
+    // Lossy: a line cut inside a character must not cost the lines before it.
+    String::from_utf8_lossy(bytes).lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+}
+
+/// Oldest first, each play once: the same play can be in this device's file and in its copy from Google Drive.
+pub(super) fn merged(mut plays: Vec<Play>) -> Vec<Play> {
+    fn key(p: &Play) -> (i64, &str, &str) {
+        (p.at, &p.title, &p.artist)
+    }
+    plays.sort_by(|a, b| key(a).cmp(&key(b)));
+    plays.dedup_by(|a, b| key(a) == key(b));
+    plays
 }
 
 impl History {
-    fn plays(&mut self) -> &mut Vec<Play> {
+    #[cfg(test)]
+    pub(super) fn at(path: PathBuf) -> Self {
+        Self { path: Some(path), ..Self::default() }
+    }
+
+    /// Where the copies of the Google Drive files are kept; `None` before [`open`].
+    pub(super) fn synced_dir(&self) -> Option<PathBuf> {
+        self.path.as_ref().map(|p| p.with_extension("synced"))
+    }
+
+    /// Changes the copies of the Google Drive files, unless they were deleted since `epoch`.
+    pub(super) fn change_synced(&mut self, epoch: u64, change: impl FnOnce(&Path) -> std::io::Result<()>) -> Result<()> {
+        let Some(dir) = self.synced_dir().filter(|_| self.epoch == epoch) else {
+            return Err(CoreError::Cancelled("stats sync stopped".into()));
+        };
+        self.synced = None;
+        fs::create_dir_all(&dir)?;
+        Ok(change(&dir)?)
+    }
+
+    pub(super) fn forget_synced(&mut self) {
+        self.epoch += 1;
+        self.synced = None;
+        if let Some(dir) = self.synced_dir()
+            && let Err(e) = fs::remove_dir_all(dir)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("could not delete the synced stats: {e}");
+        }
+    }
+
+    fn synced(&mut self) -> &Vec<Play> {
+        if self.synced.is_none() {
+            let files = self.synced_dir().and_then(|d| fs::read_dir(d).ok()).into_iter().flatten().flatten();
+            self.synced = Some(files.filter_map(|f| fs::read(f.path()).ok()).flat_map(|b| parse(&b)).collect());
+        }
+        self.synced.get_or_insert_default()
+    }
+
+    /// This device's plays and, with Google Drive connected, those of the user's other devices.
+    pub(super) fn all(&mut self) -> Vec<Play> {
+        let mut all = self.synced().clone();
+        all.extend_from_slice(self.plays());
+        merged(all)
+    }
+
+    pub(super) fn plays(&mut self) -> &mut Vec<Play> {
         if self.plays.is_none() {
             let bytes = self.path.as_ref().and_then(|p| fs::read(p).ok()).unwrap_or_default();
             self.torn = bytes.last().is_some_and(|&b| b != b'\n');
-            // Lossy: a line cut inside a character must not cost the lines before it.
-            let text = String::from_utf8_lossy(&bytes);
-            let mut plays: Vec<Play> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+            let mut plays = parse(&bytes);
             plays.sort_by_key(|p| p.at);
             self.plays = Some(plays);
         }
@@ -88,9 +158,10 @@ pub fn open(path: PathBuf) {
     }
 }
 
-/// Forgets every play and deletes the file, for "Erase all app data".
+/// Forgets every play and deletes the files, for "Erase all app data". What Google Drive has stays there.
 pub fn forget() {
     let mut h = history();
+    h.forget_synced();
     h.plays = Some(vec![]);
     h.torn = false;
     if let Some(path) = &h.path
@@ -107,7 +178,7 @@ pub fn record(play: Play) {
 }
 
 impl History {
-    fn record(&mut self, play: Play) {
+    pub(super) fn record(&mut self, play: Play) {
         let line = serde_json::to_string(&play).unwrap_or_default();
         let plays = self.plays();
         let i = plays.partition_point(|p| p.at <= play.at);
@@ -220,7 +291,7 @@ fn listening_of(all: &[Play], period: Period, now: i64) -> Result<Listening> {
     })
 }
 
-/// Each new entry of `chart`: never played on this device before `from`.
+/// Each new entry of `chart`: never played before `from`.
 fn new_entries<'a>(all: &[Play], chart: &'a Chart, kind: Kind, from: i64) -> Vec<&'a ChartEntry> {
     let before: BTreeSet<Key> = all.iter().take_while(|p| p.at < from).map(|p| entry_of(p, kind).key()).collect();
     chart.entries.iter().filter(|e| !before.contains(&e.key())).collect()
@@ -261,7 +332,7 @@ fn discovery_of(all: &[Play], period: Period, now: i64) -> Result<Discovery> {
 }
 
 fn all_plays() -> Vec<Play> {
-    history().plays().clone()
+    history().all()
 }
 
 pub fn overview(period: Period) -> Result<Overview> {
@@ -289,17 +360,17 @@ pub fn decades(period: Period) -> Result<Vec<Decade>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::lastfm_stats::{FingerprintKind, PeriodKind};
 
-    const DAY: i64 = 86_400;
+    pub const DAY: i64 = 86_400;
     /// Monday 2026-12-07 00:00 UTC.
-    const MONDAY: i64 = 1_796_601_600;
+    pub const MONDAY: i64 = 1_796_601_600;
     const NOW: i64 = MONDAY + 3 * DAY + 12 * 3600;
     const THIS_WEEK: Period = Period { kind: PeriodKind::Week, offset: 0, utc_offset_secs: 0 };
 
-    fn play(at: i64, artist: &str, album: &str, title: &str) -> Play {
+    pub fn play(at: i64, artist: &str, album: &str, title: &str) -> Play {
         Play {
             at,
             title: title.into(),

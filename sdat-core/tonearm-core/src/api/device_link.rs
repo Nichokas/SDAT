@@ -3,7 +3,9 @@
 use std::time::{Duration, Instant};
 
 use reqwest::StatusCode;
+use reqwest::blocking::{Client, Response};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use crate::error::{CoreError, CoreResult as Result, bail, bail_http};
 
@@ -57,6 +59,7 @@ struct TokenError {
 }
 
 const SCOPE: &str = "r_usr w_usr w_sub";
+pub(crate) const DEVICE_CODE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
 pub fn request_device_linking_challenge() -> Result<DeviceLinkingChallenge> {
     let resp = send(
@@ -72,6 +75,19 @@ pub fn request_device_linking_challenge() -> Result<DeviceLinkingChallenge> {
 
 /// Polls until the user approves the code, it expires (`expires_in` seconds) or `cancelled` returns true.
 pub fn poll_device_linking_status(device_code: &str, interval: i64, expires_in: i64, cancelled: &dyn Fn() -> bool) -> Result<TokenResponse> {
+    let form = [
+        ("client_id", client_id()),
+        ("client_secret", client_secret()),
+        ("device_code", device_code),
+        ("grant_type", DEVICE_CODE_GRANT),
+        ("scope", SCOPE),
+    ];
+    poll_device_code(|client| token_request_with(client, &form), interval, expires_in, cancelled)
+}
+
+/// Sends `request`, a token request for a device code of any OAuth server, until the user approves the code, it
+/// expires (`expires_in` seconds) or `cancelled` returns true.
+pub(crate) fn poll_device_code<T: DeserializeOwned>(request: impl Fn(&Client) -> reqwest::Result<Response>, interval: i64, expires_in: i64, cancelled: &dyn Fn() -> bool) -> Result<T> {
     let deadline = Instant::now() + Duration::from_secs(expires_in.max(1) as u64);
     // The user is in the browser meanwhile, so the app is in the background: the OS may kill an idle
     // keep-alive socket or hold back data for a while. Every poll opens a fresh connection with a
@@ -82,13 +98,6 @@ pub fn poll_device_linking_status(device_code: &str, interval: i64, expires_in: 
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(20))
         .build()?;
-    let form = [
-        ("client_id", client_id()),
-        ("client_secret", client_secret()),
-        ("device_code", device_code),
-        ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-        ("scope", SCOPE),
-    ];
     // Sleeps in small steps so cancellation is responsive.
     let mut interval = Duration::from_secs(interval.max(1) as u64);
     let pause = |interval| {
@@ -109,7 +118,7 @@ pub fn poll_device_linking_status(device_code: &str, interval: i64, expires_in: 
         if Instant::now() >= deadline {
             bail!("linking session expired");
         }
-        let resp = match token_request_with(&client, &form) {
+        let resp = match request(&client) {
             Ok(r) => r,
             Err(e) if !(e.is_status() || e.is_redirect() || e.is_builder()) => {
                 log::warn!("device login poll failed, retrying: {e}");
