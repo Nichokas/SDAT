@@ -273,6 +273,10 @@ pub fn search_tracks(target: SearchTarget<'_>) -> Paginator<Track> {
 pub fn search_albums(target: SearchTarget<'_>) -> Paginator<Album> {
     search_paginator(target, "albums", &["albums.coverArt", "albums.artists"], |r| r.included.albums(&r.data).iter().map(album_from_openapi).collect())
 }
+/// Album search without cover artworks (for lookups that only read metadata such as release year).
+pub(crate) fn search_albums_metadata(target: SearchTarget<'_>) -> Paginator<Album> {
+    search_paginator(target, "albums", &["albums.artists"], |r| r.included.albums(&r.data).iter().map(album_from_openapi).collect())
+}
 pub fn search_artists(target: SearchTarget<'_>) -> Paginator<ArtistInfo> {
     search_paginator(target, "artists", &["artists.profileArt"], |r| r.included.artists(&r.data).iter().map(artist_from_openapi).collect())
 }

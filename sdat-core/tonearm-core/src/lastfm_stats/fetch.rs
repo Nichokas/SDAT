@@ -415,7 +415,7 @@ pub fn album_year(artist: &str, name: &str) -> Option<i32> {
     if let Some(year) = store::get(&Stored(|c| &mut c.album_years), &k) {
         return year;
     }
-    match limited(|| service::search_albums(SearchTarget::Query(&format!("{artist} {name}"))).next_page()) {
+    match limited(|| service::search_albums_metadata(SearchTarget::Query(&format!("{artist} {name}"))).next_page()) {
         Ok(hits) => {
             let year = release_year(&hits, artist, name);
             store::insert(Stored(|c| &mut c.album_years), k, year, KEEP_DAYS);
