@@ -16452,16 +16452,26 @@ public func statsDriveForget()  {try! rustCall() {
 }
 }
 /**
+ * Capture before reading the connection for [`stats_drive_sync`]: disconnecting after that stops the sync.
+ */
+public func statsDriveGeneration() -> UInt64  {
+    return try!  FfiConverterUInt64.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_func_stats_drive_generation(uniffiCallStatus
+    )
+})
+}
+/**
  * Uploads this device's new plays and fetches the other devices'. Call after [`stats_record_play`] and when the stats
  * open. True when the device stats may have changed: load them again.
  *
  * `NotSignedIn` when Google no longer accepts the connection: delete it and call [`stats_drive_forget`].
  */
-public func statsDriveSync(connection: String)async throws  -> Bool  {
+public func statsDriveSync(generation: UInt64, connection: String)async throws  -> Bool  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_tonearm_ffi_fn_func_stats_drive_sync(FfiConverterString.lower(connection)
+                uniffi_tonearm_ffi_fn_func_stats_drive_sync(FfiConverterUInt64.lower(generation),FfiConverterString.lower(connection)
                 )
             },
             pollFunc: ffi_tonearm_ffi_rust_future_poll_i8,
@@ -16865,7 +16875,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_func_stats_drive_forget() != 12913) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_func_stats_drive_sync() != 39821) {
+    if (uniffi_tonearm_ffi_checksum_func_stats_drive_generation() != 46143) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_stats_drive_sync() != 53945) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_stats_history_forget() != 42619) {

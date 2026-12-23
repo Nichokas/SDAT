@@ -43,12 +43,13 @@ pub fn sync() {
     if !available() {
         return;
     }
+    let generation = drive::generation();
     let connection = match secrets::drive_connection() {
         Ok(Some(c)) => c,
         Ok(None) => return,
         Err(e) => return log::error!("error reading the Google Drive connection from the keyring: {e}"),
     };
-    match drive::sync(&connection) {
+    match drive::sync(generation, &connection) {
         Ok(true) => glib::MainContext::default().invoke(|| connected().notify(|c| c)),
         Ok(false) => {}
         // Google's refusal, not TIDAL's: the TIDAL session stays.

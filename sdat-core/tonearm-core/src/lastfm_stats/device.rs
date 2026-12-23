@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
@@ -61,11 +62,13 @@ pub(super) struct History {
     torn: bool,
     /// The plays in the copies of the Google Drive files; read on first use after a sync changed them.
     synced: Option<Vec<Play>>,
-    /// Counts the times the copies were deleted, so a sync that started before writes none back.
-    pub(super) epoch: u64,
 }
 
-pub(super) static HISTORY: Mutex<History> = Mutex::new(History { path: None, plays: None, torn: false, synced: None, epoch: 0 });
+/// Counts the times the copies of the Google Drive files were deleted, so a sync from before writes none back. Changes
+/// only with the history locked; apart from it, so that reading it never waits for a file.
+pub(super) static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub(super) static HISTORY: Mutex<History> = Mutex::new(History { path: None, plays: None, torn: false, synced: None });
 
 pub(super) fn lock(history: &Mutex<History>) -> MutexGuard<'_, History> {
     history.lock().unwrap_or_else(PoisonError::into_inner)
@@ -102,9 +105,9 @@ impl History {
         self.path.as_ref().map(|p| p.with_extension("synced"))
     }
 
-    /// Changes the copies of the Google Drive files, unless they were deleted since `epoch`.
-    pub(super) fn change_synced(&mut self, epoch: u64, change: impl FnOnce(&Path) -> std::io::Result<()>) -> Result<()> {
-        let Some(dir) = self.synced_dir().filter(|_| self.epoch == epoch) else {
+    /// Changes the copies of the Google Drive files, unless they were deleted since `generation`.
+    pub(super) fn change_synced(&mut self, generation: u64, change: impl FnOnce(&Path) -> std::io::Result<()>) -> Result<()> {
+        let Some(dir) = self.synced_dir().filter(|_| GENERATION.load(Relaxed) == generation) else {
             return Err(CoreError::Cancelled("stats sync stopped".into()));
         };
         self.synced = None;
@@ -113,7 +116,7 @@ impl History {
     }
 
     pub(super) fn forget_synced(&mut self) {
-        self.epoch += 1;
+        GENERATION.fetch_add(1, Relaxed);
         self.synced = None;
         if let Some(dir) = self.synced_dir()
             && let Err(e) = fs::remove_dir_all(dir)

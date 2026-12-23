@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import uniffi.tonearm_ffi.DriveLoginInterface
 import uniffi.tonearm_ffi.FfiException
 import uniffi.tonearm_ffi.statsDriveConnect
+import uniffi.tonearm_ffi.statsDriveGeneration
 import uniffi.tonearm_ffi.statsDriveSync
 
 /** The Google Drive sign-in for Settings. */
@@ -67,15 +68,17 @@ class DriveConnect(private val scope: CoroutineScope, private val begin: suspend
 val GoogleDrive: DriveConnect by lazy { DriveConnect(MainScope(), ::statsDriveConnect) }
 
 /** Shares the plays on this device through Google Drive, when it is connected, and shows the ones it brings. */
-suspend fun syncStats(secrets: Secrets) =
-    syncStats({ secrets.driveConnection }, secrets::disconnectDrive, { Stats.reloadDevice() }, Chrome::flash)
+suspend fun syncStats(secrets: Secrets) {
+    val generation = statsDriveGeneration()
+    syncStats({ secrets.driveConnection }, secrets::disconnectDrive, { Stats.reloadDevice() }, Chrome::flash) { statsDriveSync(generation, it) }
+}
 
 internal suspend fun syncStats(
     connection: () -> String?,
     disconnect: () -> Unit,
     reload: () -> Unit,
     tell: (String) -> Unit,
-    sync: suspend (String) -> Boolean = ::statsDriveSync,
+    sync: suspend (String) -> Boolean,
 ) {
     val used = connection() ?: return
     try {

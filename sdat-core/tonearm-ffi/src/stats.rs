@@ -286,13 +286,19 @@ pub async fn stats_drive_connect() -> Result<Arc<DriveLogin>, FfiError> {
     Ok(Arc::new(DriveLogin { challenge, cancelled: Arc::default() }))
 }
 
+/// Capture before reading the connection for [`stats_drive_sync`]: disconnecting after that stops the sync.
+#[uniffi::export]
+pub fn stats_drive_generation() -> u64 {
+    s::drive::generation()
+}
+
 /// Uploads this device's new plays and fetches the other devices'. Call after [`stats_record_play`] and when the stats
 /// open. True when the device stats may have changed: load them again.
 ///
 /// `NotSignedIn` when Google no longer accepts the connection: delete it and call [`stats_drive_forget`].
 #[uniffi::export]
-pub async fn stats_drive_sync(connection: String) -> Result<bool, FfiError> {
-    run(move || s::drive::sync(&connection)).await
+pub async fn stats_drive_sync(generation: u64, connection: String) -> Result<bool, FfiError> {
+    run(move || s::drive::sync(generation, &connection)).await
 }
 
 /// Deletes the other devices' plays from this one when the user disconnects Google Drive. Delete the connection first.

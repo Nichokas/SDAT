@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -16,7 +17,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 use url::Url;
 
-use super::device::{self, HISTORY, History, Play, lock, merged};
+use super::device::{self, GENERATION, HISTORY, History, Play, lock, merged};
 use super::fetch::par_map;
 use crate::api::{DEVICE_CODE_GRANT, poll_device_code};
 use crate::diag::net::send;
@@ -94,11 +95,16 @@ pub fn finish(challenge: &Challenge, cancelled: &dyn Fn() -> bool) -> Result<Str
     Ok(serde_json::to_string(&Connection { refresh_token: tokens.refresh_token, device: hex(&rand::random::<[u8; 8]>()) })?)
 }
 
+/// Capture before reading the connection for [`sync`]: disconnecting after that stops the sync.
+pub fn generation() -> u64 {
+    GENERATION.load(Relaxed)
+}
+
 /// Uploads this device's new plays and fetches the other devices'. True when the stats may have changed.
 ///
 /// `NotSignedIn` when Google no longer accepts the connection: drop it and call [`forget`].
-pub fn sync(connection: &str) -> Result<bool> {
-    sync_with(&HISTORY, GOOGLE, connection)
+pub fn sync(generation: u64, connection: &str) -> Result<bool> {
+    sync_with(&HISTORY, GOOGLE, generation, connection)
 }
 
 /// Deletes the copies of the synced plays when the user disconnects. This device's plays and the files in Google Drive
@@ -143,38 +149,41 @@ fn access_token(hosts: Hosts, access: &mut Option<Access>, refresh_token: &str) 
     Ok(tokens.access_token)
 }
 
-fn sync_with(history: &Mutex<History>, hosts: Hosts, connection: &str) -> Result<bool> {
+fn sync_with(history: &Mutex<History>, hosts: Hosts, generation: u64, connection: &str) -> Result<bool> {
     let connection: Connection = serde_json::from_str(connection)?;
-    // Before waiting for the turn: disconnecting meanwhile stops this sync too.
-    let epoch = lock(history).epoch;
     let mut access = ACCESS.lock().unwrap_or_else(PoisonError::into_inner);
     let token = access_token(hosts, &mut access, &connection.refresh_token)?;
-    let result = sync_files(history, epoch, &Drive { base: hosts.drive, token }, &connection.device);
+    let result = sync_files(history, generation, &Drive { base: hosts.drive, token }, &connection.device);
     if matches!(result, Err(CoreError::Http { status: 401, .. })) {
         *access = None;
     }
     result
 }
 
-fn sync_files(history: &Mutex<History>, epoch: u64, drive: &Drive, device: &str) -> Result<bool> {
+fn sync_files(history: &Mutex<History>, generation: u64, drive: &Drive, device: &str) -> Result<bool> {
     let files = drive.list()?;
     let Some(dir) = lock(history).synced_dir() else { return Ok(false) };
     let changed: Vec<_> = files.iter().filter(|f| copy(&dir, &f.id).is_none_or(|c| md5(&c) != f.md5)).collect();
     let contents = par_map(&changed, |f| drive.read(&f.id)).into_iter().collect::<Result<Vec<_>>>()?;
     let removed: Vec<_> = fs::read_dir(&dir).into_iter().flatten().flatten().filter(|e| !files.iter().any(|f| e.file_name() == f.id.as_str())).collect();
     if !changed.is_empty() || !removed.is_empty() {
-        lock(history).change_synced(epoch, |dir| {
+        lock(history).change_synced(generation, |dir| {
             changed.iter().zip(contents).try_for_each(|(f, content)| fs::write(dir.join(&f.id), content))?;
             removed.iter().try_for_each(|e| fs::remove_file(e.path()))
         })?;
     }
-    upload(history, epoch, drive, device, &files)?;
-    Ok(!changed.is_empty() || !removed.is_empty())
+    let fetched = !changed.is_empty() || !removed.is_empty();
+    match upload(history, generation, drive, device, &files) {
+        // The caller must still show what came in; the next sync uploads again.
+        Err(e) if fetched => log::warn!("could not upload the device stats: {e}"),
+        result => result?,
+    }
+    Ok(fetched)
 }
 
 /// Writes the months in which this device has plays that its files lack. Never drops a play a file has: after a
 /// reinstall, the files know plays this device forgot.
-fn upload(history: &Mutex<History>, epoch: u64, drive: &Drive, device: &str, files: &[File]) -> Result<()> {
+fn upload(history: &Mutex<History>, generation: u64, drive: &Drive, device: &str, files: &[File]) -> Result<()> {
     let mut months: BTreeMap<String, Vec<Play>> = BTreeMap::new();
     for p in lock(history).plays().iter() {
         if let Some(at) = DateTime::from_timestamp(p.at, 0) {
@@ -194,14 +203,14 @@ fn upload(history: &Mutex<History>, epoch: u64, drive: &Drive, device: &str, fil
         if file.is_some_and(|f| f.md5 == md5(&content)) {
             continue;
         }
-        if lock(history).epoch != epoch {
+        if GENERATION.load(Relaxed) != generation {
             return Err(CoreError::Cancelled("stats sync stopped".into()));
         }
         let id = match file {
             Some(f) => drive.update(&f.id, content.clone())?,
             None => drive.create(&name, &content)?,
         };
-        lock(history).change_synced(epoch, |dir| fs::write(dir.join(id), content))?;
+        lock(history).change_synced(generation, |dir| fs::write(dir.join(id), content))?;
     }
     Ok(())
 }
@@ -313,6 +322,8 @@ mod tests {
         /// The requests that moved a file's content, such as `GET f0`.
         transfers: Vec<String>,
         revoked: bool,
+        /// The user's Drive has no space left.
+        full: bool,
     }
 
     fn serve(mut stream: TcpStream, google: &Mutex<Google>) {
@@ -359,6 +370,10 @@ mod tests {
                 ("get", Some(i)) => {
                     g.transfers.push(format!("GET f{i}"));
                     g.files[i].1.clone()
+                }
+                ("post" | "patch", _) if g.full => {
+                    status = "403 Forbidden";
+                    vec![]
                 }
                 ("post", _) => {
                     let text = String::from_utf8(body).expect("text");
@@ -438,8 +453,12 @@ mod tests {
 
     impl Device<'_> {
         fn sync(&self) -> Result<bool> {
+            self.sync_from(generation())
+        }
+
+        fn sync_from(&self, generation: u64) -> Result<bool> {
             let connection = json!({ "refresh_token": "refresh", "device": self.name }).to_string();
-            sync_with(&self.history, Hosts { auth: &self.account.url, drive: &self.account.url }, &connection)
+            sync_with(&self.history, Hosts { auth: &self.account.url, drive: &self.account.url }, generation, &connection)
         }
 
         fn play(&self, at: i64, title: &str) {
@@ -507,13 +526,28 @@ mod tests {
         phone.sync().expect("sync");
         desktop.play(MONDAY + DAY, "Pane");
         desktop.sync().expect("sync");
-        let epoch = lock(&desktop.history).epoch;
+        let before = generation();
         lock(&desktop.history).forget_synced();
         assert_eq!(desktop.titles(), ["Pane"]);
-        // What a sync that was already running still brings is dropped.
-        let drive = Drive { base: &account.url, token: "access".into() };
-        assert!(matches!(sync_files(&desktop.history, epoch, &drive, "desktop"), Err(CoreError::Cancelled(_))));
+        // A sync that read the connection before the user disconnected brings nothing back.
+        assert!(matches!(desktop.sync_from(before), Err(CoreError::Cancelled(_))));
         assert_eq!(desktop.titles(), ["Pane"]);
+    }
+
+    #[test]
+    fn plays_that_came_in_are_reported_when_the_upload_fails() {
+        let account = Account::new("full");
+        let (phone, desktop) = (account.device("phone"), account.device("desktop"));
+        phone.play(MONDAY, "Tide");
+        phone.sync().expect("sync");
+        desktop.play(MONDAY + DAY, "Pane");
+        lock_google(&account.google).full = true;
+        assert_eq!(desktop.sync(), Ok(true));
+        assert_eq!(desktop.titles(), ["Tide", "Pane"]);
+        desktop.sync().unwrap_err();
+        lock_google(&account.google).full = false;
+        desktop.sync().expect("sync");
+        assert_eq!(phone.sync(), Ok(true));
     }
 
     #[test]

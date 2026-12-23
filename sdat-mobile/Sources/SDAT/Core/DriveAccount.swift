@@ -68,9 +68,10 @@ final class DriveAccount {
 
     /// Uploads the new plays of this device and shows the ones other devices added. Does nothing while disconnected.
     func sync() async {
+        let generation = statsDriveGeneration()
         guard let used = Keychain.get(Self.key) else { return }
         do {
-            if try await statsDriveSync(connection: used) { await StatsStore.shared.reloadDevice() }
+            if try await statsDriveSync(generation: generation, connection: used) { await StatsStore.shared.reloadDevice() }
         } catch FfiError.NotSignedIn {
             // The user may have disconnected, or connected again, meanwhile.
             guard Keychain.get(Self.key) == used else { return }

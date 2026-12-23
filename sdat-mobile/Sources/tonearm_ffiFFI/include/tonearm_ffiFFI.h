@@ -1662,9 +1662,15 @@ void uniffi_tonearm_ffi_fn_func_stats_drive_forget(RustCallStatus *_Nonnull out_
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_STATS_DRIVE_GENERATION
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_STATS_DRIVE_GENERATION
+uint64_t uniffi_tonearm_ffi_fn_func_stats_drive_generation(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_STATS_DRIVE_SYNC
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_STATS_DRIVE_SYNC
-uint64_t uniffi_tonearm_ffi_fn_func_stats_drive_sync(RustBuffer connection
+uint64_t uniffi_tonearm_ffi_fn_func_stats_drive_sync(uint64_t generation, RustBuffer connection
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_STATS_HISTORY_FORGET
@@ -2549,6 +2555,12 @@ uint16_t uniffi_tonearm_ffi_checksum_func_stats_drive_connect(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_STATS_DRIVE_FORGET
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_STATS_DRIVE_FORGET
 uint16_t uniffi_tonearm_ffi_checksum_func_stats_drive_forget(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_STATS_DRIVE_GENERATION
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_STATS_DRIVE_GENERATION
+uint16_t uniffi_tonearm_ffi_checksum_func_stats_drive_generation(void
     
 );
 #endif
