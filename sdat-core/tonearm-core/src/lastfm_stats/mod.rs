@@ -6,6 +6,7 @@
 
 mod compute;
 pub mod device;
+pub mod drive;
 mod fetch;
 mod period;
 mod store;

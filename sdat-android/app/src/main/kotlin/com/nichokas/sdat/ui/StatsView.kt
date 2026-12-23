@@ -60,6 +60,7 @@ import com.nichokas.sdat.core.StatsSelection
 import com.nichokas.sdat.core.friendsPreview
 import com.nichokas.sdat.core.ranking
 import com.nichokas.sdat.core.statsSource
+import com.nichokas.sdat.core.syncStats
 import com.nichokas.sdat.core.value
 import com.nichokas.sdat.ui.kit.Button
 import com.nichokas.sdat.ui.kit.ButtonSize
@@ -102,10 +103,12 @@ fun StatsView(prefs: Preferences, secrets: Secrets) {
     val source = statsSource(prefs.statsFromLastFm, secrets.lastFmUser)
     val stats = Stats.period(source)
     LaunchedEffect(stats) { stats.load() }
+    LaunchedEffect(source) { if (source == StatsSource.Device) syncStats(secrets) }
     StatsPage(
         selection = Stats.selection,
         sections = stats.sections,
         lastFm = source is StatsSource.LastFm,
+        drive = secrets.driveConnection != null,
         clock = rememberStatsClock(stats.period.utcOffsetSecs),
         refreshing = stats.refreshing,
         onSelect = { Stats.selection = it },
@@ -124,6 +127,7 @@ fun StatsPage(
     selection: StatsSelection,
     sections: StatsSections,
     lastFm: Boolean,
+    drive: Boolean,
     clock: StatsClock,
     refreshing: Boolean,
     onSelect: (StatsSelection) -> Unit,
@@ -141,7 +145,7 @@ fun StatsPage(
         when (val overview = sections.overview) {
             Load.Loading -> item(key = "loading") { OverviewSkeleton() }
             is Load.Failed -> item(key = "failed") { PageError(overview.message, onRetry) }
-            is Load.Ready -> statsSections(selection, overview.value, sections, lastFm, clock, onRetry, onLeaderboard)
+            is Load.Ready -> statsSections(selection, overview.value, sections, lastFm, drive, clock, onRetry, onLeaderboard)
         }
     }
 }
@@ -151,6 +155,7 @@ private fun LazyListScope.statsSections(
     overview: StatsOverview,
     sections: StatsSections,
     lastFm: Boolean,
+    drive: Boolean,
     clock: StatsClock,
     onRetry: () -> Unit,
     onLeaderboard: () -> Unit,
@@ -174,7 +179,7 @@ private fun LazyListScope.statsSections(
             item(key = "matches") { Section(matches, "Musical matches", 100.dp, onRetry) { MatchesCard(it.matches) } }
         }
     }
-    item(key = "footer") { Footer(lastFm, sections.updatedAt, clock) }
+    item(key = "footer") { Footer(lastFm, drive, sections.updatedAt, clock) }
 }
 
 @Composable
@@ -716,10 +721,15 @@ private fun matchText(match: MusicalMatch) = buildAnnotatedString {
 }
 
 @Composable
-private fun Footer(lastFm: Boolean, updatedAt: Long?, clock: StatsClock) {
+private fun Footer(lastFm: Boolean, drive: Boolean, updatedAt: Long?, clock: StatsClock) {
     val updated = updatedAt?.let { " · updated ${Fmt.ago(it, clock.nowMs)}" }.orEmpty()
+    val counted = when {
+        lastFm -> "Data from Last.fm"
+        drive -> "Counts the plays on your devices connected to Google Drive"
+        else -> "Counts the plays on this device"
+    }
     Text(
-        (if (lastFm) "Data from Last.fm" else "Counts the plays on this device") + updated,
+        counted + updated,
         Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
         style = SdatType.footnote,
         color = SdatTheme.colors.secondaryContent,

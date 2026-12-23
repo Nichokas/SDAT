@@ -7,7 +7,8 @@
 #            sdat-desktop/packaging/fedora/make-vendor.sh and attached to GitHub
 #            release desktop-v%%{version}. The RPM build runs fully offline. It also holds `sentry-dsn`,
 #            the Sentry DSN for crash reports (empty, or missing in a hand-made archive: reports are off),
-#            and `lastfm-api-key` / `lastfm-secret` (likewise: without them Last.fm is off).
+#            and `lastfm-api-key` / `lastfm-secret` (likewise: without them Last.fm is off)
+#            and `google-client-id` / `google-client-secret` (without them stats do not sync through Google Drive).
 #
 # Replaces the old tonearm-rs package; still conflicts with nichokas/tonearm (Go),
 # which ships the legacy dev.dergs.Tonearm schema we also install for migration.
@@ -85,6 +86,9 @@ if [ -s sentry-dsn ]; then
 fi
 if [ -s lastfm-api-key ] && [ -s lastfm-secret ]; then
     export SDAT_LASTFM_API_KEY="$(cat lastfm-api-key)" SDAT_LASTFM_SECRET="$(cat lastfm-secret)"
+fi
+if [ -s google-client-id ] && [ -s google-client-secret ]; then
+    export SDAT_GOOGLE_CLIENT_ID="$(cat google-client-id)" SDAT_GOOGLE_CLIENT_SECRET="$(cat google-client-secret)"
 fi
 # A developer-wide Cargo target-dir (scripts/setup-sccache.sh) must not move the output %install reads.
 export CARGO_TARGET_DIR=target

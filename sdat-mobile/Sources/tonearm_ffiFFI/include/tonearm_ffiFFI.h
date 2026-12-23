@@ -1070,6 +1070,36 @@ uint64_t uniffi_tonearm_ffi_fn_constructor_shuffle_new(RustBuffer mixes, RustCal
 uint64_t uniffi_tonearm_ffi_fn_method_shuffle_next_batch(uint64_t ptr, uint32_t min
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_CLONE_DRIVELOGIN
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_CLONE_DRIVELOGIN
+uint64_t uniffi_tonearm_ffi_fn_clone_drivelogin(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FREE_DRIVELOGIN
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FREE_DRIVELOGIN
+void uniffi_tonearm_ffi_fn_free_drivelogin(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_DRIVELOGIN_CANCEL
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_DRIVELOGIN_CANCEL
+void uniffi_tonearm_ffi_fn_method_drivelogin_cancel(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_DRIVELOGIN_USER_CODE
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_DRIVELOGIN_USER_CODE
+RustBuffer uniffi_tonearm_ffi_fn_method_drivelogin_user_code(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_DRIVELOGIN_VERIFICATION_URL
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_DRIVELOGIN_VERIFICATION_URL
+RustBuffer uniffi_tonearm_ffi_fn_method_drivelogin_verification_url(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_DRIVELOGIN_WAIT
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_METHOD_DRIVELOGIN_WAIT
+uint64_t uniffi_tonearm_ffi_fn_method_drivelogin_wait(uint64_t ptr
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_CLONE_LIBRARYTRANSFER
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_CLONE_LIBRARYTRANSFER
 uint64_t uniffi_tonearm_ffi_fn_clone_librarytransfer(uint64_t handle, RustCallStatus *_Nonnull out_status
@@ -1612,6 +1642,35 @@ uint64_t uniffi_tonearm_ffi_fn_func_stats_decades(uint64_t generation, RustBuffe
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_STATS_DISCOVERY
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_STATS_DISCOVERY
 uint64_t uniffi_tonearm_ffi_fn_func_stats_discovery(uint64_t generation, RustBuffer source, RustBuffer period
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_STATS_DRIVE_AVAILABLE
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_STATS_DRIVE_AVAILABLE
+int8_t uniffi_tonearm_ffi_fn_func_stats_drive_available(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_STATS_DRIVE_CONNECT
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_STATS_DRIVE_CONNECT
+uint64_t uniffi_tonearm_ffi_fn_func_stats_drive_connect(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_STATS_DRIVE_FORGET
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_STATS_DRIVE_FORGET
+void uniffi_tonearm_ffi_fn_func_stats_drive_forget(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_STATS_DRIVE_GENERATION
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_STATS_DRIVE_GENERATION
+uint64_t uniffi_tonearm_ffi_fn_func_stats_drive_generation(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_STATS_DRIVE_SYNC
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_STATS_DRIVE_SYNC
+uint64_t uniffi_tonearm_ffi_fn_func_stats_drive_sync(uint64_t generation, RustBuffer connection
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_FN_FUNC_STATS_HISTORY_FORGET
@@ -2481,6 +2540,36 @@ uint16_t uniffi_tonearm_ffi_checksum_func_stats_discovery(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_STATS_DRIVE_AVAILABLE
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_STATS_DRIVE_AVAILABLE
+uint16_t uniffi_tonearm_ffi_checksum_func_stats_drive_available(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_STATS_DRIVE_CONNECT
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_STATS_DRIVE_CONNECT
+uint16_t uniffi_tonearm_ffi_checksum_func_stats_drive_connect(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_STATS_DRIVE_FORGET
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_STATS_DRIVE_FORGET
+uint16_t uniffi_tonearm_ffi_checksum_func_stats_drive_forget(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_STATS_DRIVE_GENERATION
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_STATS_DRIVE_GENERATION
+uint16_t uniffi_tonearm_ffi_checksum_func_stats_drive_generation(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_STATS_DRIVE_SYNC
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_STATS_DRIVE_SYNC
+uint16_t uniffi_tonearm_ffi_checksum_func_stats_drive_sync(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_STATS_HISTORY_FORGET
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_FUNC_STATS_HISTORY_FORGET
 uint16_t uniffi_tonearm_ffi_checksum_func_stats_history_forget(void
@@ -2934,6 +3023,30 @@ uint16_t uniffi_tonearm_ffi_checksum_method_liveplaynextobserver_on_guest_play_n
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_SHUFFLE_NEXT_BATCH
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_SHUFFLE_NEXT_BATCH
 uint16_t uniffi_tonearm_ffi_checksum_method_shuffle_next_batch(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_DRIVELOGIN_CANCEL
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_DRIVELOGIN_CANCEL
+uint16_t uniffi_tonearm_ffi_checksum_method_drivelogin_cancel(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_DRIVELOGIN_USER_CODE
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_DRIVELOGIN_USER_CODE
+uint16_t uniffi_tonearm_ffi_checksum_method_drivelogin_user_code(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_DRIVELOGIN_VERIFICATION_URL
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_DRIVELOGIN_VERIFICATION_URL
+uint16_t uniffi_tonearm_ffi_checksum_method_drivelogin_verification_url(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_DRIVELOGIN_WAIT
+#define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_DRIVELOGIN_WAIT
+uint16_t uniffi_tonearm_ffi_checksum_method_drivelogin_wait(void
     
 );
 #endif

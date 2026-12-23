@@ -108,6 +108,8 @@ val buildRustCore = tasks.register<BuildRustCore>("buildRustCore") {
         "CARGO_PROFILE_RELEASE_CODEGEN_UNITS",
         "SDAT_LASTFM_API_KEY",
         "SDAT_LASTFM_SECRET",
+        "SDAT_GOOGLE_CLIENT_ID",
+        "SDAT_GOOGLE_CLIENT_SECRET",
     )) {
         environment.put(name, providers.environmentVariable(name).orElse(""))
     }

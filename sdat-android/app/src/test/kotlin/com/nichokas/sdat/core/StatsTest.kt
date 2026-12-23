@@ -2,11 +2,13 @@ package com.nichokas.sdat.core
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -242,6 +244,32 @@ class StatsTest {
         stats.load()?.join()
         assertEquals(listOf("overview device WEEK 0", "listening", "discovery", "decades"), source.calls)
         assertEquals(false, stats.refreshing)
+    }
+
+    @Test fun aSyncThatBringsPlaysReloadsTheShownStats() = runBlocking {
+        val store = store()
+        assertNull("never shown", store.reloadDevice())
+        val stats = store.period(StatsSource.Device)
+        stats.load()?.join()
+        source.calls.clear()
+        var reload: Job? = null
+        suspend fun sync(changed: Boolean) = syncStats({ "drive" }, {}, { reload = store.reloadDevice() }, { flashes += it }) { changed }
+
+        sync(false)
+        assertNull(reload)
+
+        val synced = overview.copy(scrobbles = StatsCount(9u, 0u))
+        source.overviews += synced
+        source.overviewGate = CompletableDeferred()
+        sync(true)
+        assertNotNull(reload)
+        while (source.calls.isEmpty()) yield()
+        assertEquals(Load.Ready(overview), stats.sections.overview)
+        assertEquals(false, stats.refreshing)
+        source.overviewGate!!.complete(Unit)
+        reload!!.join()
+        assertEquals(Load.Ready(synced), stats.sections.overview)
+        assertEquals(emptyList<String>(), flashes)
     }
 
     @Test fun deviceTroubleDoesNotNameLastFm() = runBlocking {

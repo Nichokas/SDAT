@@ -13,6 +13,7 @@ struct StatsView: View {
                 // The plays on this device change with every song, so their stats are read again on each visit.
                 if source == .device { await StatsStore.shared.refresh(key) } else { StatsStore.shared.ensure(key) }
             }
+            .task(id: source) { if source == .device { await DriveAccount.shared.sync() } }
             .navigationTitle("Stats")
             .scrollEdgeEffectStyle(.soft, for: .all)
             .profileToolbar(leaderboard: source != .device)
@@ -654,7 +655,8 @@ private struct StatsFooter: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { ctx in
-            let from = source == .device ? "From the plays on this device" : "Data from Last.fm"
+            let device = DriveAccount.shared.connected ? "Counts the plays on your devices connected to Google Drive" : "From the plays on this device"
+            let from = source == .device ? device : "Data from Last.fm"
             let text = updatedAt.map { "\(from) · updated \(Fmt.ago($0, now: ctx.date))" } ?? from
             if case .lastFm(let user) = source, let url = URL(string: "https://www.last.fm/user/\(user)") {
                 Link(destination: url) { Label(text, systemImage: "music.note.list") }

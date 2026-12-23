@@ -119,9 +119,9 @@ class PeriodStats(
     fun load(): Job? = if (job?.isActive == true) null else start(refresh = lastFmUser == null, indicate = false)
 
     /** Replaces a running load: the sections load one after the other, so a retry or refresh would wait for all of them. */
-    fun reload(refresh: Boolean = false): Job? {
+    fun reload(refresh: Boolean = false, indicate: Boolean = refresh): Job? {
         job?.cancel()
-        return start(refresh)
+        return start(refresh, indicate)
     }
 
     internal fun invalidate() {
@@ -131,7 +131,7 @@ class PeriodStats(
         refreshing = false
     }
 
-    private fun start(refresh: Boolean, indicate: Boolean = refresh): Job? {
+    private fun start(refresh: Boolean, indicate: Boolean): Job? {
         if (!valid) return null
         refreshing = indicate
         return scope.launch {
@@ -211,11 +211,16 @@ class StatsStore(
      * started too, because an offset names a different week, month or year once a new one begins.
      */
     fun period(source: StatsSource, utcOffsetSecs: Int = localUtcOffset()): PeriodStats {
-        val period = StatsPeriod(selection.kind, selection.offset, utcOffsetSecs)
+        val key = key(source, utcOffsetSecs)
+        return periods.getOrPut(key) { PeriodStats(source, key.second, scope, api(), onRefreshError, clock) }
+    }
+
+    /** Reads the plays on this device again after a sync, without a loading state. Does nothing if they were never shown. */
+    fun reloadDevice(): Job? = periods[key(StatsSource.Device, localUtcOffset())]?.reload(refresh = true, indicate = false)
+
+    private fun key(source: StatsSource, utcOffsetSecs: Int): Triple<StatsSource, StatsPeriod, LocalDate> {
         val today = Instant.ofEpochMilli(clock()).atOffset(ZoneOffset.ofTotalSeconds(utcOffsetSecs)).toLocalDate()
-        return periods.getOrPut(Triple(source, period, currentStart(selection.kind, today))) {
-            PeriodStats(source, period, scope, api(), onRefreshError, clock)
-        }
+        return Triple(source, StatsPeriod(selection.kind, selection.offset, utcOffsetSecs), currentStart(selection.kind, today))
     }
 
     private fun currentStart(kind: StatsPeriodKind, today: LocalDate): LocalDate = when (kind) {

@@ -57,7 +57,7 @@ struct TransferLibrarySheet: View {
                 }
                 .multilineTextAlignment(.center)
                 if let login {
-                    DeviceCode(login: login)
+                    DeviceCode(service: "TIDAL", code: login.userCode())
                     GlassWideButton(title: "Open TIDAL", systemImage: "arrow.up.right") {
                         if let url = URL(string: login.verificationUrl()) { safariURL = IdentURL(url: url) }
                     }

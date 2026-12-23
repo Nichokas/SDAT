@@ -1583,6 +1583,176 @@ public func FfiConverterTypeDiagSink_lower(_ value: DiagSink) -> UInt64 {
 
 
 
+/**
+ * A pending Google Drive sign-in: show `user_code`, open `verification_url`, where the user types it, and `wait()`.
+ */
+public protocol DriveLoginProtocol: AnyObject, Sendable {
+    
+    func cancel() 
+    
+    func userCode()  -> String
+    
+    func verificationUrl()  -> String
+    
+    /**
+     * Polls until approved, expired (`Other`) or cancelled (`Cancelled`). Keep the result, the connection for
+     * [`stats_drive_sync`], in the secret store.
+     */
+    func wait() async throws  -> String
+    
+}
+/**
+ * A pending Google Drive sign-in: show `user_code`, open `verification_url`, where the user types it, and `wait()`.
+ */
+open class DriveLogin: DriveLoginProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_tonearm_ffi_fn_clone_drivelogin(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_tonearm_ffi_fn_free_drivelogin(handle, $0) }
+    }
+
+    
+
+    
+open func cancel()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_method_drivelogin_cancel(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+open func userCode() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_method_drivelogin_user_code(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func verificationUrl() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_method_drivelogin_verification_url(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Polls until approved, expired (`Other`) or cancelled (`Cancelled`). Keep the result, the connection for
+     * [`stats_drive_sync`], in the secret store.
+     */
+open func wait()async throws  -> String  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_method_drivelogin_wait(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterString.lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDriveLogin: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = DriveLogin
+
+    public static func lift(_ handle: UInt64) throws -> DriveLogin {
+        return DriveLogin(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: DriveLogin) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DriveLogin {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: DriveLogin, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDriveLogin_lift(_ handle: UInt64) throws -> DriveLogin {
+    return try FfiConverterTypeDriveLogin.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDriveLogin_lower(_ value: DriveLogin) -> UInt64 {
+    return FfiConverterTypeDriveLogin.lower(value)
+}
+
+
+
+
+
+
 public protocol FavouriteTracksPagerProtocol: AnyObject, Sendable {
     
     /**
@@ -12947,7 +13117,8 @@ public func FfiConverterTypeStatsPeriodKind_lower(_ value: StatsPeriodKind) -> R
 public enum StatsSource: Equatable, Hashable {
     
     /**
-     * Every play on this device that reached the scrobble threshold, from [`stats_record_play`].
+     * Every play on this device that reached the scrobble threshold, from [`stats_record_play`], and those of the
+     * user's other devices that [`stats_drive_sync`] fetched.
      */
     case device
     /**
@@ -16247,6 +16418,70 @@ public func statsDiscovery(generation: UInt64, source: StatsSource, period: Stat
         )
 }
 /**
+ * Whether this build can sync the device stats through Google Drive; without the client ID, hide the setting.
+ */
+public func statsDriveAvailable() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_func_stats_drive_available(uniffiCallStatus
+    )
+})
+}
+public func statsDriveConnect()async throws  -> DriveLogin  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_func_stats_drive_connect(
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_u64,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_u64,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_u64,
+            liftFunc: FfiConverterTypeDriveLogin_lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+/**
+ * Deletes the other devices' plays from this one when the user disconnects Google Drive. Delete the connection first.
+ * What Google Drive has stays there.
+ */
+public func statsDriveForget()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_func_stats_drive_forget(uniffiCallStatus
+    )
+}
+}
+/**
+ * Capture before reading the connection for [`stats_drive_sync`]: disconnecting after that stops the sync.
+ */
+public func statsDriveGeneration() -> UInt64  {
+    return try!  FfiConverterUInt64.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_tonearm_ffi_fn_func_stats_drive_generation(uniffiCallStatus
+    )
+})
+}
+/**
+ * Uploads this device's new plays and fetches the other devices'. Call after [`stats_record_play`] and when the stats
+ * open. True when the device stats may have changed: load them again.
+ *
+ * `NotSignedIn` when Google no longer accepts the connection: delete it and call [`stats_drive_forget`].
+ */
+public func statsDriveSync(generation: UInt64, connection: String)async throws  -> Bool  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_tonearm_ffi_fn_func_stats_drive_sync(FfiConverterUInt64.lower(generation),FfiConverterString.lower(connection)
+                )
+            },
+            pollFunc: ffi_tonearm_ffi_rust_future_poll_i8,
+            completeFunc: ffi_tonearm_ffi_rust_future_complete_i8,
+            freeFunc: ffi_tonearm_ffi_rust_future_free_i8,
+            liftFunc: FfiConverterBool.lift,
+            errorHandler: FfiConverterTypeFfiError_lift
+        )
+}
+/**
  * Forgets this device's plays and deletes their file, for "Erase all app data".
  */
 public func statsHistoryForget()  {try! rustCall() {
@@ -16631,6 +16866,21 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_func_stats_discovery() != 16183) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_tonearm_ffi_checksum_func_stats_drive_available() != 63582) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_stats_drive_connect() != 15657) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_stats_drive_forget() != 12913) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_stats_drive_generation() != 46143) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_func_stats_drive_sync() != 53945) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_tonearm_ffi_checksum_func_stats_history_forget() != 42619) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -16857,6 +17107,18 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_shuffle_next_batch() != 12881) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_method_drivelogin_cancel() != 31823) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_method_drivelogin_user_code() != 15630) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_method_drivelogin_verification_url() != 54270) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_tonearm_ffi_checksum_method_drivelogin_wait() != 60254) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_method_librarytransfer_cancel() != 64229) {

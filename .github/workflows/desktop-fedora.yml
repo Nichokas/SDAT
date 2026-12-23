@@ -23,6 +23,10 @@ name: Desktop Fedora auto-update
         required: false
       SDAT_LASTFM_SECRET:
         required: false
+      SDAT_GOOGLE_CLIENT_ID:
+        required: false
+      SDAT_GOOGLE_CLIENT_SECRET:
+        required: false
   pull_request:
     paths:
       - "sdat-desktop/packaging/fedora/**"
@@ -77,6 +81,8 @@ jobs:
           # Also into the vendor archive; empty when unset (no Last.fm).
           SDAT_LASTFM_API_KEY: ${{ secrets.SDAT_LASTFM_API_KEY }}
           SDAT_LASTFM_SECRET: ${{ secrets.SDAT_LASTFM_SECRET }}
+          SDAT_GOOGLE_CLIENT_ID: ${{ secrets.SDAT_GOOGLE_CLIENT_ID }}
+          SDAT_GOOGLE_CLIENT_SECRET: ${{ secrets.SDAT_GOOGLE_CLIENT_SECRET }}
           VERSION: ${{ needs.detect-version.outputs.is_new == 'true' && needs.detect-version.outputs.version || needs.detect-version.outputs.current }}
         run: |
           set -euo pipefail

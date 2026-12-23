@@ -10,6 +10,7 @@ mod api;
 mod cache;
 mod connectivity;
 mod diagnostics;
+mod drive;
 mod handoff;
 mod imgutil;
 mod link;
@@ -123,6 +124,7 @@ fn main() -> glib::ExitCode {
         #[cfg(windows)]
         player::smtc::init();
         scrobbling::init();
+        drive::init();
         handoff::init();
     });
     app.connect_shutdown(|_| {

@@ -3,6 +3,9 @@
 //! Last.fm calls are read-only, with the app's API key and the user's name;
 //! no session key needed.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use tonearm_core::lastfm_stats as s;
 
 use crate::{FfiError, Track, run};
@@ -11,7 +14,8 @@ use crate::{FfiError, Track, run};
 /// leaderboard need Last.fm.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum StatsSource {
-    /// Every play on this device that reached the scrobble threshold, from [`stats_record_play`].
+    /// Every play on this device that reached the scrobble threshold, from [`stats_record_play`], and those of the
+    /// user's other devices that [`stats_drive_sync`] fetched.
     Device,
     /// `user`: the Last.fm name from [`crate::LastFmSession`].
     LastFm { user: String },
@@ -242,6 +246,66 @@ pub async fn stats_record_play(track: Track, started_at: i64) {
         artist_picture_url: artist.and_then(|a| a.picture_url.clone()),
     };
     blocking::unblock(move || s::device::record(play)).await;
+}
+
+/// Whether this build can sync the device stats through Google Drive; without the client ID, hide the setting.
+#[uniffi::export]
+pub fn stats_drive_available() -> bool {
+    s::drive::available()
+}
+
+/// A pending Google Drive sign-in: show `user_code`, open `verification_url`, where the user types it, and `wait()`.
+#[derive(Debug, uniffi::Object)]
+pub struct DriveLogin {
+    challenge: s::drive::Challenge,
+    cancelled: Arc<AtomicBool>,
+}
+
+#[uniffi::export]
+impl DriveLogin {
+    pub fn user_code(&self) -> String {
+        self.challenge.user_code.clone()
+    }
+    pub fn verification_url(&self) -> String {
+        self.challenge.verification_url.clone()
+    }
+    /// Polls until approved, expired (`Other`) or cancelled (`Cancelled`). Keep the result, the connection for
+    /// [`stats_drive_sync`], in the secret store.
+    pub async fn wait(&self) -> Result<String, FfiError> {
+        let (challenge, cancelled) = (self.challenge.clone(), Arc::clone(&self.cancelled));
+        run(move || s::drive::finish(&challenge, &|| cancelled.load(Ordering::SeqCst))).await
+    }
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+    }
+}
+
+#[uniffi::export]
+pub async fn stats_drive_connect() -> Result<Arc<DriveLogin>, FfiError> {
+    let challenge = run(s::drive::begin).await?;
+    Ok(Arc::new(DriveLogin { challenge, cancelled: Arc::default() }))
+}
+
+/// Capture before reading the connection for [`stats_drive_sync`]: disconnecting after that stops the sync.
+#[uniffi::export]
+pub fn stats_drive_generation() -> u64 {
+    s::drive::generation()
+}
+
+/// Uploads this device's new plays and fetches the other devices'. Call after [`stats_record_play`] and when the stats
+/// open. True when the device stats may have changed: load them again.
+///
+/// `NotSignedIn` when Google no longer accepts the connection: delete it and call [`stats_drive_forget`].
+#[uniffi::export]
+pub async fn stats_drive_sync(generation: u64, connection: String) -> Result<bool, FfiError> {
+    run(move || s::drive::sync(generation, &connection)).await
+}
+
+/// Deletes the other devices' plays from this one when the user disconnects Google Drive. Delete the connection first.
+/// What Google Drive has stays there.
+#[uniffi::export]
+pub fn stats_drive_forget() {
+    s::drive::forget();
 }
 
 /// Clears the cached stats when the Last.fm account is disconnected.

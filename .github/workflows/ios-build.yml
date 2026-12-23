@@ -41,6 +41,10 @@ on:
         required: false
       SDAT_LASTFM_SECRET:
         required: false
+      SDAT_GOOGLE_CLIENT_ID:
+        required: false
+      SDAT_GOOGLE_CLIENT_SECRET:
+        required: false
 
 permissions:
   contents: write
@@ -113,6 +117,8 @@ jobs:
         env:
           SDAT_LASTFM_API_KEY: ${{ env.RELEASE_TAG != '' && github.event_name != 'pull_request' && secrets.SDAT_LASTFM_API_KEY || '' }}
           SDAT_LASTFM_SECRET: ${{ env.RELEASE_TAG != '' && github.event_name != 'pull_request' && secrets.SDAT_LASTFM_SECRET || '' }}
+          SDAT_GOOGLE_CLIENT_ID: ${{ env.RELEASE_TAG != '' && github.event_name != 'pull_request' && secrets.SDAT_GOOGLE_CLIENT_ID || '' }}
+          SDAT_GOOGLE_CLIENT_SECRET: ${{ env.RELEASE_TAG != '' && github.event_name != 'pull_request' && secrets.SDAT_GOOGLE_CLIENT_SECRET || '' }}
         run: |
           set -euo pipefail
           app="$GITHUB_WORKSPACE/sdat-mobile"

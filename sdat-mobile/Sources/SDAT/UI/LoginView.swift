@@ -34,7 +34,7 @@ struct LoginView: View {
                 .offset(y: appeared ? 0 : 12)
                 .opacity(appeared ? 1 : 0)
             if let login = session.pending {
-                DeviceCode(login: login)
+                DeviceCode(service: "TIDAL", code: login.userCode())
                     .transition(.opacity.combined(with: .scale(scale: 0.95)))
             }
             if let error = session.error {
@@ -71,13 +71,14 @@ struct LoginView: View {
     }
 }
 
-/// The code to enter on link.tidal.com, while its login waits for approval.
+/// The code to enter on a sign-in page, while its login waits for approval.
 struct DeviceCode: View {
-    let login: DeviceLogin
+    let service: String
+    let code: String
     var body: some View {
         VStack(spacing: 10) {
-            Text("Enter this code on TIDAL").font(.subheadline).foregroundStyle(.secondary)
-            Text(login.userCode())
+            Text("Enter this code on \(service)").font(.subheadline).foregroundStyle(.secondary)
+            Text(code)
                 .font(.system(.largeTitle, design: .monospaced).bold())
                 .minimumScaleFactor(0.6).lineLimit(1)
                 .textSelection(.enabled)

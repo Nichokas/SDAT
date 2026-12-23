@@ -16,7 +16,7 @@ use tonearm_core::lastfm_stats::{self as stats, Decade, Discovery, Genres, Leade
 use cards::{Action, Ctx, Load};
 use format::RankBy;
 use crate::router::{self, Response};
-use crate::ui::dsl::{W, clamp, hstack, label, spacing, vstack};
+use crate::ui::dsl::{W, clamp, hstack, label, on_state_lazy, spacing, vstack};
 use crate::{api, settings};
 
 pub fn register() {
@@ -558,8 +558,20 @@ impl Page {
             {
                 stats.load(p, false, true);
             }
+            if p.source == Source::Device {
+                crate::drive::start_sync();
+            }
         });
         self.widget.connect_map(move |_| revisit());
+        let synced = with(|p| {
+            if p.source == Source::Device
+                && p.widget.is_mapped()
+                && let Some(stats) = p.loaded_current()
+            {
+                stats.load(p, true, true);
+            }
+        });
+        on_state_lazy(crate::drive::connected(), &self.widget, move |_, _| synced());
         let refresh = with(|p| p.current().load(p, true, true));
         self.header.refresh.connect_clicked(move |_| refresh());
         let later = with(|p| {
@@ -683,7 +695,7 @@ impl Page {
             self.render_tops(o);
             slots.albums.set_visible(!o.top_albums.is_empty());
             fill(&slots.albums, cards::albums(&o.top_albums));
-            fill(&slots.footer, cards::footer(&self.source, s.updated_at, c.now));
+            fill(&slots.footer, cards::footer(&self.source, crate::drive::connected().get(), s.updated_at, c.now));
         }
         if is(Part::Listening) {
             fill(&slots.facts, cards::facts(c, o, &s.listening));

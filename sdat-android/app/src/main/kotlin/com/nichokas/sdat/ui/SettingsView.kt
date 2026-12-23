@@ -1,6 +1,8 @@
 package com.nichokas.sdat.ui
 
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -53,6 +56,7 @@ import com.nichokas.sdat.core.Chrome
 import com.nichokas.sdat.core.CrashReporting
 import com.nichokas.sdat.core.Downloads
 import com.nichokas.sdat.core.Fmt
+import com.nichokas.sdat.core.GoogleDrive
 import com.nichokas.sdat.core.Preferences
 import com.nichokas.sdat.core.Region
 import com.nichokas.sdat.core.Route
@@ -64,6 +68,7 @@ import com.nichokas.sdat.core.eraseAll
 import com.nichokas.sdat.core.label
 import com.nichokas.sdat.core.qualities
 import com.nichokas.sdat.core.statsUser
+import com.nichokas.sdat.core.syncStats
 import com.nichokas.sdat.ui.kit.AlertButton
 import com.nichokas.sdat.ui.kit.AlertButtonLayout
 import com.nichokas.sdat.ui.kit.AlertButtonRole
@@ -82,6 +87,7 @@ import com.nichokas.sdat.ui.kit.colorScheme
 import uniffi.tonearm_ffi.Quality
 import uniffi.tonearm_ffi.VolumeNormalization
 import uniffi.tonearm_ffi.audioCacheLimitPresets
+import uniffi.tonearm_ffi.statsDriveAvailable
 
 /** iOS SettingsView: same sections, rows and confirmations. */
 @Composable
@@ -197,7 +203,20 @@ fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashRe
                 }
                 // Outside the scrobbling rows, so a stored "on" can still be turned off while scrobbling is off.
                 if (user != null) {
-                    ToggleRow("Stats from Last.fm", prefs.statsFromLastFm, { prefs.statsFromLastFm = it }, subtitle = "Off: stats count only the plays on this device")
+                    ToggleRow("Stats from Last.fm", prefs.statsFromLastFm, { prefs.statsFromLastFm = it }, subtitle = "Off: stats count the plays recorded by SDAT")
+                }
+                if (secrets.driveConnection != null) {
+                    ListRow("Disconnect Google Drive", titleColor = destructive, showDisclosure = false, onClick = secrets::disconnectDrive)
+                } else if (remember { statsDriveAvailable() }) {
+                    ListRow(
+                        if (GoogleDrive.pending) "Connecting…" else "Connect Google Drive",
+                        subtitle = "Stats count the plays on all your connected devices",
+                        titleColor = SdatTheme.colors.accent,
+                        enabled = !GoogleDrive.pending,
+                        showDisclosure = false,
+                        onClick = { GoogleDrive.start(save = { secrets.set(Secrets.DRIVE_CONNECTION, it) }, sync = { syncStats(secrets) }) },
+                    )
+                    GoogleDrive.error?.let { ListRow(it, titleColor = destructive) }
                 }
                 ToggleRow("ListenBrainz", prefs.scrobbleListenBrainz, { prefs.scrobbleListenBrainz = it })
                 if (prefs.scrobbleListenBrainz) {
@@ -249,7 +268,7 @@ fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashRe
                 ListRow("Diagnostics", showTopSeparator = false, onClick = { Chrome.push(Route.Diagnostics) })
                 ListRow("Erase all app data", titleColor = destructive, showDisclosure = false, onClick = { confirmErase = true })
             }
-            GroupedFooter("Signs out and deletes the TIDAL session, Last.fm and ListenBrainz tokens, settings, caches and stored files.")
+            GroupedFooter("Signs out and deletes the TIDAL session, Last.fm and ListenBrainz tokens, the Google Drive connection, settings, caches and stored files. Plays already in Google Drive stay there.")
         }
         item {
             Section("About") {
@@ -261,6 +280,16 @@ fun SettingsView(session: Session, prefs: Preferences, secrets: Secrets, crashRe
         item { Spacer(Modifier.navigationBarsPadding().height(86.dp)) }
     }
 
+    GoogleDrive.login?.let { login ->
+        DriveCodeDialog(
+            login.userCode(),
+            onOpen = {
+                context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Google code", login.userCode()))
+                context.open(login.verificationUrl())
+            },
+            onCancel = GoogleDrive::cancel,
+        )
+    }
     if (showTransfer) TransferLibrarySheet(onDismiss = { showTransfer = false })
     if (confirmErase) {
         Confirm("Erase all app data?", "This cannot be undone.", "Erase everything", onDismiss = { confirmErase = false }) {
@@ -392,6 +421,21 @@ private fun Confirm(title: String, message: String?, action: String, onDismiss: 
             AlertButton("Cancel", onDismiss, AlertButtonRole.Cancel),
         ),
     )
+}
+
+@Composable
+internal fun DriveCodeDialog(code: String, onOpen: () -> Unit, onCancel: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = "Connect Google Drive",
+        buttonLayout = AlertButtonLayout.Stacked,
+        buttons = listOf(
+            AlertButton("Copy code and open Google", onOpen),
+            AlertButton("Cancel", onCancel, AlertButtonRole.Cancel),
+        ),
+    ) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { DeviceCode("Enter this code on Google", code) }
+    }
 }
 
 internal fun Context.open(url: String): Boolean = try {
