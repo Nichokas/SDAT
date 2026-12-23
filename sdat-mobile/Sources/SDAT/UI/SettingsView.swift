@@ -107,9 +107,10 @@ struct SettingsView: View {
                 if LastFmAccount.shared.name != nil {
                     Toggle(isOn: $prefs.statsFromLastFm) {
                         Text("Stats from Last.fm")
-                        Text("Off: stats count only the plays on this device")
+                        Text("Off: stats count the plays recorded by SDAT")
                     }
                 }
+                driveRow
                 Toggle("ListenBrainz", isOn: $prefs.scrobbleListenBrainz)
                 if prefs.scrobbleListenBrainz { listenBrainzRow }
             }
@@ -142,7 +143,7 @@ struct SettingsView: View {
             Section {
                 Button("Erase all app data", role: .destructive) { confirmErase = true }
             } header: { Text("Developer") } footer: {
-                Text("Signs out and deletes the TIDAL session, Last.fm and ListenBrainz tokens, settings, caches and stored files.")
+                Text("Signs out and deletes the TIDAL session, Last.fm and ListenBrainz tokens, the Google Drive connection, settings, caches and stored files. Plays already in Google Drive stay there.")
             }
 
             Section("About") {
@@ -155,6 +156,9 @@ struct SettingsView: View {
         .task { automatic = await automaticCountry() }
         .onAppear { cache.refresh() }
         .sheet(isPresented: $showTransfer) { TransferLibrarySheet() }
+        .sheet(isPresented: Binding(get: { DriveAccount.shared.login != nil }, set: { if !$0 { DriveAccount.shared.cancel() } })) {
+            DriveCodeSheet()
+        }
         .confirmationDialog("Erase all app data?", isPresented: $confirmErase, titleVisibility: .visible) {
             Button("Erase everything", role: .destructive) { session.eraseAll() }
         } message: { Text("This cannot be undone.") }
@@ -198,6 +202,23 @@ struct SettingsView: View {
     }
 
     @ViewBuilder
+    private var driveRow: some View {
+        let drive = DriveAccount.shared
+        if drive.connected {
+            Button("Disconnect Google Drive", role: .destructive) { drive.disconnect() }
+        } else if statsDriveAvailable() {
+            Button { drive.connect() } label: {
+                VStack(alignment: .leading) {
+                    Text(drive.connecting ? "Connecting…" : "Connect Google Drive")
+                    Text("Stats count the plays on all your connected devices").font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            .disabled(drive.connecting)
+            if let error = drive.error { ErrorBanner(text: error) }
+        }
+    }
+
+    @ViewBuilder
     private var listenBrainzRow: some View {
         if hasListenBrainz {
             Button("Remove ListenBrainz token", role: .destructive) {
@@ -214,6 +235,27 @@ struct SettingsView: View {
                     hasListenBrainz = true
                 }
         }
+    }
+}
+
+/// The code to type at Google. It closes when Google approves.
+private struct DriveCodeSheet: View {
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        VStack(spacing: 24) {
+            Text("Connect Google Drive").font(.title3.bold())
+            if let login = DriveAccount.shared.login {
+                DeviceCode(service: "Google", code: login.userCode())
+                GlassWideButton(title: "Copy code and open Google", systemImage: "arrow.up.right") {
+                    UIPasteboard.general.string = login.userCode()
+                    if let url = URL(string: login.verificationUrl()) { openURL(url) }
+                }
+            }
+            Button("Cancel") { DriveAccount.shared.cancel() }.foregroundStyle(.secondary)
+        }
+        .padding(24)
+        .presentationDetents([.medium])
     }
 }
 

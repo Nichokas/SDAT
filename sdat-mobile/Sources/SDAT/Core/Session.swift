@@ -137,6 +137,7 @@ final class Session {
         Recents.shared.reset()
         DiscoverCache.clear()
         LastFmAccount.shared.reset()
+        DriveAccount.shared.reset()
         StatsStore.shared.reset()
         Chrome.shared.paths = [:]
         Chrome.shared.tab = .discover

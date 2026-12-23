@@ -1904,7 +1904,10 @@ final class Player: LivePlaybackPort {
     private func submitScrobble(_ t: Track) {
         let st = scrobbleTrack(t)
         let ts = Int64((startedAt ?? Date()).timeIntervalSince1970)
-        Task.detached { await statsRecordPlay(track: t, startedAt: ts) }
+        Task.detached {
+            await statsRecordPlay(track: t, startedAt: ts)
+            await DriveAccount.shared.sync()
+        }
         let prefs = Preferences.shared
         if prefs.scrobbleLastFm, let sk = Keychain.get("lastfm.session") {
             Task.detached {

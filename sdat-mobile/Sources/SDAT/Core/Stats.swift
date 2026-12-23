@@ -89,6 +89,12 @@ final class StatsStore {
         await run(key)
     }
 
+    /// Reads the plays recorded by SDAT again after a sync, if they were shown.
+    func reloadDevice() async {
+        let device = key(for: .device)
+        if pages[device] != nil { await refresh(device) }
+    }
+
     func retry(_ section: StatsSection, _ key: Key) {
         guard key.generation == generation else { return }
         if section == .overview {
