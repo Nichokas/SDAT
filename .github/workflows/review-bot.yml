@@ -118,7 +118,7 @@ jobs:
           REVIEWER: ${{ matrix.reviewer }}
           # Each reviewer process sees only its own credential.
           MACROSCOPE_AUTH: ${{ matrix.reviewer == 'macroscope' && secrets.MACROSCOPE_AUTH || '' }}
-        run: python3 ../bot/scripts/review_bot.py run "$REVIEWER" --base "$BASE" --out "../$REVIEWER.json"
+        run: python3 ../bot/scripts/review_bot.py run "$REVIEWER" --base "refs/heads/$BASE" --out "../$REVIEWER.json"
       - name: Save the reviewer CLI cache
         # PR runs restore main's cache read-only; /review runs on main and refreshes it when a CLI changes.
         if: steps.run.outputs.cli_installed == 'true' && github.ref == 'refs/heads/main'
