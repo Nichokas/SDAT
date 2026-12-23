@@ -557,6 +557,8 @@ impl Page {
                 && stats.source == Source::Device
             {
                 stats.load(p, false, true);
+            }
+            if p.source == Source::Device {
                 crate::drive::start_sync();
             }
         });

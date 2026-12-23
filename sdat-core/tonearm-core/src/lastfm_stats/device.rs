@@ -117,7 +117,8 @@ impl History {
 
     pub(super) fn forget_synced(&mut self) {
         GENERATION.fetch_add(1, Relaxed);
-        self.synced = None;
+        // Empty rather than unread, so files that cannot be deleted do not come back.
+        self.synced = Some(vec![]);
         if let Some(dir) = self.synced_dir()
             && let Err(e) = fs::remove_dir_all(dir)
             && e.kind() != std::io::ErrorKind::NotFound

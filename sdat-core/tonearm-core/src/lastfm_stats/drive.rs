@@ -529,6 +529,7 @@ mod tests {
         let before = generation();
         lock(&desktop.history).forget_synced();
         assert_eq!(desktop.titles(), ["Pane"]);
+        assert!(!account.dir.join("desktop/plays.synced").exists());
         // A sync that read the connection before the user disconnected brings nothing back.
         assert!(matches!(desktop.sync_from(before), Err(CoreError::Cancelled(_))));
         assert_eq!(desktop.titles(), ["Pane"]);
