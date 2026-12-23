@@ -130,10 +130,10 @@ pub fn get_tracks(ids: &[String]) -> Result<Vec<Track>> {
     let pages = if chunks.len() == 1 {
         vec![api::tracks(chunks[0], &ONE_TRACK_INCLUDES)?]
     } else {
+        type BatchSlot = std::sync::Mutex<Option<Result<openapi::Response<Vec<openapi::TrackData>>>>>;
         let next = std::sync::atomic::AtomicUsize::new(0);
         let workers = chunks.len().min(TRACK_BATCH_CONCURRENCY);
-        let results: Vec<std::sync::Mutex<Option<Result<openapi::Response<Vec<openapi::TrackData>>>>>> =
-            (0..chunks.len()).map(|_| std::sync::Mutex::new(None)).collect();
+        let results: Vec<BatchSlot> = (0..chunks.len()).map(|_| std::sync::Mutex::new(None)).collect();
         std::thread::scope(|s| {
             for _ in 0..workers {
                 s.spawn(|| {

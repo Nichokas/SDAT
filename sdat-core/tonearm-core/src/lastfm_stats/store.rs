@@ -47,29 +47,39 @@ fn days_for(range: Range) -> Option<Day> {
 /// Short in-memory lifetime for the current open period so all cards on one Stats screen share one chart fetch.
 const LIVE_TTL_SECS: i64 = 120;
 
+enum FlightState<V> {
+    Pending,
+    Ready(V),
+    Failed,
+}
+
 /// Coalesces concurrent fetches of the same key on a [`Memo`].
 struct InFlight<V> {
-    done: Mutex<Option<Option<V>>>,
+    done: Mutex<FlightState<V>>,
     cv: Condvar,
 }
 
 impl<V: Clone> InFlight<V> {
     fn new() -> Arc<Self> {
-        Arc::new(Self { done: Mutex::new(None), cv: Condvar::new() })
+        Arc::new(Self { done: Mutex::new(FlightState::Pending), cv: Condvar::new() })
     }
 
     fn finish(&self, v: Option<V>) {
-        *self.done.lock().unwrap_or_else(PoisonError::into_inner) = Some(v);
+        *self.done.lock().unwrap_or_else(PoisonError::into_inner) = match v {
+            Some(val) => FlightState::Ready(val),
+            None => FlightState::Failed,
+        };
         self.cv.notify_all();
     }
 
     fn wait(&self) -> Option<V> {
         let mut g = self.done.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
-            if let Some(v) = g.as_ref() {
-                return v.clone();
+            match &*g {
+                FlightState::Pending => g = self.cv.wait(g).unwrap_or_else(PoisonError::into_inner),
+                FlightState::Ready(v) => return Some(v.clone()),
+                FlightState::Failed => return None,
             }
-            g = self.cv.wait(g).unwrap_or_else(PoisonError::into_inner);
         }
     }
 }
@@ -399,8 +409,8 @@ fn insert_live<K: Ord, V>(memo: &Field<K, V>, k: K, v: V) {
     }
 }
 
-/// Fetches `k` once even when several cards request it concurrently.
-fn get_or_try_ttl<K: Ord + Clone, V: Clone>(memo: Field<K, V>, k: K, days: Option<Day>, f: impl FnOnce() -> CoreResult<V>) -> CoreResult<V> {
+/// Fetches `key` once even when several cards request it concurrently.
+fn get_or_try_ttl<K: Ord + Clone, V: Clone>(memo: &Field<K, V>, key: K, days: Option<Day>, fetch: impl FnOnce() -> CoreResult<V>) -> CoreResult<V> {
     struct FlightGuard<'a, K: Ord + Clone, V: Clone> {
         memo: &'a Field<K, V>,
         key: K,
@@ -410,60 +420,58 @@ fn get_or_try_ttl<K: Ord + Clone, V: Clone>(memo: Field<K, V>, k: K, days: Optio
     impl<K: Ord + Clone, V: Clone> Drop for FlightGuard<'_, K, V> {
         fn drop(&mut self) {
             {
-                let mut s = store();
-                let m = self.memo.select(s.caches());
-                if m.in_flight.get(&self.key).is_some_and(|f| Arc::ptr_eq(f, &self.flight)) {
-                    m.in_flight.remove(&self.key);
+                let mut guard = store();
+                let cache = self.memo.select(guard.caches());
+                if cache.in_flight.get(&self.key).is_some_and(|existing| Arc::ptr_eq(existing, &self.flight)) {
+                    cache.in_flight.remove(&self.key);
                 }
             }
             self.flight.finish(self.result.take());
         }
     }
 
-    loop {
-        let waiter = {
-            let mut s = store();
-            let m = memo.select(s.caches());
-            if let Some((_, v, _)) = m.entries.get(&k).filter(|(expires, _, _)| *expires > today()) {
-                return Ok(v.clone());
-            }
-            let now = now_unix();
-            if let Some((_, v)) = m.live.get(&k).filter(|(expires, _)| *expires > now) {
-                return Ok(v.clone());
-            }
-            if let Some(running) = m.in_flight.get(&k) {
-                Some(Arc::clone(running))
-            } else {
-                let flight = InFlight::new();
-                m.in_flight.insert(k.clone(), Arc::clone(&flight));
-                drop(s);
-                let mut guard = FlightGuard { memo: &memo, key: k.clone(), flight, result: None };
-                let v = f()?;
-                match days {
-                    Some(d) => insert_ref(&memo, k, v.clone(), d),
-                    None => insert_live(&memo, k, v.clone()),
-                }
-                guard.result = Some(v.clone());
-                return Ok(v);
-            }
-        };
-        if let Some(running) = waiter
-            && let Some(v) = running.wait()
-        {
-            return Ok(v);
+    let waiter = {
+        let mut guard = store();
+        let cache = memo.select(guard.caches());
+        if let Some((_, val, _)) = cache.entries.get(&key).filter(|(expires, _, _)| *expires > today()) {
+            return Ok(val.clone());
         }
-        // The leader failed or panicked; retry ourselves.
-        return f();
+        let now = now_unix();
+        if let Some((_, val)) = cache.live.get(&key).filter(|(expires, _)| *expires > now) {
+            return Ok(val.clone());
+        }
+        if let Some(running) = cache.in_flight.get(&key) {
+            Some(Arc::clone(running))
+        } else {
+            let flight = InFlight::new();
+            cache.in_flight.insert(key.clone(), Arc::clone(&flight));
+            drop(guard);
+            let mut flight_guard = FlightGuard { memo, key: key.clone(), flight, result: None };
+            let val = fetch()?;
+            match days {
+                Some(keep) => insert_ref(memo, key, val.clone(), keep),
+                None => insert_live(memo, key, val.clone()),
+            }
+            flight_guard.result = Some(val.clone());
+            return Ok(val);
+        }
+    };
+    if let Some(running) = waiter
+        && let Some(val) = running.wait()
+    {
+        return Ok(val);
     }
+    // The leader failed or panicked; retry ourselves.
+    fetch()
 }
 
 pub fn get_or_try<K: Ord + Clone, V: Clone>(memo: Field<K, V>, k: K, f: impl FnOnce() -> CoreResult<V>) -> CoreResult<V> {
-    get_or_try_ttl(memo, k, Some(KEEP_DAYS), f)
+    get_or_try_ttl(&memo, k, Some(KEEP_DAYS), f)
 }
 
 /// An answer about `range`, cached for as long as [`days_for`] allows (or briefly in memory while open).
 pub fn get_or_try_closed<K: Ord + Clone, V: Clone>(memo: Field<K, V>, k: K, range: Range, f: impl FnOnce() -> CoreResult<V>) -> CoreResult<V> {
-    get_or_try_ttl(memo, k, days_for(range), f)
+    get_or_try_ttl(&memo, k, days_for(range), f)
 }
 
 #[cfg(test)]

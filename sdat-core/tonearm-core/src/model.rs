@@ -121,9 +121,13 @@ pub fn video_url(id: &str, size: i64) -> String {
 }
 
 impl CoverSource {
-    pub fn cover(&self, preferred_size: i32) -> Cover {
+    fn clamp_size(preferred_size: i32) -> i64 {
         // Go passes math.MaxInt to request the largest file; keep that sentinel.
-        let size = if preferred_size == i32::MAX { i64::MAX } else { i64::from(preferred_size.max(0)) };
+        if preferred_size == i32::MAX { i64::MAX } else { i64::from(preferred_size.max(0)) }
+    }
+
+    pub fn cover(&self, preferred_size: i32) -> Cover {
+        let size = Self::clamp_size(preferred_size);
         match self {
             CoverSource::None => Cover::default(),
             CoverSource::Artworks(a) => Cover::new(
@@ -135,6 +139,25 @@ impl CoverSource {
                 if image.is_empty() { String::new() } else { image_url(image) },
             ),
             CoverSource::Url(u) => Cover::new("", u.clone()),
+        }
+    }
+
+    pub fn cover_static(&self, preferred_size: i32) -> String {
+        let size = Self::clamp_size(preferred_size);
+        match self {
+            CoverSource::None => String::new(),
+            CoverSource::Artworks(a) => a.at_least(size, openapi::ARTWORK_MEDIA_TYPE_IMAGE),
+            CoverSource::Ids { image, .. } => if image.is_empty() { String::new() } else { image_url(image) },
+            CoverSource::Url(u) => u.clone(),
+        }
+    }
+
+    pub fn cover_animated(&self, preferred_size: i32) -> String {
+        let size = Self::clamp_size(preferred_size);
+        match self {
+            CoverSource::None | CoverSource::Url(_) => String::new(),
+            CoverSource::Artworks(a) => a.at_least(size, openapi::ARTWORK_MEDIA_TYPE_VIDEO),
+            CoverSource::Ids { video, .. } => if video.is_empty() { String::new() } else { video_url(video, size) },
         }
     }
 }
@@ -450,28 +473,41 @@ pub fn format_duration(d: Duration) -> String {
 
 // ---------------- conversions: OpenAPI ----------------
 
-pub fn artist_from_openapi(a: &openapi::Artist) -> ArtistInfo {
+fn artist_info_from_data(a: &openapi::ArtistData, included: &openapi::IncludedObjects) -> ArtistInfo {
     ArtistInfo {
-        id: a.data.id.clone(),
-        name: a.data.attributes.name.clone(),
-        cover: CoverSource::Artworks(a.included.plain_artworks(&a.data.relationships.profile_art.data)),
+        id: a.id.clone(),
+        name: a.attributes.name.clone(),
+        cover: CoverSource::Artworks(included.plain_artworks(&a.relationships.profile_art.data)),
     }
 }
 
-pub fn album_info_from_openapi(a: &openapi::Album) -> AlbumInfo {
+fn album_info_from_data(a: &openapi::AlbumData, included: &openapi::IncludedObjects) -> AlbumInfo {
     AlbumInfo {
-        id: a.data.id.clone(),
-        title: a.data.attributes.title.clone(),
-        duration: a.data.attributes.duration,
-        released_at: a.data.attributes.release_date,
-        cover: CoverSource::Artworks(a.included.plain_artworks(&a.data.relationships.cover_art.data)),
+        id: a.id.clone(),
+        title: a.attributes.title.clone(),
+        duration: a.attributes.duration,
+        released_at: a.attributes.release_date,
+        cover: CoverSource::Artworks(included.plain_artworks(&a.relationships.cover_art.data)),
     }
+}
+
+pub fn artist_from_openapi(a: &openapi::Artist) -> ArtistInfo {
+    artist_info_from_data(&a.data, &a.included)
+}
+
+pub fn album_info_from_openapi(a: &openapi::Album) -> AlbumInfo {
+    album_info_from_data(&a.data, &a.included)
 }
 
 pub fn album_from_openapi(a: &openapi::Album) -> Album {
     Album {
-        info: album_info_from_openapi(a),
-        artists: a.included.artists(&a.data.relationships.artists.data).iter().map(artist_from_openapi).collect(),
+        info: album_info_from_data(&a.data, &a.included),
+        artists: a
+            .included
+            .iter_typed(&a.data.relationships.artists.data, openapi::OBJECT_TYPE_ARTISTS)
+            .filter_map(openapi::IncludedObject::as_artist)
+            .map(|artist| artist_info_from_data(artist, &a.included))
+            .collect(),
         count: a.data.attributes.number_of_items,
     }
 }
@@ -493,7 +529,11 @@ pub fn playlist_from_openapi(p: &openapi::Playlist) -> Playlist {
     Playlist {
         info: playlist_info_from_openapi(p),
         count: p.data.attributes.number_of_items,
-        creator: p.included.artists(&p.data.relationships.owner_profiles.data).first().map(artist_from_openapi),
+        creator: p
+            .included
+            .iter_typed(&p.data.relationships.owner_profiles.data, openapi::OBJECT_TYPE_ARTISTS)
+            .find_map(openapi::IncludedObject::as_artist)
+            .map(|artist| artist_info_from_data(artist, &p.included)),
     }
 }
 
@@ -520,8 +560,17 @@ pub fn track_info_from_openapi(t: &openapi::Track) -> TrackInfo {
 pub fn track_from_openapi(t: &openapi::Track) -> Track {
     Track {
         info: track_info_from_openapi(t),
-        artists: t.included.artists(&t.data.relationships.artists.data).iter().map(artist_from_openapi).collect(),
-        album: t.included.albums(&t.data.relationships.albums.data).first().map(album_info_from_openapi),
+        artists: t
+            .included
+            .iter_typed(&t.data.relationships.artists.data, openapi::OBJECT_TYPE_ARTISTS)
+            .filter_map(openapi::IncludedObject::as_artist)
+            .map(|artist| artist_info_from_data(artist, &t.included))
+            .collect(),
+        album: t
+            .included
+            .iter_typed(&t.data.relationships.albums.data, openapi::OBJECT_TYPE_ALBUMS)
+            .find_map(openapi::IncludedObject::as_album)
+            .map(|album| album_info_from_data(album, &t.included)),
         playlist_item_id: None,
     }
 }

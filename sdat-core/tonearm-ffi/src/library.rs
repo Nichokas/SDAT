@@ -1,6 +1,8 @@
 //! Discover, Search, My Collection, Album, Playlist and Artist data, plus
 //! favourites and "add to playlist".
 
+use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tonearm_core::service::{self, Paginator, SearchTarget};
@@ -128,7 +130,10 @@ pub fn collection_playlists(order: Option<PlaylistOrder>) -> Arc<PlaylistPager> 
 /// Favourite songs with their genres; without `order`, the newest first.
 #[uniffi::export(default(order = None))]
 pub fn favourite_tracks(order: Option<TrackOrder>) -> Arc<FavouriteTracksPager> {
-    Arc::new(FavouriteTracksPager(Arc::new(Mutex::new(service::favourite_tracks("me", order.map_or_default(Into::into))))))
+    Arc::new(FavouriteTracksPager(Arc::new(Mutex::new(FavouriteTracksState {
+        pager: service::favourite_tracks("me", order.map_or_default(Into::into)),
+        genre_counts: HashMap::new(),
+    }))))
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -138,8 +143,14 @@ pub struct FavouriteTracksPage {
     pub genres: Vec<GenreCount>,
 }
 
+#[derive(Debug)]
+struct FavouriteTracksState {
+    pager: Paginator<genres::FavouriteTrack>,
+    genre_counts: HashMap<String, genres::GenreCount>,
+}
+
 #[derive(Debug, uniffi::Object)]
-pub struct FavouriteTracksPager(Arc<Mutex<Paginator<genres::FavouriteTrack>>>);
+pub struct FavouriteTracksPager(Arc<Mutex<FavouriteTracksState>>);
 
 #[uniffi::export]
 impl FavouriteTracksPager {
@@ -147,14 +158,22 @@ impl FavouriteTracksPager {
     pub async fn next_page(&self) -> Result<Option<FavouriteTracksPage>, FfiError> {
         let p = Arc::clone(&self.0);
         run(move || {
-            let mut p = p.lock().unwrap_or_else(PoisonError::into_inner);
-            if p.is_consumed() {
+            let mut s = p.lock().unwrap_or_else(PoisonError::into_inner);
+            if s.pager.is_consumed() {
                 return Ok(None);
             }
-            let page = p.next_page()?;
+            let page = s.pager.next_page()?;
+            for genre in page.iter().flat_map(|t| &t.genres) {
+                s.genre_counts
+                    .entry(genre.id.clone())
+                    .or_insert_with(|| genres::GenreCount { genre: genre.clone(), tracks: 0 })
+                    .tracks += 1;
+            }
+            let mut sorted: Vec<&genres::GenreCount> = s.genre_counts.values().collect();
+            sorted.sort_by(|a, b| (Reverse(a.tracks), &a.genre.name, &a.genre.id).cmp(&(Reverse(b.tracks), &b.genre.name, &b.genre.id)));
             Ok(Some(FavouriteTracksPage {
                 tracks: page.iter().map(FavouriteTrack::from).collect(),
-                genres: genres::tally(p.items()).iter().map(GenreCount::from).collect(),
+                genres: sorted.into_iter().map(GenreCount::from).collect(),
             }))
         })
         .await

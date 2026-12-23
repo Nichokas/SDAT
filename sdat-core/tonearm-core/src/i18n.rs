@@ -239,10 +239,10 @@ fn detect_locales() -> Vec<String> {
 
 /// Returns the user's locale formatted like go-locale (e.g. `es_ES`).
 pub fn user_locale() -> String {
+    static ENV_LOCALE: OnceLock<String> = OnceLock::new();
     if let Some(l) = LOCALE_OVERRIDE.get() {
         return if matches!(l.as_str(), "C" | "POSIX") { "en_US".into() } else { l.clone() };
     }
-    static ENV_LOCALE: OnceLock<String> = OnceLock::new();
     ENV_LOCALE
         .get_or_init(|| {
             detect_locales()

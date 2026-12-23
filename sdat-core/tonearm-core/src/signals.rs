@@ -26,7 +26,7 @@ impl<T> std::fmt::Debug for Signal<T> {
 
 impl<T: std::fmt::Debug> std::fmt::Debug for State<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("State").field("value", &self.value.borrow()).field("signal", &self.signal).finish()
+        f.debug_struct("State").field("value", &*self.value.borrow()).field("signal", &self.signal).finish()
     }
 }
 
@@ -48,6 +48,9 @@ impl<T> Signal<T> {
         self.handlers.borrow_mut().retain(|(id, _)| *id != sub);
     }
     pub fn notify(&self, value: &T) {
+        if self.handlers.borrow().is_empty() {
+            return;
+        }
         let handlers: Vec<_> = self.handlers.borrow().clone();
         for (id, h) in handlers {
             if !self.handlers.borrow().iter().any(|(i, _)| *i == id) {
@@ -62,16 +65,16 @@ impl<T> Signal<T> {
 
 /// A signal that remembers its last value (`StatefulSignal`).
 pub struct State<T> {
-    value: RefCell<T>,
+    value: RefCell<Rc<T>>,
     signal: Signal<T>,
 }
 
 impl<T: Clone + 'static> State<T> {
     pub fn new(v: T) -> Self {
-        State { value: RefCell::new(v), signal: Signal::default() }
+        State { value: RefCell::new(Rc::new(v)), signal: Signal::default() }
     }
     pub fn get(&self) -> T {
-        self.value.borrow().clone()
+        (**self.value.borrow()).clone()
     }
     pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
         f(&self.value.borrow())
@@ -79,16 +82,25 @@ impl<T: Clone + 'static> State<T> {
     /// Updates the value through `f` and notifies subscribers.
     pub fn notify(&self, f: impl FnOnce(T) -> T) {
         let old = self.get();
-        let new = f(old);
-        *self.value.borrow_mut() = new.clone();
-        self.signal.notify(&new);
+        self.set(f(old));
+    }
+    /// Mutates the value in place when unshared and notifies subscribers.
+    pub fn update(&self, f: impl FnOnce(&mut T)) {
+        let next = {
+            let mut slot = self.value.borrow_mut();
+            f(Rc::make_mut(&mut slot));
+            Rc::clone(&slot)
+        };
+        self.signal.notify(&next);
     }
     pub fn set(&self, v: T) {
-        self.notify(|_| v);
+        let next = Rc::new(v);
+        *self.value.borrow_mut() = Rc::clone(&next);
+        self.signal.notify(&next);
     }
     /// Subscribes and immediately calls the handler with the current value.
     pub fn on(&self, f: impl Fn(&T) -> bool + 'static) -> Subscription {
-        let cur = self.get();
+        let cur = Rc::clone(&self.value.borrow());
         let id = self.signal.on(f);
         let h = self.signal.handlers.borrow().iter().find(|(i, _)| *i == id).map(|(_, h)| Rc::clone(h));
         if let Some(h) = h

@@ -1564,10 +1564,12 @@ pub fn artist_page(id: &str) -> Result<legacy::ArtistPage> {
 
 const HOME_FEED_TTL: Duration = Duration::from_secs(60);
 
+type HomeFeedFlight = (u64, String, String, Arc<InFlight<Result<legacy::Page2>>>);
+
 #[derive(Default)]
 struct HomeFeedCache {
     cached: Option<(String, String, Instant, legacy::Page2)>,
-    in_flight: Option<(u64, String, String, Arc<InFlight<Result<legacy::Page2>>>)>,
+    in_flight: Option<HomeFeedFlight>,
     epoch: u64,
 }
 

@@ -368,6 +368,25 @@ impl FavouriteCache {
         self.read(|| false, |list| list.set.contains(id))
     }
 
+    /// Non-blocking cache lookup: returns `Some(bool)` when the current user's
+    /// cache is already warm (or logged out), and `None` when a network fetch is needed.
+    pub fn contains_cached(&self, id: &str) -> Option<bool> {
+        let uid = crate::auth::tokens().user_id();
+        if uid.is_empty() {
+            return Some(false);
+        }
+        match &self.backing {
+            Backing::SharedV1(store) => {
+                let inner = store.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                inner.fresh(&uid, TTL).map(|lists| lists.get(self.kind).set.contains(id))
+            }
+            Backing::Mixes(store) => {
+                let inner = store.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                inner.fresh(&uid, TTL).map(|list| list.set.contains(id))
+            }
+        }
+    }
+
     /// One random favourite ID without cloning the whole list.
     pub fn random(&self) -> Result<Option<String>> {
         self.read(|| None, |list| list.items.choose(&mut rand::rng()).cloned())
