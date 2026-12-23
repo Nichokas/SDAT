@@ -55,7 +55,10 @@ internal class Scrobbler(private val prefs: Preferences, private val secrets: Se
     }
 
     fun scrobble(l: Listen) {
-        scope.launch { statsRecordPlay(l.track, l.startedAt) }
+        scope.launch {
+            statsRecordPlay(l.track, l.startedAt)
+            syncStats(secrets)
+        }
         val st = scrobbleTrack(l.track)
         send(prefs.scrobbleLastFm, Secrets.LASTFM_SESSION) { lastfmScrobble(it, st, l.startedAt) }
         send(prefs.scrobbleListenBrainz, Secrets.LISTENBRAINZ_TOKEN) { listenbrainzScrobble(it, st, l.startedAt) }

@@ -131,8 +131,8 @@ object StatsFixtures {
 private fun Themed(dark: Boolean = true, content: @Composable () -> Unit) = SdatTheme(Accent.Blue, isDark = dark, content = content)
 
 @Composable
-internal fun StatsPreview(sections: StatsSections, selection: StatsSelection = StatsSelection(), dark: Boolean = true, lastFm: Boolean = true) = Themed(dark) {
-    StatsPage(selection, sections, lastFm, StatsFixtures.clock, refreshing = false, onSelect = {}, onRetry = {}, onRefresh = {}, onLeaderboard = {})
+internal fun StatsPreview(sections: StatsSections, selection: StatsSelection = StatsSelection(), dark: Boolean = true, lastFm: Boolean = true, drive: Boolean = false) = Themed(dark) {
+    StatsPage(selection, sections, lastFm, drive, StatsFixtures.clock, refreshing = false, onSelect = {}, onRetry = {}, onRefresh = {}, onLeaderboard = {})
 }
 
 @Composable

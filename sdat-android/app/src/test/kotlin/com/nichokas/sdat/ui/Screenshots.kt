@@ -2,11 +2,15 @@ package com.nichokas.sdat.ui
 
 import android.app.Application
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onRoot
+import androidx.core.graphics.createBitmap
 import java.io.File
 import org.junit.Rule
 import org.junit.runner.RunWith
@@ -26,7 +30,14 @@ abstract class Screenshots {
         compose.waitForIdle()
         val dir = File("build/screenshots").apply { mkdirs() }
         File(dir, "$name.png").outputStream().use {
-            compose.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it)
+            image().compress(Bitmap.CompressFormat.PNG, 100, it)
         }
+    }
+
+    /** A dialog is its own root, whose window captureToImage leaves blank here, so its view is drawn instead. */
+    private fun image(): Bitmap {
+        val dialog = compose.onAllNodes(isDialog()).fetchSemanticsNodes().lastOrNull() ?: return compose.onRoot().captureToImage().asAndroidBitmap()
+        val view = (dialog.root as ViewRootForTest).view
+        return compose.runOnIdle { createBitmap(view.width, view.height).also { view.draw(Canvas(it)) } }
     }
 }

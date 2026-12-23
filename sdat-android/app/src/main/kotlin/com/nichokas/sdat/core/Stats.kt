@@ -119,9 +119,9 @@ class PeriodStats(
     fun load(): Job? = if (job?.isActive == true) null else start(refresh = lastFmUser == null, indicate = false)
 
     /** Replaces a running load: the sections load one after the other, so a retry or refresh would wait for all of them. */
-    fun reload(refresh: Boolean = false): Job? {
+    fun reload(refresh: Boolean = false, indicate: Boolean = refresh): Job? {
         job?.cancel()
-        return start(refresh)
+        return start(refresh, indicate)
     }
 
     internal fun invalidate() {
@@ -131,7 +131,7 @@ class PeriodStats(
         refreshing = false
     }
 
-    private fun start(refresh: Boolean, indicate: Boolean = refresh): Job? {
+    private fun start(refresh: Boolean, indicate: Boolean): Job? {
         if (!valid) return null
         refreshing = indicate
         return scope.launch {
@@ -217,6 +217,9 @@ class StatsStore(
             PeriodStats(source, period, scope, api(), onRefreshError, clock)
         }
     }
+
+    /** Reads the plays on this device again after a sync, without a loading state. */
+    fun reloadDevice(): Job? = period(StatsSource.Device).reload(refresh = true, indicate = false)
 
     private fun currentStart(kind: StatsPeriodKind, today: LocalDate): LocalDate = when (kind) {
         StatsPeriodKind.WEEK -> today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))

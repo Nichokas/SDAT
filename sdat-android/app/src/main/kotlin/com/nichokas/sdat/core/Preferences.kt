@@ -20,6 +20,7 @@ import uniffi.tonearm_ffi.audioCacheLimitDefault
 import uniffi.tonearm_ffi.diagClear
 import uniffi.tonearm_ffi.handoffNewInstallationKey
 import uniffi.tonearm_ffi.lastfmStatsForget
+import uniffi.tonearm_ffi.statsDriveForget
 import uniffi.tonearm_ffi.statsHistoryForget
 
 /** Picker order, keys and copy as on iOS. */
@@ -199,7 +200,7 @@ class Preferences(
     fun clear() { d.edit(commit = true) { clear() }; load() }
 }
 
-/** Last.fm and ListenBrainz credentials, encrypted like the TIDAL refresh token (the iOS Keychain entries). */
+/** Last.fm, ListenBrainz and Google Drive credentials, encrypted like the TIDAL refresh token (the iOS Keychain entries). */
 class Secrets(context: Context) {
     private val d = context.getSharedPreferences("secrets", Context.MODE_PRIVATE)
 
@@ -213,9 +214,15 @@ class Secrets(context: Context) {
     /** Observable, so Settings and Stats follow a connect, a disconnect and the scrobbler forgetting a rejected session. */
     val lastFmUser: String? get() = lastFmName.value
 
+    private val drive by lazy { mutableStateOf(get(DRIVE_CONNECTION)) }
+
+    /** What the stats sync signs in to Google Drive with; null when disconnected. Observable, like [lastFmUser]. */
+    val driveConnection: String? get() = drive.value
+
     fun set(key: String, value: String?) {
         d.edit { if (value == null) remove(key) else putString(key, Vault.encrypt(value)) }
         if (key == LASTFM_USER) lastFmName.value = value
+        if (key == DRIVE_CONNECTION) drive.value = value
     }
 
     fun disconnectLastFm() {
@@ -228,15 +235,22 @@ class Secrets(context: Context) {
         lastfmStatsForget()
     }
 
+    fun disconnectDrive() {
+        set(DRIVE_CONNECTION, null)
+        statsDriveForget()
+    }
+
     fun clear() {
         d.edit(commit = true) { clear() }
         lastFmName.value = null
+        drive.value = null
     }
 
     companion object {
         const val LASTFM_SESSION = "lastfm.session"
         const val LASTFM_USER = "lastfm.user"
         const val LISTENBRAINZ_TOKEN = "listenbrainz.token"
+        const val DRIVE_CONNECTION = "drive.connection"
     }
 }
 
@@ -244,7 +258,7 @@ class Secrets(context: Context) {
 private val eraseScope = MainScope()
 
 /**
- * Erase all app data: TIDAL session, Last.fm and ListenBrainz tokens, their Keystore key, settings, caches and stored files.
+ * Erase all app data: TIDAL session, Last.fm, ListenBrainz and Google Drive credentials, their Keystore key, settings, caches and stored files.
  * Signs out first, so nothing in the core still uses the files when they go.
  */
 fun eraseAll(context: Context, session: Session, prefs: Preferences, secrets: Secrets, crashReporting: CrashReporting) {
