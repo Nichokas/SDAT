@@ -31,8 +31,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.min
+import androidx.compose.ui.unit.sp
 import com.nichokas.sdat.core.Chrome
 import com.nichokas.sdat.core.Fav
 import com.nichokas.sdat.core.Favs
@@ -67,7 +67,7 @@ fun LoadFailed(message: String, onRetry: () -> Unit) {
 
 /**
  * Album and playlist page: artwork, title, subtitle, Play and Shuffle, the tracks and a footer. While [reorder] is
- * set, its rows replace the tracks and [onReordered] ends it.
+ * set, its rows replace the tracks and [onReordered] ends it. The whole page takes the cover's colour, as the player does.
  */
 @Composable
 fun DetailPage(
@@ -92,7 +92,7 @@ fun DetailPage(
     onReordered: () -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
     sortButton: @Composable () -> Unit = {},
-) {
+) = CoverTheme(cover) {
     val player = LocalTrackPlayer.current
     val fav = favourite?.let { (kind, id) -> Fav(kind, id) }
     LaunchedEffect(fav) { fav?.let { Favs.check(it) } }
@@ -150,14 +150,12 @@ fun DetailPage(
                 } else {
                     Text(subtitle, style = SdatType.subheadline, color = SdatTheme.colors.secondaryContent, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp))
                 }
-                CoverTheme(cover) {
-                    PlayShuffleButtons(
-                        play = { player.playInOrder(tracks, title) },
-                        shuffle = { player.playShuffled(tracks, title) },
-                        enabled = tracks.isNotEmpty(),
-                        modifier = Modifier.padding(top = 20.dp),
-                    )
-                }
+                PlayShuffleButtons(
+                    play = { player.playInOrder(tracks, title) },
+                    shuffle = { player.playShuffled(tracks, title) },
+                    enabled = tracks.isNotEmpty(),
+                    modifier = Modifier.padding(top = 20.dp),
+                )
                 if (paginationError != null && onRetryMore != null) {
                     Text("Couldn't load all tracks", style = SdatType.body, modifier = Modifier.padding(top = 16.dp))
                     Text(paginationError, style = SdatType.footnote, color = SdatTheme.colors.secondaryContent, textAlign = TextAlign.Center)
@@ -185,11 +183,11 @@ fun DetailPage(
     }
 }
 
-/** Up to 220 dp wide; a 2x2 grid when the playlist has four distinct album covers. */
+/** Up to 260 dp wide; a 2x2 grid when the playlist has four distinct album covers. */
 @Composable
 private fun Artwork(cover: String?, video: String?, mosaic: List<String>) {
     BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        val side = min(maxWidth, 220.dp)
+        val side = min(maxWidth, 260.dp)
         val shape = RoundedCornerShape(24.dp)
         Box {
             if (mosaic.size == 4) {

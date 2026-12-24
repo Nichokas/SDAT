@@ -378,7 +378,7 @@ fun DetailSkeleton(round: Boolean = false) {
         verticalArrangement = Arrangement.spacedBy(14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Skeleton(Modifier.padding(top = 20.dp), width = 250.dp, height = 250.dp, radius = if (round) 125.dp else 14.dp)
+        Skeleton(Modifier.padding(top = 8.dp), width = 260.dp, height = 260.dp, radius = if (round) 130.dp else 24.dp)
         Skeleton(width = 200.dp, height = 22.dp)
         Skeleton(width = 130.dp, height = 14.dp)
         Row(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
