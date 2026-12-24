@@ -78,9 +78,9 @@ abstract class PlaybackScreenshots : Screenshots() {
         NowPlayingPage(playback, track, onDismiss, lyrics)
 
     /** A pushed page or a tab's root as the app shows it, above the bottom bar. */
-    protected fun appPage(name: String, dark: Boolean, playing: Track = SampleArt.queue[1], content: @Composable () -> Unit) {
+    protected fun appPage(name: String, dark: Boolean, playing: Track = SampleArt.queue[1], act: () -> Unit = {}, content: @Composable () -> Unit) {
         val playback = restore(playing)
-        snap(name) {
+        snap(name, act) {
             SdatTheme(Accent.Blue, isDark = dark) {
                 CompositionLocalProvider(LocalTrackPlayer provides playback) {
                     Column(Modifier.fillMaxSize()) {

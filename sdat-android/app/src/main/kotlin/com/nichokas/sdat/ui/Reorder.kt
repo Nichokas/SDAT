@@ -75,14 +75,15 @@ internal class RowDrag(val rows: ReorderRows, val from: Int, val height: Int, st
             ?.let { rows.offset(it.key) }
     }
 
-    fun scrollSpeed(layout: LazyListLayoutInfo, edge: Float): Float {
+    fun scrollSpeed(layout: LazyListLayoutInfo, edge: Float, topInset: Float): Float {
         val visible = layout.visibleItemsInfo
-        val top = (layout.viewportStartOffset + edge - center) / edge
+        val start = layout.viewportStartOffset + topInset
+        val top = (start + edge - center) / edge
         val bottom = (center - (layout.viewportEndOffset - edge)) / edge
         val first = visible.firstOrNull { it.key == rows.keys.first() }
         val last = visible.firstOrNull { it.key == rows.keys.last() }
         return when {
-            top > 0f && (first == null || first.offset < layout.viewportStartOffset) -> -top.coerceAtMost(1f) * edge * 14f
+            top > 0f && (first == null || first.offset < start) -> -top.coerceAtMost(1f) * edge * 14f
             bottom > 0f && (last == null || last.offset + last.size > layout.viewportEndOffset) -> bottom.coerceAtMost(1f) * edge * 14f
             else -> 0f
         }
@@ -152,18 +153,20 @@ internal fun Modifier.reorderRow(state: ReorderState, rows: ReorderRows, i: Int)
     }
 }
 
-/** Over the list, from its top: the dragged row under the finger. Scrolls the list while the row is at an edge. */
+/** Over the list, from its top: the dragged row under the finger. Scrolls the list while the row is at an edge, the upper one [topInset] into the list. */
 @Composable
-internal fun ReorderOverlay(state: ReorderState, modifier: Modifier = Modifier, row: @Composable RowScope.(Track) -> Unit) {
-    val edge = with(LocalDensity.current) { 56.dp.toPx() }
+internal fun ReorderOverlay(state: ReorderState, modifier: Modifier = Modifier, topInset: Dp = 0.dp, row: @Composable RowScope.(Track) -> Unit) {
+    val density = LocalDensity.current
+    val edge = with(density) { 56.dp.toPx() }
+    val inset = with(density) { topInset.toPx() }
     val active = state.drag ?: return
-    LaunchedEffect(active) {
+    LaunchedEffect(active, inset) {
         var previousFrame = withFrameNanos { it }
         while (true) {
             val frame = withFrameNanos { it }
             val seconds = (frame - previousFrame).coerceAtMost(50_000_000L) / 1_000_000_000f
             previousFrame = frame
-            val speed = active.scrollSpeed(state.list.layoutInfo, edge)
+            val speed = active.scrollSpeed(state.list.layoutInfo, edge, inset)
             if (speed != 0f) state.list.scrollBy(speed * seconds)
         }
     }
