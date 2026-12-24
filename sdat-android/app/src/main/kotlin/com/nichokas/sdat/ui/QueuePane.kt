@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,7 +27,6 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -40,6 +38,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
@@ -47,6 +48,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -66,8 +68,9 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import uniffi.tonearm_ffi.Track
 
+/** What plays next. The playing track is not in it: the player's title row under the pane is that. */
 @Composable
-internal fun QueuePage(playback: Playback) {
+internal fun QueuePane(playback: Playback, modifier: Modifier = Modifier) {
     val guest = Live.isGuest
     val user = rememberQueueRows("user", playback.userQueueSlice, playback)
     val upcoming = rememberQueueRows("base", playback.upcomingQueueSlice, playback)
@@ -84,28 +87,30 @@ internal fun QueuePage(playback: Playback) {
         }
     }
     val listState = rememberLazyListState()
-    val listPadding = PaddingValues(start = 20.dp, end = 12.dp, bottom = 24.dp)
+    val listPadding = PaddingValues(start = 24.dp, end = 10.dp, bottom = 24.dp)
     val direction = LocalLayoutDirection.current
     val reorder = remember(listState) { ReorderState(listState) }
-    Column(Modifier.fillMaxSize()) {
-        Box(Modifier.padding(start = 20.dp, end = 12.dp)) { QueueHeader(playback) }
-        Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+    val sheet = SdatTheme.colors.sheet
+    Column(modifier) {
+        QueueHeader(playback, Modifier.padding(horizontal = 24.dp))
+        Box(
+            Modifier.weight(1f).fillMaxWidth().clipToBounds().drawWithContent {
+                drawContent()
+                // Rows fade into the sheet instead of ending in a hard line above the title.
+                val fade = 28.dp.toPx()
+                drawRect(Brush.verticalGradient(listOf(sheet.copy(alpha = 0f), sheet), size.height - fade, size.height), Offset(0f, size.height - fade))
+            },
+        ) {
             LazyColumn(
                 Modifier.fillMaxSize().reorder(reorder, sections, listPadding.calculateEndPadding(direction), direction),
                 state = listState,
                 contentPadding = listPadding,
             ) {
-                playback.track?.let { t ->
-                    header("Now Playing")
-                    item(key = "now") {
-                        TrackRow(t, Modifier.fillMaxWidth().padding(end = 8.dp).clip(RoundedCornerShape(20.dp)).background(SdatTheme.colors.fill).padding(start = 10.dp, top = 10.dp, end = 16.dp, bottom = 10.dp), coverSize = 56.dp)
-                    }
-                }
                 if (guest) {
                     // Guests follow the host's queue; the header opens the session sheet.
                     item(key = "live header") {
                         Row(
-                            Modifier.padding(top = 20.dp, bottom = 4.dp).clickable(role = Role.Button) { Live.showSheet = true },
+                            Modifier.padding(vertical = 4.dp).clickable(role = Role.Button) { Live.showSheet = true },
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -125,11 +130,17 @@ internal fun QueuePage(playback: Playback) {
                     }
                     return@LazyColumn
                 }
-                if (user.slice.tracks.isNotEmpty()) {
-                    header("Next in Queue")
+                val added = user.slice.tracks.isNotEmpty()
+                val more = upcoming.slice.tracks.isNotEmpty()
+                if (added) {
+                    header("Next in Queue", Modifier.padding(top = 4.dp, bottom = 4.dp))
                     queueRows(user.reorder, reorder, playback::jumpToUser) { playback.removeQueueTrack(user.slice, it) }
+                    // On its own the rest needs no name: the player's header already says where it plays from.
+                    if (more) header(playback.source?.let { "Playing from $it" } ?: "Up Next", Modifier.padding(top = 20.dp, bottom = 4.dp))
                 }
-                header(playback.source?.let { "Playing from $it" } ?: "Up Next")
+                if (!added && !more) {
+                    item(key = "empty") { Text("Nothing up next", Modifier.padding(vertical = 8.dp), style = SdatType.body, color = SdatTheme.colors.secondaryContent) }
+                }
                 queueRows(upcoming.reorder, reorder, playback::jumpToUpNext) { playback.removeQueueTrack(upcoming.slice, it) }
             }
             ReorderOverlay(
@@ -153,13 +164,9 @@ private fun rememberQueueRows(section: String, slice: QueueSlice<Track>, playbac
 }
 
 @Composable
-private fun QueueHeader(playback: Playback) {
-    val colors = SdatTheme.colors
-    Column(Modifier.fillMaxWidth().padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box(Modifier.fillMaxWidth().heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
-            Text("Queue", style = SdatType.headline, color = colors.content)
-            LiveButton(24.dp, if (Live.active) colors.accent else colors.secondaryContent, Modifier.align(Alignment.CenterEnd))
-        }
+private fun QueueHeader(playback: Playback, modifier: Modifier) {
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Queue", Modifier.semantics { heading() }, style = SdatType.title3, fontWeight = FontWeight.SemiBold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             QueueToggle("shuffle", "Shuffle", playback.shuffle, if (playback.shuffle) "On" else "Off", Modifier.weight(1f)) {
                 playback.setShuffle(!playback.shuffle)
@@ -193,9 +200,9 @@ private fun QueueToggle(symbol: String, label: String, on: Boolean, state: Strin
     }
 }
 
-private fun LazyListScope.header(title: String) {
+private fun LazyListScope.header(title: String, modifier: Modifier) {
     item(key = "header $title") {
-        Text(title, style = SdatType.subheadline, fontWeight = FontWeight.SemiBold, color = SdatTheme.colors.secondaryContent, modifier = Modifier.padding(top = 20.dp, bottom = 4.dp))
+        Text(title, modifier, style = SdatType.subheadline, fontWeight = FontWeight.SemiBold, color = SdatTheme.colors.secondaryContent)
     }
 }
 

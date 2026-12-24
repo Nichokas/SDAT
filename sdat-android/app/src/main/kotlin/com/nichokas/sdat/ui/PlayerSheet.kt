@@ -7,27 +7,29 @@ import android.content.pm.PackageManager
 import android.media.MediaRouter2
 import android.os.Build
 import android.view.HapticFeedbackConstants
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,9 +37,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,6 +45,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -59,13 +59,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -73,9 +79,14 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
+import androidx.compose.ui.zIndex
 import com.nichokas.sdat.core.Chrome
 import com.nichokas.sdat.core.Favs
 import com.nichokas.sdat.core.Fmt
@@ -96,35 +107,37 @@ import com.nichokas.sdat.ui.kit.SdatType
 import com.nichokas.sdat.ui.kit.Slider
 import com.nichokas.sdat.ui.kit.capsule
 import com.nichokas.sdat.ui.kit.menuAnchor
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import uniffi.tonearm_ffi.Track
 
-/** The full player, in a theme seeded from the playing cover; swipe left, or tap the queue button, for the queue. */
+/** The full player, in a theme seeded from the playing cover. */
 @Composable
 fun PlayerSheet(playback: Playback, onDismiss: () -> Unit) = CoverTheme(playback.track?.album?.coverUrl) {
     BottomSheet(onDismissRequest = onDismiss, title = "Now Playing") {
         val track = playback.track ?: return@BottomSheet
-        val pager = rememberPagerState { 2 }
-        val scope = rememberCoroutineScope()
-        HorizontalPager(pager, Modifier.fillMaxSize().navigationBarsPadding()) { page ->
-            if (page == 0) {
-                NowPlayingPage(playback, track, onDismiss, showQueue = { scope.launch { pager.animateScrollToPage(1) } })
-            } else {
-                QueuePage(playback)
-            }
-        }
+        Box(Modifier.fillMaxSize().navigationBarsPadding()) { NowPlayingPage(playback, track, onDismiss) }
     }
 }
 
+/** What the stage can show instead of the big cover. */
+private enum class StagePane { Lyrics, Queue }
+
+private val PagePadding = 24.dp
+private val SmallCover = 52.dp
+
+/**
+ * A stage with the cover, the lyrics or the queue; everything around it stays put. While a pane is open the cover
+ * rests, small, beside the title.
+ */
 @Composable
-internal fun NowPlayingPage(playback: Playback, track: Track, onDismiss: () -> Unit, showQueue: () -> Unit, lyrics: LyricsCache = LyricsCache.shared) {
-    val colors = SdatTheme.colors
-    var showLyrics by rememberSaveable { mutableStateOf(false) }
+internal fun NowPlayingPage(playback: Playback, track: Track, onDismiss: () -> Unit, lyrics: LyricsCache = LyricsCache.shared) {
+    var pane by rememberSaveable { mutableStateOf<StagePane?>(null) }
+    BackHandler(pane != null) { pane = null }
+    // The default threshold of 0.01 would end a trip across the page with a visible jump.
+    val shrunk = animateFloatAsState(if (pane == null) 0f else 1f, spring(stiffness = 320f, visibilityThreshold = 0.0005f), label = "cover trip")
+    val trip = remember { CoverTrip(shrunk) }
     var forward by remember { mutableStateOf(true) }
-    val view = LocalView.current
-    val scope = rememberCoroutineScope()
-    val previousWiggle = remember { Animatable(0f) }
-    val nextWiggle = remember { Animatable(0f) }
     LaunchedEffect(track.id) {
         forward = true
         Favs.check(track.id)
@@ -133,120 +146,269 @@ internal fun NowPlayingPage(playback: Playback, track: Track, onDismiss: () -> U
         val sign = if (forward) 1 else -1
         (slideInHorizontally { sign * it } + fadeIn()) togetherWith (slideOutHorizontally { -sign * it } + fadeOut())
     }
-    // A short window (landscape, split screen) can't fit the controls below a weighted cover, so it scrolls instead.
     BoxWithConstraints(Modifier.fillMaxSize()) {
-    val compact = maxHeight < 560.dp
-    val short = maxHeight < 680.dp
-    Column(
-        Modifier.fillMaxSize().then(if (compact) Modifier.verticalScroll(rememberScrollState()) else Modifier)
-            .padding(horizontal = 24.dp).padding(bottom = 16.dp),
-        // The cover takes the width it can; what a tall screen has left goes between the parts, not around the cover.
-        verticalArrangement = Arrangement.SpaceBetween,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Header(playback, track, onDismiss)
-        BoxWithConstraints(
-            Modifier.padding(top = if (short) 8.dp else 16.dp).fillMaxWidth().then(if (compact) Modifier.height(200.dp) else Modifier.weight(1f, fill = false)),
-            contentAlignment = Alignment.Center,
-        ) {
-            val side = minOf(maxWidth, maxHeight)
-            val slot = Modifier.size(maxWidth, side)
-            Crossfade(showLyrics, label = "lyrics") { lyricsShown ->
-                if (lyricsShown) {
-                    LyricsPane(playback, track.id, slot, lyrics)
-                    return@Crossfade
-                }
-                Box(slot, contentAlignment = Alignment.Center) {
-                    AnimatedContent(track, transitionSpec = { slide() }, contentKey = { it.id }, label = "cover") { t ->
-                        val scale by animateFloatAsState(if (playback.playing) 1f else 0.95f, spring(dampingRatio = 0.6f, stiffness = 300f), label = "cover scale")
-                        Cover(
-                            t.coverUrlLarge,
-                            side,
-                            Modifier.graphicsLayer { scaleX = scale; scaleY = scale },
-                            radius = 28.dp,
-                            video = t.album?.coverVideoUrl,
-                        )
+        val compact = maxHeight < 560.dp
+        val short = maxHeight < 680.dp
+        val margin = if (short) 8.dp else 16.dp
+        val header = @Composable { Header(playback, track, onDismiss) }
+        val stage = @Composable {
+            // Towards the start is where the next page would come from.
+            val startward = if (LocalLayoutDirection.current == LayoutDirection.Ltr) -1f else 1f
+            BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                AnimatedContent(
+                    pane,
+                    Modifier.fillMaxSize(),
+                    transitionSpec = { fadeIn(tween(250, delayMillis = 100)) togetherWith fadeOut(tween(120)) using null },
+                    label = "pane",
+                ) { shown ->
+                    val slot = Modifier.fillMaxSize().padding(horizontal = PagePadding)
+                    when (shown) {
+                        StagePane.Lyrics -> LyricsPane(playback, track.id, slot, lyrics)
+                        StagePane.Queue -> QueuePane(playback, Modifier.fillMaxSize().onSwipe(-startward) { pane = null }.padding(top = if (compact) 0.dp else margin, bottom = 8.dp))
+                        null -> Unit
                     }
                 }
-            }
-        }
-        Column(Modifier.padding(top = if (short) 8.dp else 16.dp)) {
-            TitleRow(playback, track, slide, showCover = showLyrics)
-            Scrubber(playback, Modifier.padding(top = 6.dp))
-        }
-        // Out of reach of the peer: the controls are struck through in red instead of dimmed.
-        val offline = Live.peerOffline
-        val slash = colors.destructive.takeIf { offline }
-        val transportTint = if (offline) colors.tertiaryContent else colors.content
-        Row(horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconTap("backward.fill", "Previous", 36.dp, Modifier.size(64.dp).graphicsLayer {
-                alpha = if (Live.isGuest && !offline) 0.4f else 1f
-                rotationZ = previousWiggle.value
-            }, tint = transportTint, slash = slash) {
-                if (!Live.guestRefuses()) {
-                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                    scope.launch {
-                        previousWiggle.snapTo(-12f)
-                        previousWiggle.animateTo(0f, spring(dampingRatio = 0.3f, stiffness = 600f))
-                    }
-                    val before = playback.track?.id
-                    playback.previous()
-                    // A restart (seek to 0) keeps the track, so the next change must still slide forward.
-                    if (playback.track?.id != before) forward = false
-                }
-            }
-            val toggleTint = if (offline) colors.tertiaryContent else colors.sheet
-            Box(
-                Modifier.size(if (short) 72.dp else 84.dp).alpha(if (Live.playbackLocked && !offline) 0.4f else 1f)
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(if (offline) colors.fill else colors.content)
-                    .semantics { contentDescription = if (playback.playing) "Pause" else "Play" }
-                    .clickable(onClickLabel = if (playback.playing) "Pause" else "Play", role = Role.Button) { Live.userToggle() },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (playback.loading) {
-                    CircularProgressIndicator(color = toggleTint)
+                val side = minOf(maxWidth - PagePadding * 2, maxHeight - margin * 2)
+                val touch = if (pane == null) {
+                    Modifier.onSwipe(startward) { pane = StagePane.Queue }
                 } else {
-                    Crossfade(playback.playing, label = "play control") { playing ->
-                        SdatIcon(if (playing) "pause.fill" else "play.fill", null, slash?.let { Modifier.slashed(it) } ?: Modifier, size = 40.dp, tint = toggleTint)
-                    }
+                    Modifier.clickable(onClickLabel = "Show the cover", role = Role.Button) { pane = null }
                 }
-            }
-            IconTap("forward.fill", "Next", 36.dp, Modifier.size(64.dp).graphicsLayer {
-                alpha = if (Live.playbackLocked && !offline) 0.4f else 1f
-                rotationZ = nextWiggle.value
-            }, tint = transportTint, slash = slash) {
-                if (!Live.playbackLocked) {
-                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                    scope.launch {
-                        nextWiggle.snapTo(12f)
-                        nextWiggle.animateTo(0f, spring(dampingRatio = 0.3f, stiffness = 600f))
-                    }
-                }
-                forward = true
-                Live.userNext()
+                TravellingCover(playback, track, side, trip, slide, touch)
             }
         }
-        Row(
-            Modifier.padding(top = if (short) 12.dp else 16.dp).fillMaxWidth().height(56.dp).clip(capsule).background(colors.fill).padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val context = LocalContext.current
-            val action = Modifier.weight(1f)
-            IconTap(
-                "quote.bubble",
-                "Lyrics",
-                24.dp,
-                action.semantics { selected = showLyrics }.then(if (showLyrics) Modifier.clip(capsule).background(colors.accent) else Modifier),
-                tint = if (showLyrics) colors.onAccent else colors.secondaryContent,
-            ) { showLyrics = !showLyrics }
-            IconTap("airplayaudio", "Audio output", 24.dp, action, tint = colors.secondaryContent) {
-                if (!showOutputSwitcher(context)) Chrome.flash("Couldn't open the audio output picker")
+        val title = @Composable {
+            Column {
+                TitleRow(playback, track, slide, trip)
+                Scrubber(playback, Modifier.padding(top = 6.dp))
             }
-            LiveButton(24.dp, if (Live.active) colors.accent else colors.secondaryContent, action)
-            IconTap("list.bullet", "Queue", 24.dp, action, tint = colors.secondaryContent, onClick = showQueue)
+        }
+        val transport = @Composable { Transport(playback, if (short) 72.dp else 84.dp) { forward = it } }
+        val actions = @Composable {
+            Actions(pane, Modifier.padding(top = if (short) 8.dp else 16.dp)) { pane = if (pane == it) null else it }
+        }
+        when {
+            // Too short for a cover above the controls (landscape), so they go side by side.
+            compact && maxWidth >= 600.dp -> Row(Modifier.fillMaxSize().padding(bottom = 8.dp)) {
+                Box(Modifier.weight(1f).fillMaxHeight().zIndex(1f)) { stage() }
+                BoxWithConstraints(Modifier.weight(1f).padding(end = PagePadding)) {
+                    Column(
+                        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        header()
+                        title()
+                        transport()
+                        actions()
+                    }
+                }
+            }
+            else -> PlayerColumn(
+                margin,
+                Modifier.fillMaxSize().then(if (compact) Modifier.verticalScroll(rememberScrollState()) else Modifier).padding(bottom = 16.dp),
+                header, stage, title, transport, actions,
+            )
         }
     }
+}
+
+/**
+ * The page from top to bottom. The cover takes the width it can, and what a tall screen has left goes between the
+ * parts. The stage reaches over the gaps around its cover, so a pane has their room too.
+ */
+@Composable
+private fun PlayerColumn(
+    margin: Dp,
+    modifier: Modifier,
+    header: @Composable () -> Unit,
+    stage: @Composable () -> Unit,
+    title: @Composable () -> Unit,
+    transport: @Composable () -> Unit,
+    actions: @Composable () -> Unit,
+) = Layout(listOf(header, title, transport, actions, stage), modifier) { parts, constraints ->
+    val width = constraints.maxWidth
+    val inset = PagePadding.roundToPx()
+    val (top, name, controls, bottom) = parts.take(4).map { it.single().measure(Constraints(maxWidth = width - 2 * inset)) }
+    val taken = top.height + name.height + controls.height + bottom.height + 2 * margin.roundToPx()
+    // A page that scrolls has no height to fill.
+    val room = if (constraints.hasBoundedHeight) (constraints.maxHeight - taken).coerceAtLeast(0) else 200.dp.roundToPx()
+    val cover = minOf(room, width - 2 * inset)
+    val gap = if (constraints.hasBoundedHeight) (room - cover) / 4 else 0
+    val middle = parts.last().single().measure(Constraints.fixed(width, cover + 2 * (margin.roundToPx() + gap)))
+    val height = if (constraints.hasBoundedHeight) constraints.maxHeight else taken + cover
+    layout(width, height) {
+        top.placeRelative(inset, 0)
+        // Over the rest: its cover travels down to the title.
+        middle.placeRelative(0, top.height, zIndex = 1f)
+        name.placeRelative(inset, top.height + middle.height)
+        controls.placeRelative((width - controls.width) / 2, top.height + middle.height + name.height + gap)
+        bottom.placeRelative(inset, height - bottom.height)
+    }
+}
+
+/** How far the cover is from its place on the stage (0) to the one beside the title (1), and the way between them. */
+private class CoverTrip(private val shrunk: State<Float>) {
+    private var stage: LayoutCoordinates? = null
+    private var slot: LayoutCoordinates? = null
+
+    /** From the big cover's corner to the small one's. */
+    var offset by mutableStateOf(Offset.Zero)
+        private set
+    val progress get() = shrunk.value.coerceIn(0f, 1f)
+
+    fun stageAt(at: LayoutCoordinates) {
+        stage = at
+        measure()
+    }
+
+    fun slotAt(at: LayoutCoordinates) {
+        slot = at
+        measure()
+    }
+
+    private fun measure() {
+        val from = stage?.takeIf { it.isAttached } ?: return
+        val to = slot?.takeIf { it.isAttached } ?: return
+        offset = from.localPositionOf(to)
+    }
+}
+
+/**
+ * The page's one cover, so an animated one plays on wherever it goes. It is always laid out at [side]: the trip only
+ * moves and scales its layer, which recomposes and measures nothing.
+ */
+@Composable
+private fun TravellingCover(playback: Playback, track: Track, side: Dp, trip: CoverTrip, slide: () -> ContentTransform, touch: Modifier) {
+    val rest = animateFloatAsState(if (playback.playing) 1f else 0.95f, spring(dampingRatio = 0.6f, stiffness = 300f), label = "cover scale")
+    Box(Modifier.size(side).onGloballyPositioned(trip::stageAt)) {
+        AnimatedContent(
+            track,
+            Modifier.graphicsLayer {
+                val t = trip.progress
+                // It shrinks ahead of its way down, or it would cover the title as it lands.
+                val shrink = t * (2 - t)
+                val scale = lerp(rest.value, SmallCover.toPx() / size.width, shrink)
+                scaleX = scale
+                scaleY = scale
+                translationX = t * (trip.offset.x - (size.width - SmallCover.toPx()) / 2)
+                translationY = t * (trip.offset.y - (size.height - SmallCover.toPx()) / 2)
+                shape = RoundedCornerShape(lerp(28.dp, 12.dp, shrink).toPx() / scale)
+                clip = true
+            }.then(touch),
+            transitionSpec = { slide() },
+            contentKey = { it.id },
+            label = "cover",
+        ) { t -> Cover(t.coverUrlLarge, side, radius = 0.dp, video = t.album?.coverVideoUrl) }
+    }
+}
+
+/** Calls [action] once a horizontal drag has gone far enough in [direction], 1 for right and -1 for left. */
+private fun Modifier.onSwipe(direction: Float, action: () -> Unit) = pointerInput(direction) {
+    var distance = 0f
+    detectHorizontalDragGestures(onDragStart = { distance = 0f }) { change, dx ->
+        val before = distance
+        distance += dx * direction
+        change.consume()
+        if (before < 48.dp.toPx() && distance >= 48.dp.toPx()) action()
+    }
+}
+
+/** Previous, play and next. [onSkip] hears whether the next cover should come in from the end. */
+@Composable
+private fun Transport(playback: Playback, playSize: Dp, onSkip: (forward: Boolean) -> Unit) {
+    val colors = SdatTheme.colors
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    val previousWiggle = remember { Animatable(0f) }
+    val nextWiggle = remember { Animatable(0f) }
+    // Out of reach of the peer: the controls are struck through in red instead of dimmed.
+    val offline = Live.peerOffline
+    val slash = colors.destructive.takeIf { offline }
+    val transportTint = if (offline) colors.tertiaryContent else colors.content
+    Row(horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconTap("backward.fill", "Previous", 36.dp, Modifier.size(64.dp).graphicsLayer {
+            alpha = if (Live.isGuest && !offline) 0.4f else 1f
+            rotationZ = previousWiggle.value
+        }, tint = transportTint, slash = slash) {
+            if (!Live.guestRefuses()) {
+                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                scope.launch {
+                    previousWiggle.snapTo(-12f)
+                    previousWiggle.animateTo(0f, spring(dampingRatio = 0.3f, stiffness = 600f))
+                }
+                val before = playback.track?.id
+                playback.previous()
+                // A restart (seek to 0) keeps the track, so the next change must still slide forward.
+                if (playback.track?.id != before) onSkip(false)
+            }
+        }
+        val toggleTint = if (offline) colors.tertiaryContent else colors.sheet
+        Box(
+            Modifier.size(playSize).alpha(if (Live.playbackLocked && !offline) 0.4f else 1f)
+                .clip(RoundedCornerShape(28.dp))
+                .background(if (offline) colors.fill else colors.content)
+                .semantics { contentDescription = if (playback.playing) "Pause" else "Play" }
+                .clickable(onClickLabel = if (playback.playing) "Pause" else "Play", role = Role.Button) { Live.userToggle() },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (playback.loading) {
+                CircularProgressIndicator(color = toggleTint)
+            } else {
+                Crossfade(playback.playing, label = "play control") { playing ->
+                    SdatIcon(if (playing) "pause.fill" else "play.fill", null, slash?.let { Modifier.slashed(it) } ?: Modifier, size = 40.dp, tint = toggleTint)
+                }
+            }
+        }
+        IconTap("forward.fill", "Next", 36.dp, Modifier.size(64.dp).graphicsLayer {
+            alpha = if (Live.playbackLocked && !offline) 0.4f else 1f
+            rotationZ = nextWiggle.value
+        }, tint = transportTint, slash = slash) {
+            if (!Live.playbackLocked) {
+                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                scope.launch {
+                    nextWiggle.snapTo(12f)
+                    nextWiggle.animateTo(0f, spring(dampingRatio = 0.3f, stiffness = 600f))
+                }
+            }
+            onSkip(true)
+            Live.userNext()
+        }
+    }
+}
+
+@Composable
+private fun Actions(open: StagePane?, modifier: Modifier = Modifier, onPane: (StagePane) -> Unit) {
+    val colors = SdatTheme.colors
+    val context = LocalContext.current
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        val cell = Modifier.weight(1f)
+        PaneButton("quote.bubble", "Lyrics", open == StagePane.Lyrics, cell) { onPane(StagePane.Lyrics) }
+        Box(cell, contentAlignment = Alignment.Center) {
+            IconTap("airplayaudio", "Audio output", 24.dp, tint = colors.secondaryContent) {
+                if (!showOutputSwitcher(context)) Chrome.flash("Couldn't open the audio output picker")
+            }
+        }
+        Box(cell, contentAlignment = Alignment.Center) { LiveButton(24.dp, if (Live.active) colors.accent else colors.secondaryContent) }
+        PaneButton("list.bullet", "Queue", open == StagePane.Queue, cell) { onPane(StagePane.Queue) }
+    }
+}
+
+@Composable
+private fun PaneButton(symbol: String, label: String, open: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Box(modifier, contentAlignment = Alignment.Center) {
+        IconTile(symbol, label, open, Modifier.semantics { selected = open }.clickable(role = Role.Button, onClick = onClick))
+    }
+}
+
+/** An icon for something that is on or off: bare and dim, or on a small filled tile. [touch] is what a tap does. */
+@Composable
+internal fun IconTile(symbol: String, label: String, on: Boolean, touch: Modifier) {
+    val colors = SdatTheme.colors
+    val tile by animateColorAsState(if (on) colors.accent else colors.accent.copy(alpha = 0f), label = "tile")
+    val tint by animateColorAsState(if (on) colors.onAccent else colors.secondaryContent, label = "tile icon")
+    Box(Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).drawBehind { drawRect(tile) }.then(touch), contentAlignment = Alignment.Center) {
+        SdatIcon(symbol, label, size = 24.dp, tint = tint)
     }
 }
 
@@ -363,13 +525,17 @@ private fun Header(playback: Playback, track: Track, onDismiss: () -> Unit, modi
 }
 
 @Composable
-private fun TitleRow(playback: Playback, track: Track, slide: () -> ContentTransform, showCover: Boolean, modifier: Modifier = Modifier) {
+private fun TitleRow(playback: Playback, track: Track, slide: () -> ContentTransform, trip: CoverTrip, modifier: Modifier = Modifier) {
     val colors = SdatTheme.colors
     val fav = Favs.known(track.id) ?: false
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        AnimatedVisibility(showCover, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
-            Cover(track.coverUrl, 52.dp, Modifier.padding(end = 12.dp), radius = 12.dp)
-        }
+        // Opens up for the small cover, which the stage draws over it.
+        Box(
+            Modifier.layout { measurable, constraints ->
+                val slot = measurable.measure(constraints)
+                layout((slot.width * trip.progress).roundToInt(), slot.height) { slot.placeRelative(0, 0) }
+            }.padding(end = 12.dp).size(SmallCover).onGloballyPositioned(trip::slotAt),
+        )
         AnimatedContent(track, Modifier.weight(1f).padding(end = 12.dp), transitionSpec = { slide() }, contentKey = { it.id }, label = "title") { t ->
             Column(Modifier.fillMaxWidth()) {
                 val album = t.album

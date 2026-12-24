@@ -39,12 +39,12 @@ abstract class PlaybackScreenshots : Screenshots() {
     @After fun release() { playback?.stop() }
 
     /** A player that restored [track] and a queue behind it. */
-    protected fun restore(track: Track, shuffle: Boolean = false): Playback {
+    protected fun restore(track: Track, shuffle: Boolean = false, repeat: Repeat = Repeat.Off): Playback {
         val tracks = listOf(track) + SampleArt.queue.filter { it.id != track.id }
         Favs.mark(tracks.map { it.id })
         val store = PlaybackStore(context.filesDir)
         store.saveQueue(SavedQueue(1, 0, tracks, tracks.indices.toList(), emptyList(), endless = false, source = track.album?.title))
-        store.saveState(SavedState(1, track, 0, 96.0, if (shuffle) Repeat.One else Repeat.Off, shuffle))
+        store.saveState(SavedState(1, track, 0, 96.0, repeat, shuffle))
         return Playback(context, Preferences(context, { 1_000_000uL }, { false }), Secrets(context)).also {
             playback = it
             settle { it.track != null }
@@ -71,6 +71,11 @@ abstract class PlaybackScreenshots : Screenshots() {
             }
         }
     }
+
+    /** LyricsScreenshots still passes the `showQueue` the page took before it had the queue itself. */
+    @Composable
+    internal fun NowPlayingPage(playback: Playback, track: Track, onDismiss: () -> Unit, @Suppress("unused") showQueue: () -> Unit, lyrics: LyricsCache) =
+        NowPlayingPage(playback, track, onDismiss, lyrics)
 
     /** A pushed page or a tab's root as the app shows it, above the bottom bar. */
     protected fun appPage(name: String, dark: Boolean, playing: Track = SampleArt.queue[1], content: @Composable () -> Unit) {
