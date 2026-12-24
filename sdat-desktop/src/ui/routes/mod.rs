@@ -20,7 +20,7 @@ use crate::ui::components::playlist_edit::{self, Change};
 use crate::ui::components::reorder::Reorder;
 use crate::ui::components::sort_menu::{self, Choice, Sorted};
 use crate::ui::components::{self as comp, RowTitle, media_card, tracklist_header};
-use crate::ui::dsl::{W, vstack, label, spacing, hstack, clamp, on_signal, spacer};
+use crate::ui::dsl::{W, add_css, vstack, label, spacing, hstack, clamp, on_signal, spacer};
 use crate::{api, imgutil, player, secrets};
 use tonearm_core::error::CoreResult;
 use tonearm_core::sort::{AlbumSort, ArtistSort, CollectionKey, Order, PlaylistSort, TrackSort};
@@ -886,10 +886,6 @@ async fn artist(id: String) -> Response {
         Err(e) => return Response::from_error(tr("Artist"), e),
     };
     let a = model::artist_page_from_v2(&page);
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 25).mtop(20).pbottom(20);
-    for item in &page.items {
-        body.append(&comp::for_page_item(item));
-    }
     let (i1, i2) = (id.clone(), id);
     let header = tracklist_header::artist(
         &a,
@@ -901,10 +897,12 @@ async fn artist(id: String) -> Response {
             let i = i2.clone();
             play(async move { player::play_artist_top_songs(&i, player::ListStart::Shuffle).await }, tr("An error occurred while playing the top tracks"), "An error occurred while playing the top tracks");
         },
-    )
-    .hmargin(40);
-    let sw = scrolled(&comp::main_content(&body)).vexp(true).mtop(20);
-    Response::new(tr("Artist"), vstack(&[&comp::main_content(&header), sw.upcast_ref()]))
+    );
+    let body = spacing(vstack(&[&header]), 25).pbottom(20);
+    for item in &page.items {
+        body.append(&comp::for_page_item(item));
+    }
+    Response::new(tr("Artist"), scrolled(&comp::main_content(&body)))
 }
 
 // ------------------------------------------------------------------ feed
@@ -1235,6 +1233,29 @@ fn my_collection_err(e: anyhow::Error) -> Response {
     r
 }
 
+/// The parts of the collection, each a click away however long the page is.
+fn collection_tiles() -> adw::WrapBox {
+    const SPACING: i32 = 12;
+    add_css(include_str!("../components/collection_tiles.css"));
+    let tile = |title: String, icon: &str, route: &'static str| {
+        let content = spacing(hstack(&[gtk::Image::from_icon_name(icon).upcast_ref(), label(&title).class("heading").upcast_ref()]), 12);
+        let tile = gtk::Button::builder().child(&content).width_request(160).build().class("collection-tile");
+        tile.connect_clicked(move |_| router::navigate(route));
+        tile
+    };
+    let tiles = adw::WrapBox::builder().child_spacing(SPACING).line_spacing(SPACING).justify(adw::JustifyMode::Fill).justify_last_line(true).build();
+    // In pairs, so that they wrap into two even rows.
+    for [first, second] in [
+        [tile(tr("Playlists"), "queue-symbolic", "my-collection/playlists"), tile(tr("Albums"), "cd-symbolic", "my-collection/albums")],
+        [tile(tr("Tracks"), "music-note-outline-symbolic", "my-collection/tracks"), tile(tr("Artists"), "music-artist2-symbolic", "my-collection/artists")],
+    ] {
+        let pair = spacing(hstack(&[first.upcast_ref(), second.upcast_ref()]), SPACING);
+        pair.set_homogeneous(true);
+        tiles.append(&pair);
+    }
+    tiles
+}
+
 async fn my_collection() -> Response {
     if let Some(r) = collection_auth() {
         return r;
@@ -1289,7 +1310,14 @@ async fn my_collection() -> Response {
     let title = RowTitle::new().set_title(&tr("Tracks")).set_view_all_route("my-collection/tracks");
     let tracks_box = vstack(&[title.widget.upcast_ref(), tracks.widget()]).hmargin(40);
     let body = spacing(
-        vstack(&[artists.widget.upcast_ref(), albums.widget.upcast_ref(), playlists.widget.upcast_ref(), tracks_box.upcast_ref(), spacer().upcast_ref()]),
+        vstack(&[
+            collection_tiles().hmargin(50).upcast_ref(),
+            artists.widget.upcast_ref(),
+            albums.widget.upcast_ref(),
+            playlists.widget.upcast_ref(),
+            tracks_box.upcast_ref(),
+            spacer().upcast_ref(),
+        ]),
         25,
     )
     .vmargin(20)

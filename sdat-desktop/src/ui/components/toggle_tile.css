@@ -1,0 +1,26 @@
+/* A mode that is on or off: bare and dim when off, a filled tile when on. */
+button.toggle-tile {
+  transition: opacity 150ms ease, background 150ms ease;
+}
+
+button.toggle-tile:not(.on):not(:hover):not(:focus-visible) {
+  opacity: 0.6;
+}
+
+button.toggle-tile.on {
+  background-color: alpha(currentColor, 0.16);
+}
+
+button.toggle-tile.on:hover {
+  background-color: alpha(currentColor, 0.22);
+}
+
+@media (prefers-contrast: more) {
+  button.toggle-tile:not(.on):not(:hover):not(:focus-visible) {
+    opacity: 1;
+  }
+
+  button.toggle-tile.on {
+    background-color: alpha(currentColor, 0.3);
+  }
+}

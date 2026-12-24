@@ -16,14 +16,24 @@ pub fn subtitle(text: &str) -> gtk::Label {
 }
 
 pub fn card(title: &str, sub: &impl IsA<gtk::Widget>, cover: Cover) -> gtk::Button {
-    titled_card(title, sub, cover).0
+    titled_card(title, sub, cover, Shape::Square).0
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Square,
+    /// For people, so that an artist does not read as an album.
+    Round,
+}
+
+/// Width and height of the picture on a card.
+const PICTURE: i32 = 172;
+
 /// A card and the label of its title.
-fn titled_card(title: &str, sub: &impl IsA<gtk::Widget>, cover: Cover) -> (gtk::Button, gtk::Label) {
+fn titled_card(title: &str, sub: &impl IsA<gtk::Widget>, cover: Cover, shape: Shape) -> (gtk::Button, gtk::Label) {
     let image = gtk::Image::from_paintable(Some(&imgutil::missing_album()));
-    image.set_pixel_size(172);
-    let image = image.background("var(--sidebar-bg-color)").corner_radius(10).overflow_hidden();
+    image.set_pixel_size(PICTURE);
+    let image = image.background("var(--sidebar-bg-color)").corner_radius(if shape == Shape::Round { PICTURE / 2 } else { 10 }).overflow_hidden();
     image.connect_realize(move |i| {
         if settings::allow_mediacard_images() {
             if cover.has_static() {
@@ -33,7 +43,7 @@ fn titled_card(title: &str, sub: &impl IsA<gtk::Widget>, cover: Cover) -> (gtk::
             }
         }
     });
-    let t = label(title).class("heading").mtop(10).halign(gtk::Align::Start);
+    let t = label(title).class("heading").mtop(10).halign(if shape == Shape::Round { gtk::Align::Center } else { gtk::Align::Start });
     t.set_max_width_chars(15);
     t.set_ellipsize(pango::EllipsizeMode::End);
     sub.as_ref().set_margin_top(2);
@@ -56,7 +66,7 @@ pub fn album(a: &Album) -> gtk::Button {
 }
 
 pub fn artist(a: &ArtistInfo) -> gtk::Button {
-    with_action(card(a.title(), &gtk::Box::new(gtk::Orientation::Horizontal, 0), a.cover(192)), "win.route.artist", &a.id)
+    with_action(titled_card(a.title(), &gtk::Box::new(gtk::Orientation::Horizontal, 0), a.cover(192), Shape::Round).0, "win.route.artist", &a.id)
 }
 
 pub fn playlist(p: &Playlist) -> gtk::Button {
@@ -65,7 +75,7 @@ pub fn playlist(p: &Playlist) -> gtk::Button {
         subtitle(&creator).upcast_ref(),
         subtitle(&trn("%d Track", "%d Tracks", p.count, &[&p.count])).upcast_ref(),
     ]);
-    let (card, title) = titled_card(&p.info.title, &sub, p.info.cover(192));
+    let (card, title) = titled_card(&p.info.title, &sub, p.info.cover(192), Shape::Square);
     super::playlist_edit::follow(&card, &title, &p.info.id);
     with_action(card, "win.route.playlist", &p.info.id)
 }

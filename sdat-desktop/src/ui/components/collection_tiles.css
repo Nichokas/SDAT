@@ -1,0 +1,8 @@
+.collection-tile {
+  padding: 14px 16px;
+  border-radius: 12px;
+}
+
+.collection-tile image {
+  color: var(--accent-color);
+}

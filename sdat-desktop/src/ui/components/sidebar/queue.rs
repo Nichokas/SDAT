@@ -7,7 +7,7 @@ use adw::prelude::*;
 use crate::i18n::tr;
 use crate::player::{self, QueueKind};
 use crate::ui::components::{Col, TrackList};
-use crate::ui::dsl::{W, vstack, on_state};
+use crate::ui::dsl::{W, add_css, hstack, label, on_state, vstack};
 
 const SCROLL_MARGIN: f64 = 75.0;
 const MAX_SCROLL_SPEED: f64 = 4000.0;
@@ -29,7 +29,7 @@ fn removable_tracklist(remove: impl Fn(usize) + Copy + 'static) -> TrackList {
         Col::cover(),
         Col::title_album(),
         Col::custom_widget_button(move |_, pos| {
-            let b = gtk::Button::from_icon_name("user-trash-symbolic").tooltip(&tr("Remove Track from Queue")).class("flat").mend(10);
+            let b = gtk::Button::from_icon_name("user-trash-symbolic").tooltip(&tr("Remove Track from Queue")).class("flat").class("queue-remove").mend(10);
             b.connect_clicked(move |_| {
                 if let Some(pos) = pos.get() {
                     remove(pos);
@@ -163,7 +163,21 @@ fn queue_list() -> gtk::ScrolledWindow {
     sw
 }
 
+/// The title of the list, with where it plays from, and Listen Together.
+fn heading() -> gtk::Box {
+    let from = label("").class("caption").class("dimmed").halign(gtk::Align::Start);
+    from.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    on_state(player::source_changed(), &from, |from, source| {
+        from.set_visible(source.is_some());
+        from.set_text(&source.as_ref().map_or_default(crate::model::PlaybackSource::title));
+    });
+    let title = label(&tr("Queue")).class("title-4").halign(gtk::Align::Start);
+    let texts = vstack(&[title.upcast_ref(), from.upcast_ref()]).hexp(true).valign(gtk::Align::Center);
+    hstack(&[texts.upcast_ref(), super::live::new_button().valign(gtk::Align::Center).upcast_ref()]).hmargin(22).mbottom(6)
+}
+
 pub fn new_queue() -> gtk::Box {
+    add_css(include_str!("../queue.css"));
     let mini = super::mini_player();
     on_state(player::track_changed(), &mini, |m, t| m.set_visible(t.is_some()));
     let bin = adw::Bin::new();
@@ -203,6 +217,5 @@ pub fn new_queue() -> gtk::Box {
     let u = Rc::clone(&update);
     on_state(crate::live::guest_queue_complete(), &bin, move |b, _| u(b));
     on_state(crate::live::phase(), &bin, move |b, _| update(b));
-    let listen = super::live::new_button().hmargin(12).mtop(6);
-    vstack(&[listen.upcast_ref(), mini.upcast_ref(), bin.upcast_ref()])
+    vstack(&[mini.upcast_ref(), heading().upcast_ref(), bin.upcast_ref()])
 }
