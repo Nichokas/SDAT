@@ -90,6 +90,9 @@ private struct NowPlayingPage: View {
         .task(id: player.current?.id) {
             if let id = player.current?.id { await Favs.shared.check(id) }
         }
+        .task(id: player.current?.id) {
+            if let id = player.current?.id { await LyricsCache.preload(id) }
+        }
     }
 
     /// An animated cover fills the top of the player instead of sitting in a frame.
@@ -107,7 +110,7 @@ private struct NowPlayingPage: View {
     private var panelContent: some View {
         ZStack {
             switch panel {
-            case .lyrics: if let id = player.current?.id { LyricsView(id: id).id(id).transition(.blurReplace) }
+            case .lyrics: if let id = player.current?.id { LyricsView(id: id).transition(.blurReplace) }
             case .queue: QueuePanel().transition(.blurReplace)
             case nil: EmptyView()
             }
