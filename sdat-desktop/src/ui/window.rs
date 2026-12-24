@@ -10,6 +10,7 @@ use gtk::gio;
 use crate::i18n::{tr, trf, trn};
 use crate::ui::accels::PRIMARY;
 use crate::ui::components::sidebar::{lyrics, player_view, queue};
+use crate::ui::components::cover_tint::Tint;
 use crate::ui::components::{RouteButton, linking, media_viewer};
 use crate::ui::dsl::{on_signal, clamp, W, spacing, hstack, on_state, on_state_lazy, vstack};
 use crate::{api, model, player, router, secrets, settings, state};
@@ -271,7 +272,7 @@ fn loading_view() -> gtk::Widget {
 }
 
 fn build_content_layout() -> gtk::Widget {
-    let tv = adw::ToolbarView::new();
+    let tv = adw::ToolbarView::new().class("page-surroundings");
     tv.add_top_bar(&build_content_header());
     on_signal(router::navigation(), &tv, |tv, ev| {
         let lv = loading_view();
@@ -391,7 +392,12 @@ fn build_sidebar_header(app: &adw::Application, window: &adw::ApplicationWindow)
 }
 
 fn build_sidebar_layout(app: &adw::Application, window: &adw::ApplicationWindow) -> gtk::Widget {
-    let tv = adw::ToolbarView::new();
+    let tv = adw::ToolbarView::new().class("player-sidebar");
+    let tint = Tint::new(&tv);
+    on_state(player::track_changed(), &tv, move |_, event| match event {
+        Some(event) => tint.show(&event.track.cover(80)),
+        None => tint.clear(),
+    });
     tv.add_top_bar(&build_sidebar_header(app, window));
     tv.add_top_bar(&crate::ui::components::sidebar::handoff::banner());
     let stack = adw::ViewStack::new();

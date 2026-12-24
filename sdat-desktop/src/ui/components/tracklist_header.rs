@@ -110,6 +110,7 @@ fn template(cover: crate::model::Cover, title: &gtk::Label, subtitle: &str, desc
     .valign(gtk::Align::Center)
     .hexp(true);
     let header = adw::WrapBox::builder().wrap_policy(adw::WrapPolicy::Minimum).child_spacing(24).line_spacing(16).align(0.5).build();
+    super::cover_tint::tint_page(&header, cover.clone());
     header.append(&cover_widget(cover).valign(gtk::Align::Center));
     header.append(&details);
     header.mtop(12).class("tracklist_header").upcast()
