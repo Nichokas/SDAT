@@ -137,11 +137,15 @@ fun CoverPlane(tracks: List<Track>, background: Color, placeholder: Color, onTap
             val onScreen = cells.mapTo(HashSet()) { plane.index(it) }
             warmed.addAll(onScreen)
             val nearby = plane.cells(view.x - padX, view.y - padY, view.x + w + padX, view.y + h + padY)
+            val launched = HashSet<Int>()
             for (cell in nearby) {
                 val i = plane.index(cell)
-                if (!warmed.add(i)) continue
+                if (i in warmed || !launched.add(i)) continue
                 val url = tracks[i].album?.coverUrl?.let { CoverUrl.sized(it, coverPx) } ?: continue
-                launch { permits.withPermit { loader.execute(coverRequest(context, url, coverPx)) } }
+                launch {
+                    val result = permits.withPermit { loader.execute(coverRequest(context, url, coverPx)) }
+                    if (result is coil3.request.SuccessResult) warmed.add(i)
+                }
             }
         }
         for (cell in cells) {

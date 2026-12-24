@@ -16,6 +16,7 @@ import uniffi.tonearm_ffi.Track
 import uniffi.tonearm_ffi.homeMixes
 
 private const val POOL_TARGET = 320
+private const val MIN_FRESH_COVERS = 100
 private const val POOL_TTL_MS = 6L * 3600_000L
 
 /**
@@ -26,6 +27,7 @@ object Discover {
     private val scope = MainScope()
     private var job: Job? = null
     private var loaded = false
+    private var forceRefresh = false
 
     var tracks by mutableStateOf(emptyList<Track>())
         private set
@@ -45,7 +47,8 @@ object Discover {
         error = null
         if (tracks.isEmpty()) tracks = withContext(Dispatchers.IO) { cache.load() }
         val hadCache = tracks.isNotEmpty()
-        val cacheFresh = hadCache && withContext(Dispatchers.IO) { cache.isFresh(POOL_TTL_MS) }
+        val cacheFresh = !forceRefresh && tracks.size >= MIN_FRESH_COVERS && withContext(Dispatchers.IO) { cache.isFresh(POOL_TTL_MS) }
+        forceRefresh = false
         val pool = CoverPool()
         var cutShort = false
         try {
@@ -84,6 +87,12 @@ object Discover {
         }
         // The cached plane stays on screen this session; the fresh pool shows on the next launch.
         if (!hadCache) tracks = pool.tracks.toList()
+    }
+
+    /** Marks the cached pool stale so the next Discover load fetches for the new region. */
+    fun invalidateFreshness() {
+        loaded = false
+        forceRefresh = true
     }
 
     /** The next account starts from its own pool. */

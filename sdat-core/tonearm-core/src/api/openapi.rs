@@ -338,32 +338,67 @@ impl<'de> Deserialize<'de> for ParsedIncluded {
                                 extra = None;
                             }
                         }
-                        "attributes" => {
-                            has_attrs = true;
-                            match type_.as_str() {
-                                OBJECT_TYPE_TRACKS => track_attrs = map.next_value::<Option<TrackAttributes>>()?,
-                                OBJECT_TYPE_ALBUMS => album_attrs = map.next_value::<Option<AlbumAttributes>>()?,
-                                OBJECT_TYPE_ARTISTS => artist_attrs = map.next_value::<Option<ArtistAttributes>>()?,
-                                OBJECT_TYPE_ARTWORKS => artwork_attrs = map.next_value::<Option<ArtworkAttributes>>()?,
-                                OBJECT_TYPE_GENRES => genre_attrs = map.next_value::<Option<GenreAttributes>>()?,
-                                OBJECT_TYPE_LYRICS => lyrics_attrs = map.next_value::<Option<LyricsAttributes>>()?,
-                                OBJECT_TYPE_PLAYLISTS => playlist_attrs = map.next_value::<Option<PlaylistAttributes>>()?,
-                                _ => raw_attrs = Some(map.next_value::<Value>()?),
+                        "attributes" => match type_.as_str() {
+                            OBJECT_TYPE_TRACKS => {
+                                track_attrs = map.next_value::<Option<TrackAttributes>>()?;
+                                has_attrs = track_attrs.is_some();
                             }
-                        }
-                        "relationships" => {
-                            has_rels = true;
-                            match type_.as_str() {
-                                OBJECT_TYPE_TRACKS => track_rels = map.next_value::<Option<TrackRelationships>>()?,
-                                OBJECT_TYPE_ALBUMS => album_rels = map.next_value::<Option<AlbumRelationships>>()?,
-                                OBJECT_TYPE_ARTISTS => artist_rels = map.next_value::<Option<ArtistRelationships>>()?,
-                                OBJECT_TYPE_PLAYLISTS => playlist_rels = map.next_value::<Option<PlaylistRelationships>>()?,
-                                OBJECT_TYPE_ARTWORKS | OBJECT_TYPE_GENRES | OBJECT_TYPE_LYRICS => {
-                                    let _ = map.next_value::<IgnoredAny>()?;
-                                }
-                                _ => raw_rels = Some(map.next_value::<Value>()?),
+                            OBJECT_TYPE_ALBUMS => {
+                                album_attrs = map.next_value::<Option<AlbumAttributes>>()?;
+                                has_attrs = album_attrs.is_some();
                             }
-                        }
+                            OBJECT_TYPE_ARTISTS => {
+                                artist_attrs = map.next_value::<Option<ArtistAttributes>>()?;
+                                has_attrs = artist_attrs.is_some();
+                            }
+                            OBJECT_TYPE_ARTWORKS => {
+                                artwork_attrs = map.next_value::<Option<ArtworkAttributes>>()?;
+                                has_attrs = artwork_attrs.is_some();
+                            }
+                            OBJECT_TYPE_GENRES => {
+                                genre_attrs = map.next_value::<Option<GenreAttributes>>()?;
+                                has_attrs = genre_attrs.is_some();
+                            }
+                            OBJECT_TYPE_LYRICS => {
+                                lyrics_attrs = map.next_value::<Option<LyricsAttributes>>()?;
+                                has_attrs = lyrics_attrs.is_some();
+                            }
+                            OBJECT_TYPE_PLAYLISTS => {
+                                playlist_attrs = map.next_value::<Option<PlaylistAttributes>>()?;
+                                has_attrs = playlist_attrs.is_some();
+                            }
+                            _ => {
+                                let v = map.next_value::<Value>()?;
+                                has_attrs = !v.is_null();
+                                raw_attrs = Some(v);
+                            }
+                        },
+                        "relationships" => match type_.as_str() {
+                            OBJECT_TYPE_TRACKS => {
+                                track_rels = map.next_value::<Option<TrackRelationships>>()?;
+                                has_rels = track_rels.is_some();
+                            }
+                            OBJECT_TYPE_ALBUMS => {
+                                album_rels = map.next_value::<Option<AlbumRelationships>>()?;
+                                has_rels = album_rels.is_some();
+                            }
+                            OBJECT_TYPE_ARTISTS => {
+                                artist_rels = map.next_value::<Option<ArtistRelationships>>()?;
+                                has_rels = artist_rels.is_some();
+                            }
+                            OBJECT_TYPE_PLAYLISTS => {
+                                playlist_rels = map.next_value::<Option<PlaylistRelationships>>()?;
+                                has_rels = playlist_rels.is_some();
+                            }
+                            OBJECT_TYPE_ARTWORKS | OBJECT_TYPE_GENRES | OBJECT_TYPE_LYRICS => {
+                                let _ = map.next_value::<IgnoredAny>()?;
+                            }
+                            _ => {
+                                let v = map.next_value::<Value>()?;
+                                has_rels = !v.is_null();
+                                raw_rels = Some(v);
+                            }
+                        },
                         _ => {
                             if is_known_type(&type_) {
                                 let _ = map.next_value::<IgnoredAny>()?;
@@ -1262,6 +1297,19 @@ mod tests {
         assert_eq!(r.included.len(), 1);
         let t = r.included.tracks(&[Relationship { id: "1".into(), meta: None, type_: "tracks".into() }]);
         assert_eq!(t[0].data.attributes.title, "a");
+        assert_eq!(t[0].data.relationships.albums.data[0].id, "9");
+    }
+
+    #[test]
+    fn included_merge_ignores_null_attributes() {
+        let json = r#"{"data":[],"included":[
+            {"id":"1","type":"tracks","attributes":{"title":"Keep Me"}},
+            {"id":"1","type":"tracks","attributes":null,"relationships":{"albums":{"data":[{"id":"9","type":"albums"}]}}}
+        ]}"#;
+        let r: Relationships = serde_json::from_str(json).expect("decode");
+        assert_eq!(r.included.len(), 1);
+        let t = r.included.tracks(&[Relationship { id: "1".into(), meta: None, type_: "tracks".into() }]);
+        assert_eq!(t[0].data.attributes.title, "Keep Me");
         assert_eq!(t[0].data.relationships.albums.data[0].id, "9");
     }
 

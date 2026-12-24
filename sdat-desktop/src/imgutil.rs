@@ -65,11 +65,17 @@ fn cache_key(url: &str) -> String {
 }
 
 fn covers_dir() -> PathBuf {
-    glib::user_cache_dir().join("sdat").join("covers")
+    glib::user_cache_dir().join(crate::settings::CONFIG_DIR_NAME).join("covers")
 }
 
 fn videos_dir() -> PathBuf {
     covers_dir().join("videos")
+}
+
+fn touch_mtime(path: &Path) {
+    if let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) {
+        let _ = file.set_modified(SystemTime::now());
+    }
 }
 
 fn disk_path(dir: &Path, url: &str, ext: &str) -> PathBuf {
@@ -101,17 +107,21 @@ fn prune_dir(dir: &Path, max_bytes: u64) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut files: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
     let mut total = 0u64;
+    let now = SystemTime::now();
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.contains(".tmp.")) {
-            continue;
-        }
         let Ok(meta) = entry.metadata() else { continue };
         if !meta.is_file() {
             continue;
         }
-        let len = meta.len();
         let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.contains(".tmp.")) {
+            if now.duration_since(mtime).is_ok_and(|age| age > Duration::from_secs(300)) {
+                let _ = std::fs::remove_file(&path);
+            }
+            continue;
+        }
+        let len = meta.len();
         total = total.saturating_add(len);
         files.push((path, len, mtime));
     }
@@ -138,18 +148,38 @@ fn fetch_bytes_network(url: &str) -> anyhow::Result<Vec<u8>> {
     Ok(resp.bytes()?.to_vec())
 }
 
-fn fetch_image_bytes(url: &str, cache_to_disk: bool) -> anyhow::Result<Vec<u8>> {
+fn fetch_image_texture(url: &str, cache_to_disk: bool) -> anyhow::Result<gdk::Texture> {
     let path = disk_path(&covers_dir(), url, "img");
     if cache_to_disk && let Ok(bytes) = std::fs::read(&path) && !bytes.is_empty() {
-        return Ok(bytes);
+        if let Ok(tex) = gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)) {
+            touch_mtime(&path);
+            return Ok(tex);
+        }
+        let _ = std::fs::remove_file(&path);
     }
     let bytes = fetch_bytes_network(url)?;
+    let tex = gdk::Texture::from_bytes(&glib::Bytes::from(&bytes))?;
+    // Persist only after a successful decode so corrupt HTTP bodies never poison the disk cache.
     if cache_to_disk && write_atomic(&path, &bytes).is_ok()
         && IMAGE_WRITES.fetch_add(1, Ordering::Relaxed).is_multiple_of(PRUNE_EVERY_WRITES)
     {
         prune_dir(&covers_dir(), MAX_IMAGE_DISK_BYTES);
     }
-    Ok(bytes)
+    Ok(tex)
+}
+
+/// Returns the cached local path for an animated cover MP4 if already on disk.
+pub fn cached_video_file(url: &str) -> Option<PathBuf> {
+    if url.is_empty() || !settings::should_cache_images() {
+        return None;
+    }
+    let path = disk_path(&videos_dir(), url, "mp4");
+    if path.is_file() {
+        touch_mtime(&path);
+        Some(path)
+    } else {
+        None
+    }
 }
 
 /// Fetches an animated cover MP4 into the bounded disk cache and returns its local path.
@@ -159,6 +189,7 @@ pub async fn fetch_video_file(url: &str) -> Option<PathBuf> {
     }
     let path = disk_path(&videos_dir(), url, "mp4");
     if path.is_file() {
+        touch_mtime(&path);
         return Some(path);
     }
     let waiter = CACHE.with(|c| {
@@ -227,11 +258,7 @@ pub async fn fetch(url: &str) -> Option<gdk::Texture> {
     let u = url.to_string();
     let disk = settings::should_cache_images();
     // Download and decode on a worker thread so scrolling never waits on image decoding.
-    let decoded = api::run(move || {
-        let b = fetch_image_bytes(&u, disk)?;
-        Ok::<_, anyhow::Error>(gdk::Texture::from_bytes(&glib::Bytes::from_owned(b))?)
-    })
-    .await;
+    let decoded = api::run(move || fetch_image_texture(&u, disk)).await;
     let texture = match decoded {
         Ok(t) => Some(t),
         Err(e) => {

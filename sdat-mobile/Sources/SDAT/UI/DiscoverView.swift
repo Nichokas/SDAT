@@ -69,6 +69,7 @@ struct DiscoverView: View {
     }
 
     private func load() async {
+        let epoch = DiscoverCache.epoch
         if tracks.isEmpty { tracks = DiscoverCache.load() }
         // A cached pool too small to fill the plane without repeats gives way to the fresh one.
         let hadCache = tracks.count >= Boot.targetCovers
@@ -99,7 +100,7 @@ struct DiscoverView: View {
             // A refresh cut short by the network can end with few covers, and saving it would
             // open the next launch on a few covers repeated.
             if pool.count >= Boot.targetCovers {
-                DiscoverCache.save(pool)
+                DiscoverCache.save(pool, epoch: epoch)
                 upcoming = pool
             }
             // Keep the cached plane on screen this session; the fresh pool shows next launch,
@@ -389,10 +390,12 @@ enum DiscoverCache {
         var bpm: Double?
         var coverVideo: String?
     }
+    @MainActor private(set) static var epoch = 0
     private static var url: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("discover.json")
     }
-    static func save(_ tracks: [Track]) {
+    @MainActor static func save(_ tracks: [Track], epoch: Int? = nil) {
+        if let epoch, epoch != self.epoch { return }
         try? JSONEncoder().encode(encode(tracks)).write(to: url, options: .atomic)
     }
     static func isFresh(maxAge: TimeInterval = 6 * 3600) -> Bool {
@@ -401,7 +404,8 @@ enum DiscoverCache {
         let age = Date().timeIntervalSince(modified)
         return age >= 0 && age < maxAge
     }
-    static func clear() {
+    @MainActor static func clear() {
+        epoch &+= 1
         try? FileManager.default.removeItem(at: url)
     }
     static func encode(_ tracks: [Track]) -> [T] {

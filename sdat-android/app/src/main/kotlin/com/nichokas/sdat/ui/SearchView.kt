@@ -204,7 +204,7 @@ private fun LazyListScope.playlistItems(playlists: List<Playlist>) =
 private fun TopArtist(o: ArtistOverview) {
     Row(
         Modifier.fillMaxWidth().clickable(role = Role.Button) {
-            ArtistCache.putOverview(o.artist.id, o)
+            ArtistCache.overviews.putIfAbsent(o.artist.id, o)
             Chrome.push(Route.Artist(o.artist.id))
         }
             .padding(horizontal = ListGutter, vertical = 8.dp),

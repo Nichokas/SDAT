@@ -106,7 +106,7 @@ impl Account {
         self.position_at_ms = now_ms();
     }
 
-    fn answer(&mut self, method: &str, path: &str, body: &Value) -> Response {
+    fn answer(&mut self, method: &str, path: &str, query: &str, body: &Value) -> Response {
         match (method, path) {
             ("POST", "/v1/oauth2/token") => (OK, json!({"access_token":"mock-token","expires_in":3600})),
             ("GET", "/v1/sessions") => (OK, json!({"countryCode":"ES"})),
@@ -132,20 +132,32 @@ impl Account {
                 }
                 (UNAVAILABLE, json!({}))
             }
-            ("GET", "/v2/playQueues/queue") => (
-                OK,
-                json!({"data":{
-                "id":"queue","type":"playQueues","attributes":{"repeat":self.repeat,"revision":self.revision.to_string()},
-                "relationships":{"current":{"data":{
-                    "id":self.current,"type":"tracks","meta":{
-                        "itemId":self.item,
-                        "position":"PT10S",
-                        "positionUpdatedAt":chrono::DateTime::from_timestamp_millis(self.position_at_ms).expect("position time").to_rfc3339(),
-                        "updatedByInstallationId":self.writer
-                    }
-                }}}
-            }, "included":if self.missing { vec![] } else { vec![track(&self.current)] }}),
-            ),
+            ("GET", "/v2/playQueues/queue") => {
+                // Mirror TIDAL's JSON:API spec: `relationships.current` is omitted unless requested via
+                // `include=current...` or `includeLinkage=current`.
+                let wants_current = query.contains("includeLinkage=current") || query.contains("current.");
+                let wants_track = query.contains("current.");
+                let relationships = if wants_current {
+                    json!({"current":{"data":{
+                        "id":self.current,"type":"tracks","meta":{
+                            "itemId":self.item,
+                            "position":"PT10S",
+                            "positionUpdatedAt":chrono::DateTime::from_timestamp_millis(self.position_at_ms).expect("position time").to_rfc3339(),
+                            "updatedByInstallationId":self.writer
+                        }
+                    }}})
+                } else {
+                    json!({})
+                };
+                let included = if !wants_track || self.missing { vec![] } else { vec![track(&self.current)] };
+                (
+                    OK,
+                    json!({"data":{
+                        "id":"queue","type":"playQueues","attributes":{"repeat":self.repeat,"revision":self.revision.to_string()},
+                        "relationships": relationships
+                    }, "included": included}),
+                )
+            }
             ("GET", "/v2/playQueues/queue/relationships/future") => {
                 if self.fail_future_once {
                     self.fail_future_once = false;
@@ -288,9 +300,10 @@ fn serve(mut stream: TcpStream, account: &Mutex<Account>) {
     request.read_exact(&mut body).expect("request body");
     let mut line = line.split_whitespace();
     let method = line.next().expect("method");
-    let path = line.next().expect("path").split('?').next().expect("path without query");
+    let raw_target = line.next().expect("path");
+    let (path, query) = raw_target.split_once('?').unwrap_or((raw_target, ""));
     let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    let (status, response) = account.lock().expect("account").answer(method, path, &body);
+    let (status, response) = account.lock().expect("account").answer(method, path, query, &body);
     let response = response.to_string();
     write!(
         stream,

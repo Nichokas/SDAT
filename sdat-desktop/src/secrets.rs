@@ -49,15 +49,20 @@ fn read_cached_token() -> CachedToken {
         return entry.clone();
     }
     match lookup(REFRESH_TOKEN_KEY) {
-        Ok(v) => {
-            let refresh_token = v.unwrap_or_default();
+        Ok(Some(refresh_token)) if !refresh_token.is_empty() => {
             let entry = CachedToken {
                 user_id: user_id_from_token(&refresh_token),
                 refresh_token,
             };
-            *TOKEN_CACHE.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(entry.clone());
-            entry
+            let mut guard = TOKEN_CACHE.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(existing) = guard.as_ref() {
+                existing.clone()
+            } else {
+                *guard = Some(entry.clone());
+                entry
+            }
         }
+        Ok(_) => CachedToken { refresh_token: String::new(), user_id: String::new() },
         Err(e) => {
             log::error!("error reading refresh token from keyring: {e}");
             CachedToken { refresh_token: String::new(), user_id: String::new() }

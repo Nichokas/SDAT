@@ -202,6 +202,14 @@ pub fn new_window(app: &adw::Application) -> adw::ApplicationWindow {
     window.set_title(Some("SDAT"));
     window.set_icon_name(Some("logo-symbolic"));
     window.set_default_size(settings::window_width(), settings::window_height());
+    let save_current_size = |w: &adw::ApplicationWindow| {
+        let (dw, dh) = w.default_size();
+        let width = if w.width() > 0 { w.width() } else { dw };
+        let height = if w.height() > 0 { w.height() } else { dh };
+        if width > 0 && height > 0 {
+            settings::set_window_size(width, height);
+        }
+    };
     let pending_save: std::rc::Rc<std::cell::RefCell<Option<glib::SourceId>>> = std::rc::Rc::default();
     let schedule_save = {
         let pending_save = std::rc::Rc::clone(&pending_save);
@@ -214,12 +222,7 @@ pub fn new_window(app: &adw::Application) -> adw::ApplicationWindow {
             let id = glib::timeout_add_local_once(std::time::Duration::from_millis(250), move || {
                 pending_done.borrow_mut().take();
                 let Some(w) = weak.upgrade() else { return };
-                let (dw, dh) = w.default_size();
-                let width = if w.width() > 0 { w.width() } else { dw };
-                let height = if w.height() > 0 { w.height() } else { dh };
-                if width > 0 && height > 0 {
-                    settings::set_window_size(width, height);
-                }
+                save_current_size(&w);
             });
             *pending_save.borrow_mut() = Some(id);
         }
@@ -227,9 +230,10 @@ pub fn new_window(app: &adw::Application) -> adw::ApplicationWindow {
     let save_w = schedule_save.clone();
     window.connect_default_width_notify(move |w| save_w(w));
     window.connect_default_height_notify(move |w| schedule_save(w));
-    window.connect_destroy(move |_| {
+    window.connect_destroy(move |w| {
         if let Some(id) = pending_save.borrow_mut().take() {
             id.remove();
+            save_current_size(w);
         }
     });
 

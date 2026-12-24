@@ -64,13 +64,17 @@ pub fn render_cover(cover: Cover, target: impl Fn(gdk::Paintable) + 'static) -> 
         if !cover.has_animated() || t.is_cancelled() {
             return;
         }
-        let media_file = match imgutil::fetch_video_file(&cover.animated).await {
+        let media_file = match imgutil::cached_video_file(&cover.animated) {
             Some(path) => gio::File::for_path(&path),
-            None => gio::File::for_uri(&cover.animated),
+            None => {
+                // Stream progressively on the first view while warming the disk cache for future views.
+                let url = cover.animated.clone();
+                glib::spawn_future_local(async move {
+                    let _ = imgutil::fetch_video_file(&url).await;
+                });
+                gio::File::for_uri(&cover.animated)
+            }
         };
-        if t.is_cancelled() {
-            return;
-        }
         let media = gtk::MediaFile::for_file(&media_file);
         media.set_loop(true);
         media.set_muted(true);

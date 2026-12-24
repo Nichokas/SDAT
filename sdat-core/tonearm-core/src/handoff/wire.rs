@@ -256,9 +256,9 @@ pub(super) fn head(queue: &str) -> Result<Head> {
     call(Method::GET, &format!("/v2/playQueues/{queue}?include=changeEventStream,{inc}"), None).map(|v| parse_head(&v))
 }
 
-/// Queue head without track metadata or event stream (revision, repeat, and current entry only).
+/// Queue head without track metadata or event stream (revision, repeat, and current entry linkage only).
 pub(super) fn head_bare(queue: &str) -> Result<Head> {
-    call(Method::GET, &format!("/v2/playQueues/{queue}"), None).map(|v| parse_head(&v))
+    call(Method::GET, &format!("/v2/playQueues/{queue}?includeLinkage=current"), None).map(|v| parse_head(&v))
 }
 
 /// [`head`] for showing or playing the current track: the included

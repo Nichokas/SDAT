@@ -78,12 +78,15 @@ class Session(context: Context) : TokenStore {
     }
 
     private fun readCached(): LoginTokens? = synchronized(tokenLock) {
-        if (!tokenLoaded) {
-            val refresh = prefs.getString(REFRESH, null)?.let(Vault::decrypt)
-            cachedTokens = refresh?.let { LoginTokens(it, prefs.getString(USER, null) ?: "") }
+        if (tokenLoaded) return cachedTokens
+        val refresh = prefs.getString(REFRESH, null)?.let(Vault::decrypt)
+        val tokens = refresh?.let { LoginTokens(it, prefs.getString(USER, null) ?: "") }
+        // Only cache a successful read; transient Keystore failures retry on the next call.
+        if (tokens != null) {
+            cachedTokens = tokens
             tokenLoaded = true
         }
-        cachedTokens
+        tokens
     }
 
     override fun credentials(): LoginTokens? = readCached()

@@ -26,6 +26,12 @@ final class Boot {
         run = Task { await warmUp() }
     }
 
+    func cancel() {
+        run?.cancel()
+        run = nil
+        active = false
+    }
+
     // A cancelled run (timed out, or replaced by a new start()) must not write into the next one.
     private func set(_ k: String, _ f: Double) { if !Task.isCancelled, f > (parts[k] ?? 0) { parts[k] = f } }  // monotonic
 
@@ -98,11 +104,12 @@ final class Boot {
 
     /// Same source and dedupe as DiscoverView.load, but continues until the pool is varied.
     private func discover() async {
+        let epoch = DiscoverCache.epoch
         guard let mixes = try? await homeMixes() else { return }
         let source = Shuffle(mixes: mixes)
         var pool: [Track] = []
         var ids = Set<String>(), albums = Set<String>(), seen = Set<String>()
-        defer { if !pool.isEmpty { DiscoverCache.save(pool) } }
+        defer { if !pool.isEmpty { DiscoverCache.save(pool, epoch: epoch) } }
         for _ in 0..<12 {
             guard !Task.isCancelled, let batch = try? await source.nextBatch(min: 60) else { break }
             for t in batch {

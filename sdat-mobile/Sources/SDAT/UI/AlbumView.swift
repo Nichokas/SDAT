@@ -539,6 +539,10 @@ struct CoverGlow: Hashable, Sendable {
         guard overviews[id] != nil, let at = fetchedAt[id] else { return false }
         return Date().timeIntervalSince(at) < ttl
     }
+    static func clear() {
+        overviews = [:]
+        fetchedAt = [:]
+    }
 }
 
 /// Opens immediately (header from the cached overview or the tapped row), then loads in the background.

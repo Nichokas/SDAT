@@ -29,6 +29,7 @@ object Region {
         setPreferredCountry(code)
         preferred = preferredCountry()
         ArtistCache.clear()
+        Discover.invalidateFreshness()
     }
 
     suspend fun loadAutomatic() {

@@ -70,14 +70,17 @@ struct LoopingVideo: UIViewRepresentable {
                 attach(local)
                 return
             }
-            loadTask = Task { @MainActor [weak self] in
-                let resolved = await CoverVideoStore.shared.localURL(for: url) ?? url
-                guard let self, !Task.isCancelled, self.url == url else { return }
-                self.attach(resolved)
+            // Stream progressively on the first view while warming the disk cache for future views.
+            attach(url)
+            loadTask = Task.detached(priority: .utility) {
+                _ = await CoverVideoStore.shared.localURL(for: url)
             }
         }
 
         private func attach(_ fileOrRemote: URL) {
+            looper?.disableLooping()
+            looper = nil
+            player.removeAllItems()
             looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: fileOrRemote))
             player.play()
         }

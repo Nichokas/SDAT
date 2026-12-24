@@ -380,7 +380,7 @@ final class CoverVideoStore: @unchecked Sendable {
             tasks[key] = nil
             guard saved != nil else { return false }
             writes += 1
-            return writes % 16 == 0
+            return writes % 16 == 1
         }
         if shouldPrune {
             let cacheDir = dir

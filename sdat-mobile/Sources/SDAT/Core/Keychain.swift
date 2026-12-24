@@ -79,8 +79,11 @@ final class KeychainTokenStore: TokenStore, @unchecked Sendable {
         } else {
             session = nil
         }
-        cached = session
-        loaded = true
+        // Only cache a successful read; transient Keychain errors (e.g. before first unlock) retry.
+        if let session {
+            cached = session
+            loaded = true
+        }
         return session
     }
 
