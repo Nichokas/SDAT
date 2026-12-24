@@ -496,6 +496,11 @@ final class Live {
         if !route(.next) { player.next() }
     }
 
+    /// Seeks here, or for everyone through the host while following one with control.
+    func seekPlayback(to secs: Double) {
+        if !userSeek(secs) { player.seek(to: secs) }
+    }
+
     /// Seeking. Guests with control ask the host, which moves everyone at
     /// once; returns `false` when the caller should seek locally.
     func userSeek(_ secs: Double) -> Bool {

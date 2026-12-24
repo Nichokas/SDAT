@@ -1,7 +1,7 @@
 import AVKit
 import SwiftUI
 
-/// Full player. Swipe left (or tap the queue button) for the queue.
+/// Full player. Swipe left (or tap the queue button) for the queue; the lyrics take the cover's place.
 struct PlayerSheet: View {
     @Environment(Player.self) private var player
     @State private var page = 0
@@ -41,6 +41,7 @@ private struct NowPlayingPage: View {
     @State private var forward = true
     @State private var nextTap = 0
     @State private var prevTap = 0
+    @State private var showLyrics = false
 
     private var slide: AnyTransition {
         .asymmetric(insertion: .move(edge: forward ? .trailing : .leading).combined(with: .opacity),
@@ -48,154 +49,219 @@ private struct NowPlayingPage: View {
     }
 
     var body: some View {
-        let fav = player.current.flatMap { Favs.shared.known($0.id) } ?? false
         VStack(spacing: 0) {
-            Spacer(minLength: 0)
+            source
+            Spacer(minLength: 16)
             ZStack {
-                Cover(url: player.current?.album?.coverUrlLarge ?? player.current?.album?.coverUrl,
-                      video: player.current?.album?.coverVideoUrl, radius: 16)
-                    .shadow(color: .black.opacity(0.45), radius: 28, y: 14)
-                    .id(player.current?.id)
-                    .transition(slide)
+                if showLyrics, let id = player.current?.id {
+                    LyricsView(id: id).id(id).transition(.opacity)
+                } else {
+                    cover.transition(.opacity.combined(with: .scale(scale: 0.9)))
+                }
             }
-            .animation(.spring(duration: 0.4, bounce: 0.2), value: player.current?.id)
-            .scaleEffect(player.isPlaying ? 1 : 0.88)
-            .animation(.spring(duration: 0.45, bounce: 0.25), value: player.isPlaying)
-            Spacer(minLength: 0)
-
-            HStack(spacing: 0) {
-                ZStack(alignment: .leading) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(player.current?.displayTitle ?? "").font(.title3.bold()).lineLimit(1)
-                        HStack(spacing: 6) {
-                            if player.origin == .downloaded {
-                                Image(systemName: "arrow.down.circle.fill").font(.footnote)
-                                    .foregroundStyle(Color.primary.opacity(0.65))
-                                    .accessibilityLabel("Playing downloaded copy")
-                            }
-                            Text(player.current?.artistLine ?? "").foregroundStyle(Color.primary.opacity(0.65)).lineLimit(1)
-                        }
-                    }
-                    .id(player.current?.id)
-                    .transition(slide)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .animation(.spring(duration: 0.4, bounce: 0.2), value: player.current?.id)
-                Button { if let id = player.current?.id { Favs.shared.toggle(id) } } label: {
-                    Image(systemName: fav ? "star.fill" : "star").font(.title3)
-                        .frame(width: 44, height: 44).contentShape(.rect)
-                }
-                .accessibilityLabel(fav ? "Unfavourite" : "Favourite")
-                Menu {
-                    if let t = player.current {
-                        ShareLink(item: URL(string: "https://tidal.com/track/\(t.id)")!) {
-                            Label("Share", systemImage: "square.and.arrow.up")
-                        }
-                        Divider()
-                        TrackMenu(track: t)
-                    }
-                    SendToMenu()
-                } label: {
-                    Image(systemName: "ellipsis").font(.title3)
-                        .frame(width: 44, height: 44).contentShape(.rect)
-                }
-                .accessibilityLabel("More")
-            }
-            .foregroundStyle(Color.primary)
-            .buttonStyle(.plain)
-            .padding(.top, 24)
-
-            Scrubber().padding(.top, 14)
-
-            QualityMenu {
-                let q = player.shownDelivery ?? .stereo(prefs.streamingQuality)
-                HStack(spacing: 8) {
-                    QualityLogo(delivery: q, height: 16)
-                    Text(q.badgeText).font(.caption.weight(.semibold)).foregroundStyle(Color.primary.opacity(0.7))
-                        .lineLimit(1).fixedSize()
-                    Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(Color.primary.opacity(0.5))
-                }
-                .frame(minHeight: 44)
-                .contentShape(.rect)
-                .animation(.smooth, value: q)
-            }
-            .foregroundStyle(Color.primary)
-            .padding(.top, 2)
-
-            // Out of reach of the peer: the transport is struck through in red.
-            let offline = Live.shared.peerOffline
-            HStack(spacing: 46) {
-                Button {
-                    prevTap += 1
-                    if !Live.shared.guestRefuses() {
-                        let before = player.current?.id
-                        player.previous()
-                        if player.current?.id != before { forward = false }
-                    }
-                } label: {
-                    Image(systemName: "backward.fill").font(.system(size: 30))
-                        .symbolEffect(.wiggle.left, value: prevTap)
-                }
-                .opacity(Live.shared.isGuest || offline ? 0.4 : 1)
-                .slashed(offline, width: 3)
-                .sensoryFeedback(.impact(weight: .light), trigger: prevTap)
-                .accessibilityLabel("Previous")
-                Button { Live.shared.userToggle() } label: {
-                    Group {
-                        if player.waiting { ProgressView().controlSize(.large).tint(.primary) } else {
-                            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 46))
-                                .contentTransition(.symbolEffect(.replace))
-                        }
-                    }
-                    .frame(width: 64, height: 64)
-                }
-                .opacity(Live.shared.playbackLocked ? 0.4 : 1)
-                .slashed(offline, width: 3)
-                .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
-                Button { forward = true; nextTap += 1; Live.shared.userNext() } label: {
-                    Image(systemName: "forward.fill").font(.system(size: 30))
-                        .symbolEffect(.wiggle.right, value: nextTap)
-                }
-                .opacity(Live.shared.playbackLocked ? 0.4 : 1)
-                .slashed(offline, width: 3)
-                .sensoryFeedback(.impact(weight: .light), trigger: nextTap)
-                .accessibilityLabel("Next")
-            }
-            .foregroundStyle(Color.primary)
-            .buttonStyle(.plain)
-            .padding(.top, 20)
-
-            HStack {
-                RoutePicker().frame(width: 44, height: 44)
-                Spacer()
-                LiveButton(tint: Live.shared.active ? Color.primary : Color.primary.opacity(0.85))
-                Spacer()
-                Button(action: showQueue) {
-                    Image(systemName: "list.bullet").font(.title3)
-                        .frame(width: 44, height: 44).contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Queue")
-            }
-            .foregroundStyle(Color.primary.opacity(0.85))
-            .padding(.top, 16)
+            Spacer(minLength: 16)
+            titleRow
+            Scrubber()
+                .overlay(alignment: .bottom) { quality }
+                .padding(.top, 12)
+            transport.padding(.top, 14)
+            actions.padding(.top, 26)
         }
+        .foregroundStyle(Color.primary)
         .padding(.horizontal, 24)
-        .padding(.top, 24)
-        .padding(.bottom, 12)
+        .padding(.top, 22)
+        .padding(.bottom, 8)
         .onChange(of: player.current?.id) { forward = true }
         .task(id: player.current?.id) {
             if let id = player.current?.id { await Favs.shared.check(id) }
         }
     }
+
+    private var source: some View {
+        VStack(spacing: 1) {
+            Text("Playing from").font(.caption).foregroundStyle(Color.primary.opacity(0.65))
+            Text(player.sourceTitle ?? "").font(.footnote.weight(.semibold)).lineLimit(1)
+        }
+        // Kept in place without a source, so the cover sits at the same height for every track.
+        .opacity(player.sourceTitle == nil ? 0 : 1)
+        .accessibilityElement(children: .combine)
+        .accessibilityHidden(player.sourceTitle == nil)
+    }
+
+    private var cover: some View {
+        ZStack {
+            Cover(url: player.current?.album?.coverUrlLarge ?? player.current?.album?.coverUrl,
+                  video: player.current?.album?.coverVideoUrl, radius: 14)
+                // A dark cover would melt into the page without an edge.
+                .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Color.primary.opacity(0.1), lineWidth: 1) }
+                .shadow(color: .black.opacity(0.35), radius: 24, y: 14)
+                .id(player.current?.id)
+                .transition(slide)
+        }
+        .animation(.spring(duration: 0.4, bounce: 0.2), value: player.current?.id)
+        .scaleEffect(player.isPlaying ? 1 : 0.94)
+        .animation(.spring(duration: 0.45, bounce: 0.25), value: player.isPlaying)
+    }
+
+    private var titleRow: some View {
+        let track = player.current
+        let fav = track.flatMap { Favs.shared.known($0.id) } ?? false
+        return HStack(spacing: 10) {
+            if showLyrics {
+                Cover(url: track?.album?.coverUrl, size: 48, radius: 8)
+                    .transition(.scale(scale: 0.5).combined(with: .opacity))
+            }
+            ZStack(alignment: .leading) {
+                VStack(alignment: .leading, spacing: 2) {
+                    link(track?.displayTitle, to: track?.album.map { .album($0.id) }, hint: "Opens the album")
+                        .font(.title2.bold())
+                    HStack(spacing: 6) {
+                        if player.origin == .downloaded {
+                            Image(systemName: "arrow.down.circle.fill").font(.footnote)
+                                .accessibilityLabel("Playing downloaded copy")
+                        }
+                        link(track?.artistLine, to: track?.artists.first.map { .artist($0.id) }, hint: "Opens the artist")
+                            .font(.title3)
+                    }
+                    .foregroundStyle(Color.primary.opacity(0.7))
+                }
+                .id(track?.id)
+                .transition(slide)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .animation(.spring(duration: 0.4, bounce: 0.2), value: track?.id)
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    Button { if let id = track?.id { Favs.shared.toggle(id) } } label: {
+                        Image(systemName: fav ? "star.fill" : "star").contentTransition(.symbolEffect(.replace))
+                            .font(.body.weight(.semibold))
+                            .frame(width: 40, height: 40).contentShape(.circle)
+                    }
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .accessibilityLabel(fav ? "Unfavourite" : "Favourite")
+                    Menu {
+                        if let t = track {
+                            ShareLink(item: URL(string: "https://tidal.com/track/\(t.id)")!) {
+                                Label("Share", systemImage: "square.and.arrow.up")
+                            }
+                            Divider()
+                            TrackMenu(track: t)
+                        }
+                        SendToMenu()
+                    } label: {
+                        Image(systemName: "ellipsis").font(.body.weight(.semibold))
+                            .frame(width: 40, height: 40).contentShape(.circle)
+                    }
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .accessibilityLabel("More")
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func link(_ text: String?, to route: Route?, hint: String) -> some View {
+        Button {
+            guard let route else { return }
+            Chrome.shared.showPlayer = false
+            Chrome.shared.push(route)
+        } label: { Text(text ?? "").lineLimit(1).contentShape(.rect) }
+            .accessibilityHint(route == nil ? "" : hint)
+    }
+
+    private var quality: some View {
+        QualityMenu {
+            let q = player.shownDelivery ?? .stereo(prefs.streamingQuality)
+            HStack(spacing: 5) {
+                Text(q.badgeText).font(.caption.weight(.semibold)).lineLimit(1).fixedSize()
+                Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold)).opacity(0.6)
+            }
+            .foregroundStyle(Color.primary.opacity(0.85))
+            .frame(minWidth: 44, minHeight: Scrubber.timesHeight)
+            .contentShape(.rect)
+            .animation(.smooth, value: q)
+        }
+    }
+
+    private var transport: some View {
+        // Out of reach of the peer: the transport is struck through in red.
+        let offline = Live.shared.peerOffline
+        return HStack(spacing: 0) {
+            Button {
+                prevTap += 1
+                if !Live.shared.guestRefuses() {
+                    let before = player.current?.id
+                    player.previous()
+                    if player.current?.id != before { forward = false }
+                }
+            } label: {
+                Image(systemName: "backward.fill").font(.system(size: 34))
+                    .symbolEffect(.wiggle.left, value: prevTap)
+                    .frame(width: 72, height: 64).contentShape(.rect)
+            }
+            .opacity(Live.shared.isGuest || offline ? 0.4 : 1)
+            .slashed(offline, width: 3)
+            .sensoryFeedback(.impact(weight: .light), trigger: prevTap)
+            .accessibilityLabel("Previous")
+            Spacer()
+            Button { Live.shared.userToggle() } label: {
+                Group {
+                    if player.waiting { ProgressView().controlSize(.large).tint(.primary) } else {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 50))
+                            .contentTransition(.symbolEffect(.replace))
+                    }
+                }
+                .frame(width: 72, height: 64).contentShape(.rect)
+            }
+            .opacity(Live.shared.playbackLocked ? 0.4 : 1)
+            .slashed(offline, width: 3)
+            .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+            Spacer()
+            Button { forward = true; nextTap += 1; Live.shared.userNext() } label: {
+                Image(systemName: "forward.fill").font(.system(size: 34))
+                    .symbolEffect(.wiggle.right, value: nextTap)
+                    .frame(width: 72, height: 64).contentShape(.rect)
+            }
+            .opacity(Live.shared.playbackLocked ? 0.4 : 1)
+            .slashed(offline, width: 3)
+            .sensoryFeedback(.impact(weight: .light), trigger: nextTap)
+            .accessibilityLabel("Next")
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 22)
+    }
+
+    private var actions: some View {
+        HStack(spacing: 0) {
+            Button { withAnimation(.smooth(duration: 0.35)) { showLyrics.toggle() } } label: {
+                Image(systemName: showLyrics ? "quote.bubble.fill" : "quote.bubble").font(.title3)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 44, height: 44).contentShape(.rect)
+            }
+            .accessibilityLabel("Lyrics")
+            .accessibilityAddTraits(showLyrics ? .isSelected : [])
+            .frame(maxWidth: .infinity)
+            RoutePicker().frame(width: 44, height: 44).frame(maxWidth: .infinity)
+            LiveButton(tint: .primary).frame(maxWidth: .infinity)
+            Button(action: showQueue) {
+                Image(systemName: "list.bullet").font(.title3)
+                    .frame(width: 44, height: 44).contentShape(.rect)
+            }
+            .accessibilityLabel("Queue")
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, 4)
+        .glassEffect(.regular, in: .capsule)
+    }
 }
 
-/// The system AirPlay picker, in the player's white instead of the system blue.
+/// The system AirPlay picker, in the player's text colour instead of the system blue.
 private struct RoutePicker: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let view = AVRoutePickerView()
         view.prioritizesVideoDevices = false
-        view.tintColor = UIColor.label.withAlphaComponent(0.85)
+        view.tintColor = .label
         view.activeTintColor = .label
         return view
     }
@@ -215,21 +281,23 @@ private struct Scrubber: View {
     /// The track length when the drag began, so the bar does not rescale under the finger.
     @State private var dragLength: Double?
     @GestureState private var dragging = false
+    /// Tall enough for the quality menu, which the page lays over the middle of the times.
+    static let timesHeight: CGFloat = 44
 
     var body: some View {
         let length = dragLength ?? max(player.duration, 1)
         let shown = min(max(scrub ?? player.position, 0), length)
         let locked = Live.shared.playbackLocked
-        VStack(spacing: 4) {
+        VStack(spacing: 0) {
             GeometryReader { geo in
                 let width = max(geo.size.width, 1)
                 let x = CGFloat(shown / length) * width
-                let knob: CGFloat = dragging ? 20 : 12
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.2)).frame(height: 4)
-                    Capsule().fill(Color.primary).frame(width: x, height: 4)
-                    Circle().fill(Color.primary).frame(width: knob, height: knob).offset(x: x - knob / 2)
+                    Rectangle().fill(Color.primary.opacity(0.2))
+                    Rectangle().fill(Color.primary.opacity(dragging ? 1 : 0.85)).frame(width: x)
                 }
+                .frame(height: dragging ? 13 : 7)
+                .clipShape(.capsule)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(.rect)
                 .gesture(
@@ -263,7 +331,10 @@ private struct Scrubber: View {
                 Spacer()
                 Text("-" + Fmt.time(max(0, player.duration - shown)))
             }
-            .font(.caption.monospacedDigit()).foregroundStyle(Color.primary.opacity(0.6))
+            .font(.caption.monospacedDigit()).foregroundStyle(Color.primary.opacity(0.7))
+            .frame(height: Self.timesHeight)
+            // The row is taller than its text: pull it up to the bar.
+            .padding(.top, -10)
         }
         // Also runs when the drag is cancelled, where `onEnded` does not.
         .onChange(of: dragging) { _, now in if !now { release() } }
@@ -280,10 +351,7 @@ private struct Scrubber: View {
         seek(to: s)
     }
 
-    private func seek(to secs: Double) {
-        // Guests with control ask the host to seek everyone.
-        if !Live.shared.userSeek(secs) { player.seek(to: secs) }
-    }
+    private func seek(to secs: Double) { Live.shared.seekPlayback(to: secs) }
 }
 
 private struct QueuePage: View {
