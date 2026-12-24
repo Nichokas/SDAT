@@ -589,13 +589,7 @@ struct ArtistView: View {
         let pic = [a?.pictureUrl, ArtistCache.hints[id]?.picture].compactMap { $0 }.first { !$0.isEmpty }
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                VStack(spacing: 10) {
-                    Cover(url: pic, size: 180, circle: true)
-                    if name.isEmpty { Skeleton(width: 160, height: 28) } else { Text(name).font(.title.bold()).multilineTextAlignment(.center) }
-                    FollowButton(artistId: id)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
+                ArtistHeader(id: id, name: name, picture: pic)
 
                 if let error, overview == nil {
                     ErrorBanner(text: error).padding(16)
@@ -647,6 +641,8 @@ struct ArtistView: View {
                 }
             }
         }
+        // The photo runs up behind the bar; without one the header starts below it.
+        .ignoresSafeArea(edges: pic == nil ? [] : .top)
         .scrollEdgeEffectStyle(.soft, for: .all)
         .background { CoverBackdrop(url: pic).ignoresSafeArea() }
         .task { await load() }
@@ -684,6 +680,52 @@ struct ArtistView: View {
             canShowMore = !pager.isDone()
         } catch {
             Chrome.shared.flash(friendlyMessage(error))
+        }
+    }
+}
+
+/// The artist's photo from edge to edge, fading into the page under the name. It stretches when pulled down.
+private struct ArtistHeader: View {
+    let id: String
+    let name: String
+    let picture: String?
+
+    var body: some View {
+        if let picture {
+            Color.clear
+                .aspectRatio(0.92, contentMode: .fit)
+                .overlay { CachedImage(url: picture, kind: .artist) }
+                .clipped()
+                .mask {
+                    LinearGradient(stops: [.init(color: .black, location: 0.5), .init(color: .black.opacity(0.35), location: 0.8), .init(color: .clear, location: 1)],
+                                   startPoint: .top, endPoint: .bottom)
+                }
+                .visualEffect { photo, g in
+                    let pulled = max(g.frame(in: .scrollView).minY, 0)
+                    return photo.scaleEffect(1 + pulled / max(g.size.height, 1), anchor: .bottom)
+                }
+                .accessibilityHidden(true)
+                .overlay(alignment: .bottom) {
+                    HStack(alignment: .bottom, spacing: 12) {
+                        title.frame(maxWidth: .infinity, alignment: .leading)
+                        FollowButton(artistId: id)
+                    }
+                    .padding(.horizontal, 16)
+                }
+        } else {
+            VStack(spacing: 10) {
+                Cover(url: nil, size: 180, circle: true)
+                title.multilineTextAlignment(.center)
+                FollowButton(artistId: id)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+        }
+    }
+
+    @ViewBuilder private var title: some View {
+        if name.isEmpty { Skeleton(width: 160, height: 28) } else {
+            Text(name).font(.largeTitle.bold()).lineLimit(2).minimumScaleFactor(0.7)
         }
     }
 }
