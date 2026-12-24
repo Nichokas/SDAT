@@ -14,8 +14,8 @@ android {
         applicationId = "com.nichokas.sdat"
         minSdk = 33
         targetSdk = 37
-        versionCode = 26
-        versionName = "4.6.0"
+        versionCode = 27
+        versionName = "4.7.0"
     }
     // One APK per ABI (the only two the Rust core is built for): a phone installs just its own copy of the core.
     splits {
