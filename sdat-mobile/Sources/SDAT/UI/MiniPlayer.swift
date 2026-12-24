@@ -44,7 +44,7 @@ struct MiniPlayer: View {
 
     private var circleContent: some View {
                 // Tap: open the full player. Hold (MiniFan.hold): the fan of playback controls.
-                PlayRing(size: 62, active: style != .wide && Morph.outAlpha(p) > 0)
+                CoverRing(active: style != .wide && Morph.outAlpha(p) > 0)
                     .frame(width: 62)
                     .frame(maxHeight: .infinity)
                     // Generous hit area: 12 pt beyond the visible circle.
@@ -202,6 +202,26 @@ private struct FanOut: ViewModifier {
     }
 }
 
+/// The playing cover inside the progress ring; anything but playing shows over it.
+private struct CoverRing: View {
+    let active: Bool
+    @Environment(Player.self) private var player
+
+    var body: some View {
+        Cover(url: player.current?.album?.coverUrl, size: 44, radius: 22)
+            .overlay {
+                Image(systemName: "play.fill").font(.system(size: 18)).foregroundStyle(.white)
+                    .frame(width: 44, height: 44).background(.black.opacity(0.45), in: .circle)
+                    .opacity(player.isPlaying || player.waiting ? 0 : 1)
+                    .animation(.smooth(duration: 0.25), value: player.isPlaying)
+            }
+            .padding(4.5)
+            .overlay { ProgressRing(progress: player.waiting ? 0 : player.progress, spinning: player.waiting && active) }
+            .frame(width: 62, height: 62)
+            .contentShape(.circle)
+    }
+}
+
 /// Play/pause glyph inside the progress ring. Its own view so the 4 Hz position ticks
 /// re-render only the ring, not the whole miniplayer.
 private struct PlayRing: View {
@@ -210,7 +230,7 @@ private struct PlayRing: View {
     @Environment(Player.self) private var player
 
     var body: some View {
-        // Loading: no spinner; the dashed ring itself spins instead.
+        // Loading: no spinner; the ring itself spins instead.
         // Always mounted; hidden (not removed) while loading so nothing is re-inserted.
         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
             .font(.system(size: size * 0.32))
@@ -222,7 +242,7 @@ private struct PlayRing: View {
     }
 }
 
-/// Blue arc from 12 o'clock clockwise; the rest of the circle dashed white at 40%.
+/// Blue arc from 12 o'clock clockwise over a faint track; a quarter of it runs around while `spinning`.
 struct ProgressRing: View {
     let progress: Double
     var spinning = false
@@ -230,34 +250,15 @@ struct ProgressRing: View {
     var color: Color = .blue
 
     var body: some View {
-        GeometryReader { g in
-            // Dash period fitted so the circle holds a whole number of dashes starting at
-            // 12 o'clock (the path start), so the pattern never shifts as progress moves
-            let d = min(g.size.width, g.size.height)
-            let circ = Double.pi * Double(max(d, 1))
-            let n = max(Int((circ / 5.5).rounded()), 8)
-            let period = circ / Double(n)
-            // Gray dashed ring is static (pattern starts at 12 o'clock, the path start) and
-            // independent of progress. Over it, a SOLID blue arc grows continuously from that
-            // same start point (butt cap = flush with the first dash); 4 Hz ticks are
-            // interpolated linearly. Hidden at 0% and while loading (ring spins instead).
-            let q = spinning ? 0 : min(max(progress, 0), 1)
-            ZStack {
-                Circle().stroke(.white.opacity(0.4),
-                                style: StrokeStyle(lineWidth: lineWidth * 0.8, lineCap: .butt,
-                                                   dash: [period * 2.5 / 5.5, period * 3 / 5.5]))
-                    // Dashes are removed under the played part (pattern itself never moves),
-                    // so nothing can show through or over the blue arc.
-                    .mask { Circle().trim(from: q, to: 1).stroke(lineWidth: lineWidth * 3) }
-                    .zIndex(0)
-                Circle().trim(from: 0, to: q)
-                    .stroke(color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .butt))
-                    .opacity(q > 0 ? 1 : 0)
-                    .zIndex(1)
-            }
-            .frame(width: d, height: d)
-            .animation(.linear(duration: 0.25), value: q)
+        // 4 Hz ticks are interpolated linearly.
+        let q = spinning ? 0.25 : min(max(progress, 0), 1)
+        ZStack {
+            Circle().stroke(Color.primary.opacity(0.18), lineWidth: lineWidth)
+            Circle().trim(from: 0, to: q)
+                .stroke(color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .opacity(q > 0 ? 1 : 0)
         }
+        .animation(.linear(duration: 0.25), value: q)
         .rotationEffect(.degrees(-90))
         // Time-derived rotation (1 turn/s) while loading: no repeating animation that could
         // get stuck; when loading ends the TimelineView is gone and the ring is at 12 o'clock.
