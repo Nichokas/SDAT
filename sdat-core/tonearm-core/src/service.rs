@@ -145,14 +145,18 @@ pub struct Lyrics {
 
 pub fn get_lyrics(id: &str) -> Result<Option<Lyrics>> {
     let t = api::track(id, &["lyrics"])?;
-    if let Some(l) = t.included.plain_lyrics(&t.data.relationships.lyrics.data).first() {
-        if !l.attributes.lrc_text.is_empty() {
-            return Ok(Some(Lyrics { text: l.attributes.lrc_text.clone(), synced: true }));
-        } else if !l.attributes.text.is_empty() {
-            return Ok(Some(Lyrics { text: l.attributes.text.clone(), synced: false }));
-        }
+    Ok(t.included.plain_lyrics(&t.data.relationships.lyrics.data).first().and_then(|l| lyrics_from_openapi(&l.attributes)))
+}
+
+/// The plain text also stands in for LRC text without a single timed line.
+fn lyrics_from_openapi(l: &openapi::LyricsAttributes) -> Option<Lyrics> {
+    if !crate::lyrics::parse_lrc(&l.lrc_text).is_empty() {
+        Some(Lyrics { text: l.lrc_text.clone(), synced: true })
+    } else if !l.text.trim().is_empty() {
+        Some(Lyrics { text: l.text.trim().to_owned(), synced: false })
+    } else {
+        None
     }
-    Ok(None)
 }
 
 /// HLS manifest for `request` (for `AVPlayer`; it cannot read DASH).
@@ -283,5 +287,17 @@ mod playlist_tests {
         let selected = tracks[2].playlist_item_id.as_deref();
         let remaining: Vec<_> = tracks.iter().filter(|track| track.playlist_item_id.as_deref() != selected).map(Track::id).collect();
         assert_eq!(remaining, ["A", "B", "C"]);
+    }
+
+    #[test]
+    fn lyrics_fall_back_to_plain_text() {
+        let lyrics = |lrc: &str, text: &str| {
+            super::lyrics_from_openapi(&crate::api::openapi::LyricsAttributes { lrc_text: lrc.into(), text: text.into(), ..Default::default() })
+        };
+        let found = |text: &str, synced| Some(super::Lyrics { text: text.into(), synced });
+        assert_eq!(lyrics("[00:01.00] One", "One"), found("[00:01.00] One", true));
+        assert_eq!(lyrics("One\nTwo", "One\nTwo\n"), found("One\nTwo", false));
+        assert_eq!(lyrics("", "One"), found("One", false));
+        assert_eq!(lyrics("[00:01.00]", " \n"), None);
     }
 }

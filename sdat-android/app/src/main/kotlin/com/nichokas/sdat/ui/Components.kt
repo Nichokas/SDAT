@@ -133,9 +133,8 @@ object CoverUrl {
 
 /** Square cover sized for its frame. */
 @Composable
-fun Cover(url: String?, size: Dp, modifier: Modifier = Modifier, radius: Dp = 8.dp, circle: Boolean = false, video: String? = null) {
+fun Cover(url: String?, size: Dp, modifier: Modifier = Modifier, radius: Dp = 8.dp, circle: Boolean = false, video: String? = null, kind: CoverUrl.Kind = if (circle) CoverUrl.Kind.Artist else CoverUrl.Kind.Album) {
     val px = with(LocalDensity.current) { size.roundToPx() }
-    val kind = if (circle) CoverUrl.Kind.Artist else CoverUrl.Kind.Album
     Box(
         modifier.size(size).clip(if (circle) CircleShape else RoundedCornerShape(radius)).background(SdatTheme.colors.fill),
         contentAlignment = Alignment.Center,
@@ -231,10 +230,9 @@ fun TrackRow(track: Track, modifier: Modifier = Modifier, showCover: Boolean = t
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val secondary = if (isCurrent) colors.accent.copy(alpha = 0.8f) else colors.secondaryContent
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (track.explicit) SdatIcon("e.square.fill", "Explicit", size = 12.dp, tint = secondary)
-                Text(track.artistLine, style = SdatType.subheadline, color = secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (track.explicit) SdatIcon("e.square.fill", "Explicit", size = 12.dp, tint = colors.secondaryContent)
+                Text(track.artistLine, style = SdatType.subheadline, color = colors.secondaryContent, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         DownloadBadge(track.id)
@@ -244,6 +242,12 @@ fun TrackRow(track: Track, modifier: Modifier = Modifier, showCover: Boolean = t
             color = colors.secondaryContent,
         )
     }
+}
+
+/** Opens [route] on the page under the player. */
+internal fun leavePlayerFor(route: Route) {
+    Chrome.showPlayer = false
+    Chrome.push(route)
 }
 
 /** Long-press menu items shared by every track row. */
@@ -297,10 +301,10 @@ fun trackMenuItems(
             }
         }))
         track.album?.let { a ->
-            add(MenuAction("Go to Album", "square.stack", onClick = { Chrome.showPlayer = false; Chrome.push(Route.Album(a.id)) }))
+            add(MenuAction("Go to Album", "square.stack", onClick = { leavePlayerFor(Route.Album(a.id)) }))
         }
         track.artists.firstOrNull()?.let { ar ->
-            add(MenuAction("Go to Artist", "music.microphone", onClick = { Chrome.showPlayer = false; Chrome.push(Route.Artist(ar.id)) }))
+            add(MenuAction("Go to Artist", "music.microphone", onClick = { leavePlayerFor(Route.Artist(ar.id)) }))
         }
     }
 }
@@ -374,7 +378,7 @@ fun DetailSkeleton(round: Boolean = false) {
         verticalArrangement = Arrangement.spacedBy(14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Skeleton(Modifier.padding(top = 20.dp), width = 250.dp, height = 250.dp, radius = if (round) 125.dp else 14.dp)
+        Skeleton(Modifier.padding(top = 8.dp), width = 260.dp, height = 260.dp, radius = if (round) 130.dp else 24.dp)
         Skeleton(width = 200.dp, height = 22.dp)
         Skeleton(width = 130.dp, height = 14.dp)
         Row(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {

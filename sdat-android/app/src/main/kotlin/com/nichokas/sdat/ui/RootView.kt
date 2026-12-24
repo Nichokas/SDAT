@@ -87,45 +87,53 @@ fun RootView(session: Session, playback: Playback, prefs: Preferences, secrets: 
         if (session.signedIn) statsUser(secrets.lastFmUser)?.let { Stats.period(it).load() }
     }
     Box(Modifier.fillMaxSize().background(colors.frame)) {
-        Column(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(1f)) {
-                // As on iOS, Discover's header has Shuffle where the other tabs show download progress.
-                val rootActions: @Composable RowScope.() -> Unit = {
-                    if (nav.tab == AppTab.Discover) ShuffleButton(mixes.isNotEmpty(), { playback.playInfinite(mixes) })
-                    else if (Downloads.queue.isActive) DownloadStatusButton()
-                    ProfileButton(session, { Chrome.push(Route.Settings) })
+        PageOverBar(
+            top = nav.topPage,
+            // Settings hides the bar.
+            fades = !nav.inSettings,
+            bar = {
+                Column {
+                    // Below the page rather than over it, so neither hides a list's last rows.
+                    if (!nav.inSettings) SpotifyImportPill()
+                    if (!nav.inSettings) HandoffBanner(Modifier.fillMaxWidth().background(SdatTheme.colors.sheet))
+                    // Settings hides the bar; the sheet still runs under the gesture area.
+                    if (nav.inSettings) Box(Modifier.fillMaxWidth().background(SdatTheme.colors.sheet).navigationBarsPadding())
+                    else BottomBar(playback, nav)
                 }
-                // Each tab keeps its pages' saved state (scroll positions) while another tab is shown.
-                stacks.SaveableStateProvider(nav.tab.name) {
-                    CompositionLocalProvider(LocalRootActions provides rootActions) {
-                        TabStack(nav.tab, nav.stack) { route ->
-                            when (route) {
-                                null -> TabRoot(nav.tab, session, playback, prefs, secrets)
-                                Route.Settings -> SettingsView(session, prefs, secrets, crashReporting, playback::setStreamingQuality, playback::setDolbyAtmos, playback::setPreloadNext, playback::setAutoplay, playback::setVolumeNormalization, playback.bitPerfect, playback::setBitPerfect, onBack = Chrome::pop)
-                                Route.Diagnostics -> DiagnosticsView(crashReporting, onBack = Chrome::pop)
-                                Route.Country -> CountryView(onBack = Chrome::pop)
-                                is Route.Explore -> ExploreView(route.path, route.title)
-                                is Route.Album -> AlbumView(route.id)
-                                is Route.Playlist -> PlaylistView(route.id)
-                                is Route.Artist -> ArtistView(route.id)
-                                Route.CollectionTracks -> CollectionTracksView(prefs)
-                                Route.CollectionAlbums -> CollectionAlbumsView(prefs)
-                                Route.CollectionArtists -> CollectionArtistsView(prefs)
-                                Route.CollectionPlaylists -> CollectionPlaylistsView(prefs)
-                                Route.Downloads -> DownloadsView()
-                                Route.Leaderboard -> LeaderboardView(secrets)
-                            }
+            },
+        ) {
+            // As on iOS, Discover's header has Shuffle where the other tabs show download progress.
+            val rootActions: @Composable RowScope.() -> Unit = {
+                if (nav.tab == AppTab.Discover) ShuffleButton(mixes.isNotEmpty(), { playback.playInfinite(mixes) })
+                else if (Downloads.queue.isActive) DownloadStatusButton()
+                ProfileButton(session, { Chrome.push(Route.Settings) })
+            }
+            // Each tab keeps its pages' saved state (scroll positions) while another tab is shown.
+            stacks.SaveableStateProvider(nav.tab.name) {
+                CompositionLocalProvider(LocalRootActions provides rootActions) {
+                    TabStack(nav.tab, nav.stack) { route ->
+                        when (route) {
+                            null -> TabRoot(nav.tab, session, playback, prefs, secrets)
+                            Route.Settings -> SettingsView(session, prefs, secrets, crashReporting, playback::setStreamingQuality, playback::setDolbyAtmos, playback::setPreloadNext, playback::setAutoplay, playback::setVolumeNormalization, playback.bitPerfect, playback::setBitPerfect, onBack = Chrome::pop)
+                            Route.Diagnostics -> DiagnosticsView(crashReporting, onBack = Chrome::pop)
+                            Route.Country -> CountryView(onBack = Chrome::pop)
+                            is Route.Explore -> ExploreView(route.path, route.title)
+                            is Route.Album -> AlbumView(route.id)
+                            is Route.Playlist -> PlaylistView(route.id)
+                            is Route.Artist -> ArtistView(route.id)
+                            Route.CollectionTracks -> CollectionTracksView(prefs)
+                            Route.CollectionAlbums -> CollectionAlbumsView(prefs)
+                            Route.CollectionArtists -> CollectionArtistsView(prefs)
+                            Route.CollectionPlaylists -> CollectionPlaylistsView(prefs)
+                            Route.Downloads -> DownloadsView()
+                            Route.Leaderboard -> LeaderboardView(secrets)
                         }
                     }
                 }
             }
-            // Below the page rather than over it, so neither hides a list's last rows.
-            if (!nav.inSettings) SpotifyImportPill()
-            if (!nav.inSettings) HandoffBanner(Modifier.fillMaxWidth().background(colors.sheet))
-            // Settings hides the bar; the sheet still runs under the gesture area.
-            if (nav.inSettings) Box(Modifier.fillMaxWidth().background(colors.sheet).navigationBarsPadding())
-            else BottomBar(playback, nav)
         }
+        // Outside the bar, whose colours can be a page's.
+        if (!nav.inSettings && Chrome.showPlayer && playback.track != null) PlayerSheet(playback) { Chrome.showPlayer = false }
         OfflinePill(prefs, secrets, Modifier.align(Alignment.CenterStart))
         if (!nav.inSettings) MiniFanOverlay(playback)
         // After the bottom chrome, so the picker opens over the player sheet too.

@@ -298,10 +298,18 @@ struct DetailPage: View {
     var body: some View {
         List {
             VStack(spacing: 12) {
-                artwork.frame(maxWidth: 270).shadow(color: .black.opacity(0.5), radius: 24, y: 12)
-                Text(title).font(.title2.bold()).multilineTextAlignment(.center).padding(.top, 6)
+                artwork.frame(maxWidth: 280)
+                    .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Color.primary.opacity(0.1), lineWidth: 1) }
+                    .shadow(color: .black.opacity(0.35), radius: 24, y: 14)
+                Text(title).font(.title.bold()).multilineTextAlignment(.center).padding(.top, 8)
                 if let subtitleRoute {
-                    Button(subtitle) { Chrome.shared.push(subtitleRoute) }.buttonStyle(.plain).foregroundStyle(.blue)
+                    Button { Chrome.shared.push(subtitleRoute) } label: {
+                        HStack(spacing: 4) {
+                            Text(subtitle)
+                            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).opacity(0.6)
+                        }
+                    }
+                    .buttonStyle(.plain).foregroundStyle(Color.primary.opacity(0.75))
                 } else {
                     Text(subtitle).foregroundStyle(.secondary)
                 }
@@ -362,6 +370,7 @@ struct DetailPage: View {
     @ViewBuilder private var menu: some View {
         if let favourite {
             Button { toggleFav(favourite) } label: { Image(systemName: isFav ? "checkmark" : "plus") }
+                .tint(.primary)
         }
         Menu {
             Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
@@ -403,8 +412,8 @@ struct DetailPage: View {
     }
 }
 
-/// A halo of the cover's two main colours over the plain page ground, brightest behind the
-/// artwork and gone by the track list. It breathes and drifts with the track's tempo while
+/// A halo of the cover's two main colours over a deep (or, in light mode, pale) tone of the first,
+/// brightest behind the artwork. It breathes and drifts with the track's tempo while
 /// `animated` (still under Reduce Motion).
 struct CoverBackdrop: View {
     let url: String?
@@ -424,6 +433,9 @@ struct CoverBackdrop: View {
         ZStack {
             Color(.systemBackground)
             if let glow {
+                glow.primary.ground(light: light)
+                    .id(glow)
+                    .transition(.opacity)
                 GeometryReader { g in
                     let w = g.size.width
                     TimelineView(.animation(paused: !moving)) { ctx in
@@ -431,10 +443,10 @@ struct CoverBackdrop: View {
                         // One slow breath per 4-beat bar: TIDAL gives the tempo but not where the beats fall.
                         let breath = 0.5 - 0.5 * cos(b * .pi / 2)
                         ZStack {
-                            halo(glow.primary, opacity: (light ? 0.42 : 0.6) + 0.06 * breath,
+                            halo(glow.primary.halo(light: light), opacity: (light ? 0.42 : 0.6) + 0.06 * breath,
                                  at: UnitPoint(x: 0.2 + 0.08 * sin(b * 0.11), y: 0),
                                  radius: max(w * 0.86, g.size.height * 0.35) * (1 + 0.06 * breath))
-                            halo(glow.secondary, opacity: (light ? 0.45 : 0.5) + 0.06 * breath,
+                            halo(glow.secondary.halo(light: light), opacity: (light ? 0.45 : 0.5) + 0.06 * breath,
                                  at: UnitPoint(x: 1 - 0.08 * sin(b * 0.09), y: 0.18 + 0.03 * cos(b * 0.13)),
                                  radius: w * 0.65 * (1 + 0.06 * breath))
                         }
@@ -477,10 +489,29 @@ struct CoverBackdrop: View {
 /// The cover's two strongest hues. Pixels are averaged only within a 30° hue band: averaging
 /// the whole cover turns opposite colours (teal and coral) into mud.
 struct CoverGlow: Hashable, Sendable {
-    let primary: Color
-    let secondary: Color
+    struct Tone: Hashable {
+        var r, g, b: Double
 
-    /// Nil for a cover without colour (black and white), which leaves the plain ground.
+        private var brightest: Double { max(r, g, b) }
+
+        /// The same hue with its strongest channel at `level` and `saturation` as the ceiling.
+        private func at(_ level: Double, saturation: Double) -> Color {
+            guard brightest > 0 else { return Color(white: level) }
+            let own = 1 - min(r, g, b) / brightest
+            let k = own > saturation ? saturation / own : 1
+            func channel(_ c: Double) -> Double { level * (1 - (1 - c / brightest) * k) }
+            return Color(red: channel(r), green: channel(g), blue: channel(b))
+        }
+
+        /// Capped in dark mode, so white text stays legible over a yellow or white cover's halo.
+        func halo(light: Bool) -> Color { light ? Color(red: r, green: g, blue: b) : at(min(brightest, 0.6), saturation: 1) }
+        /// The page behind the halo.
+        func ground(light: Bool) -> Color { light ? at(0.96, saturation: 0.16) : at(0.22, saturation: 0.62) }
+    }
+
+    let primary: Tone
+    let secondary: Tone
+
     init?(_ image: UIImage) {
         guard let cg = image.cgImage else { return nil }
         let side = 32
@@ -495,32 +526,49 @@ struct CoverGlow: Hashable, Sendable {
         }
         guard drawn else { return nil }
 
-        var bands = [(weight: Double, r: Double, g: Double, b: Double)](repeating: (0, 0, 0, 0), count: 12)
+        var mean = Tone(r: 0, g: 0, b: 0)
+        var bands = [(area: Double, weight: Double, r: Double, g: Double, b: Double)](repeating: (0, 0, 0, 0, 0), count: 12)
         for i in stride(from: 0, to: px.count, by: 4) {
             let r = Double(px[i]) / 255, g = Double(px[i + 1]) / 255, b = Double(px[i + 2]) / 255
+            mean.r += r; mean.g += g; mean.b += b
             let hi = max(r, g, b), chroma = hi - min(r, g, b)
             // Greys, whites and blacks carry no hue to glow with.
             guard chroma > 0.15 else { continue }
             var hue = hi == r ? (g - b) / chroma : hi == g ? (b - r) / chroma + 2 : (r - g) / chroma + 4
             if hue < 0 { hue += 6 }
             let band = Int(hue * 2) % 12
-            // Weighted by chroma, so vivid areas outrank washed-out ones of the same size.
+            // Averaged by chroma, so the tone comes from the band's vivid pixels.
+            bands[band].area += 1
             bands[band].weight += chroma
             bands[band].r += r * chroma
             bands[band].g += g * chroma
             bands[band].b += b * chroma
         }
 
-        let ranked = bands.indices.filter { bands[$0].weight > 0 }.sorted { bands[$0].weight > bands[$1].weight }
-        guard let first = ranked.first else { return nil }
+        // Ranked by area, not vividness, so a small bright sun does not colour a purple cover's page.
+        // Half of each neighbour counts too: a gradient spreads one colour over several bands.
+        let score = bands.indices.map { i in
+            let area = bands[i].area + 0.5 * (bands[(i + 11) % 12].area + bands[(i + 1) % 12].area)
+            // Orange and yellow turn into brown on a dark page, so they lead only where little else is.
+            return i == 1 || i == 2 ? area / 2 : area
+        }
+        let ranked = bands.indices.filter { bands[$0].area > 0 }.sorted { score[$0] > score[$1] }
+        guard let first = ranked.first else {
+            // A nearly black, white or grey cover: its average, lifted so that it still lights the page.
+            let hi = max(mean.r, mean.g, mean.b, 0.001)
+            func lifted(_ level: Double) -> Tone { Tone(r: mean.r / hi * level, g: mean.g / hi * level, b: mean.b / hi * level) }
+            primary = lifted(0.42)
+            secondary = lifted(0.3)
+            return
+        }
         let apart = { (a: Int) in min(abs(a - first), 12 - abs(a - first)) >= 2 }
         let second = ranked.first(where: apart) ?? ranked.dropFirst().first ?? first
-        func color(_ i: Int) -> Color {
+        func tone(_ i: Int) -> Tone {
             let x = bands[i]
-            return Color(red: x.r / x.weight, green: x.g / x.weight, blue: x.b / x.weight)
+            return Tone(r: x.r / x.weight, g: x.g / x.weight, b: x.b / x.weight)
         }
-        primary = color(first)
-        secondary = color(second)
+        primary = tone(first)
+        secondary = tone(second)
     }
 }
 
@@ -550,13 +598,7 @@ struct ArtistView: View {
         let pic = [a?.pictureUrl, ArtistCache.hints[id]?.picture].compactMap { $0 }.first { !$0.isEmpty }
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                VStack(spacing: 10) {
-                    Cover(url: pic, size: 180, circle: true)
-                    if name.isEmpty { Skeleton(width: 160, height: 28) } else { Text(name).font(.title.bold()).multilineTextAlignment(.center) }
-                    FollowButton(artistId: id)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
+                ArtistHeader(id: id, name: name, picture: pic)
 
                 if let error, overview == nil {
                     ErrorBanner(text: error).padding(16)
@@ -608,6 +650,8 @@ struct ArtistView: View {
                 }
             }
         }
+        // The photo runs up behind the bar; without one the header starts below it.
+        .ignoresSafeArea(edges: pic == nil ? [] : .top)
         .scrollEdgeEffectStyle(.soft, for: .all)
         .background { CoverBackdrop(url: pic).ignoresSafeArea() }
         .task { await load() }
@@ -649,6 +693,52 @@ struct ArtistView: View {
     }
 }
 
+/// The artist's photo from edge to edge, fading into the page under the name. It stretches when pulled down.
+private struct ArtistHeader: View {
+    let id: String
+    let name: String
+    let picture: String?
+
+    var body: some View {
+        if let picture {
+            Color.clear
+                .aspectRatio(0.92, contentMode: .fit)
+                .overlay { CachedImage(url: picture, kind: .artist) }
+                .clipped()
+                .mask {
+                    LinearGradient(stops: [.init(color: .black, location: 0.5), .init(color: .black.opacity(0.35), location: 0.8), .init(color: .clear, location: 1)],
+                                   startPoint: .top, endPoint: .bottom)
+                }
+                .visualEffect { photo, g in
+                    let pulled = max(g.frame(in: .scrollView).minY, 0)
+                    return photo.scaleEffect(1 + pulled / max(g.size.height, 1), anchor: .bottom)
+                }
+                .accessibilityHidden(true)
+                .overlay(alignment: .bottom) {
+                    HStack(alignment: .bottom, spacing: 12) {
+                        title.frame(maxWidth: .infinity, alignment: .leading)
+                        FollowButton(artistId: id)
+                    }
+                    .padding(.horizontal, 16)
+                }
+        } else {
+            VStack(spacing: 10) {
+                Cover(url: nil, size: 180, circle: true)
+                title.multilineTextAlignment(.center)
+                FollowButton(artistId: id)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+        }
+    }
+
+    @ViewBuilder private var title: some View {
+        if name.isEmpty { Skeleton(width: 160, height: 28) } else {
+            Text(name).font(.largeTitle.bold()).lineLimit(2).minimumScaleFactor(0.7)
+        }
+    }
+}
+
 /// Follow / Following: optimistic, persisted with setFavourite(.artist), reverts on error.
 struct FollowButton: View {
     let artistId: String
@@ -661,7 +751,7 @@ struct FollowButton: View {
                 Button(action: toggle) { Label("Following", systemImage: "checkmark").font(.subheadline.weight(.semibold)).padding(.horizontal, 6) }
                     .buttonStyle(.glassProminent)
             } else {
-                Button(action: toggle) { Label("Follow", systemImage: "plus").font(.subheadline.weight(.semibold)).padding(.horizontal, 6) }
+                Button(action: toggle) { Label("Follow", systemImage: "plus").font(.subheadline.weight(.semibold)).foregroundStyle(Color.primary).padding(.horizontal, 6) }
                     .buttonStyle(.glass)
             }
         }

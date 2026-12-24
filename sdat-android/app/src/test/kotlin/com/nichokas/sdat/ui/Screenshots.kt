@@ -21,9 +21,16 @@ import org.robolectric.annotation.GraphicsMode
 abstract class Screenshots {
     @get:Rule val compose = createComposeRule()
 
-    fun snap(name: String, content: @Composable () -> Unit) {
+    /** [act] runs once [content] shows, such as a tap before the picture. */
+    fun snap(name: String, act: () -> Unit = {}, content: @Composable () -> Unit) {
         compose.setContent(content)
         compose.waitForIdle()
+        act()
+        // Covers and the colours read from them come from other threads.
+        repeat(10) {
+            compose.waitForIdle()
+            Thread.sleep(20)
+        }
         val dir = File("build/screenshots").apply { mkdirs() }
         File(dir, "$name.png").outputStream().use {
             compose.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it)

@@ -17,6 +17,7 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.nichokas.sdat.ui.kit.SdatTheme
 import com.nichokas.sdat.ui.kit.SheetPage
@@ -24,7 +25,7 @@ import com.nichokas.sdat.ui.kit.SheetPage
 /**
  * A list on the page's sheet. [onBack] shows a back button; pass `Chrome::pop` on pushed pages.
  * [pinnedContent] stays above the list while it scrolls; [onRefresh] turns on pull to refresh. [overlay] goes over
- * the list, from its top.
+ * the list, from its top. [topPadding] is above the first row, 0 for a picture that reaches the sheet's edge.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -38,6 +39,7 @@ fun SdatPage(
     isRefreshing: Boolean = false,
     onRefresh: (() -> Unit)? = null,
     listModifier: Modifier = Modifier,
+    topPadding: Dp = 8.dp,
     overlay: (@Composable () -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
@@ -55,7 +57,7 @@ fun SdatPage(
                     LazyColumn(
                         Modifier.fillMaxSize().then(listModifier),
                         state = listState,
-                        contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
+                        contentPadding = PaddingValues(top = topPadding, bottom = BarFade),
                         content = content,
                     )
                     overlay?.invoke()

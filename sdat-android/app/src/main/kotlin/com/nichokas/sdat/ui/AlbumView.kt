@@ -73,7 +73,7 @@ private suspend fun <T : Any> loadWithin(ms: Long, op: suspend () -> T): PageLoa
 private fun <T : Any> LoadedPage(state: PageLoad<T>, onRetry: () -> Unit, ready: @Composable (T) -> Unit) = when (state) {
     is PageLoad.Ready -> ready(state.value)
     is PageLoad.Failed -> SdatPage("", onBack = Chrome::pop) { item { LoadFailed(state.message, onRetry) } }
-    PageLoad.Loading -> SdatPage("", onBack = Chrome::pop) { item { DetailSkeleton() } }
+    PageLoad.Loading -> DetailLoading()
 }
 
 @Composable

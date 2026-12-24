@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tonearm_core::discover::{self, InfiniteShuffle};
 use tonearm_core::model::{self, Normalization, ReplayGainMode};
-use tonearm_core::service;
+use tonearm_core::{lyrics, service};
 
 use crate::convert::tracks;
 use crate::{FfiError, Mix, Quality, StreamRequest, Track, TrackPager, run};
@@ -69,16 +69,29 @@ pub async fn stream(track_id: String, request: StreamRequest) -> Result<Stream, 
     Ok(Stream { url: m.url, quality: m.quality.into(), formats: m.formats, track_gain: gain(m.track_normalization), album_gain: gain(m.album_normalization) })
 }
 
+/// A line and when it starts. Empty text is an instrumental break.
 #[derive(Debug, Clone, uniffi::Record)]
-pub struct Lyrics {
+pub struct LyricLine {
+    pub start_secs: f64,
     pub text: String,
-    /// `text` is LRC (`[mm:ss.xx] line`).
-    pub synced: bool,
 }
 
+#[derive(Debug, Clone, uniffi::Enum)]
+pub enum Lyrics {
+    /// In playing order, never empty.
+    Synced { lines: Vec<LyricLine> },
+    Plain { text: String },
+}
+
+/// `None` if TIDAL has no lyrics for the track.
 #[uniffi::export]
 pub async fn lyrics(track_id: String) -> Result<Option<Lyrics>, FfiError> {
-    Ok(run(move || service::get_lyrics(&track_id)).await?.map(|l| Lyrics { text: l.text, synced: l.synced }))
+    let Some(l) = run(move || service::get_lyrics(&track_id)).await? else { return Ok(None) };
+    if !l.synced {
+        return Ok(Some(Lyrics::Plain { text: l.text }));
+    }
+    let lines: Vec<_> = lyrics::parse_lrc(&l.text).into_iter().map(|l| LyricLine { start_secs: l.start_secs, text: l.text }).collect();
+    Ok((!lines.is_empty()).then_some(Lyrics::Synced { lines }))
 }
 
 /// Radio (mix) of a track, `None` if TIDAL has none.

@@ -12,13 +12,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -37,6 +38,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
@@ -44,7 +48,10 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -59,8 +66,9 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import uniffi.tonearm_ffi.Track
 
+/** What plays next. The playing track is not in it: the player's title row under the pane is that. */
 @Composable
-internal fun QueuePage(playback: Playback) {
+internal fun QueuePane(playback: Playback, modifier: Modifier = Modifier) {
     val guest = Live.isGuest
     val user = rememberQueueRows("user", playback.userQueueSlice, playback)
     val upcoming = rememberQueueRows("base", playback.upcomingQueueSlice, playback)
@@ -77,28 +85,30 @@ internal fun QueuePage(playback: Playback) {
         }
     }
     val listState = rememberLazyListState()
-    val listPadding = PaddingValues(start = 20.dp, end = 12.dp, bottom = 24.dp)
+    val listPadding = PaddingValues(start = 24.dp, end = 10.dp, bottom = 24.dp)
     val direction = LocalLayoutDirection.current
     val reorder = remember(listState) { ReorderState(listState) }
-    Column(Modifier.fillMaxSize()) {
-        Box(Modifier.padding(start = 20.dp, end = 12.dp)) { QueueHeader(playback) }
-        Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+    val sheet = SdatTheme.colors.sheet
+    Column(modifier) {
+        QueueHeader(playback, Modifier.padding(horizontal = 24.dp))
+        Box(
+            Modifier.weight(1f).fillMaxWidth().clipToBounds().drawWithContent {
+                drawContent()
+                // Rows fade into the sheet instead of ending in a hard line above the title.
+                val fade = 28.dp.toPx()
+                drawRect(Brush.verticalGradient(listOf(sheet.copy(alpha = 0f), sheet), size.height - fade, size.height), Offset(0f, size.height - fade))
+            },
+        ) {
             LazyColumn(
                 Modifier.fillMaxSize().reorder(reorder, sections, listPadding.calculateEndPadding(direction), direction),
                 state = listState,
                 contentPadding = listPadding,
             ) {
-                playback.track?.let { t ->
-                    header("Now Playing")
-                    item(key = "now") {
-                        TrackRow(t, Modifier.fillMaxWidth().background(SdatTheme.colors.sheet).padding(horizontal = 8.dp, vertical = 6.dp))
-                    }
-                }
                 if (guest) {
                     // Guests follow the host's queue; the header opens the session sheet.
                     item(key = "live header") {
                         Row(
-                            Modifier.padding(top = 20.dp, bottom = 4.dp).clickable(role = Role.Button) { Live.showSheet = true },
+                            Modifier.padding(vertical = 4.dp).clickable(role = Role.Button) { Live.showSheet = true },
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -118,11 +128,17 @@ internal fun QueuePage(playback: Playback) {
                     }
                     return@LazyColumn
                 }
-                if (user.slice.tracks.isNotEmpty()) {
-                    header("Next in Queue")
+                val added = user.slice.tracks.isNotEmpty()
+                val more = upcoming.slice.tracks.isNotEmpty()
+                if (added) {
+                    header("Next in Queue", Modifier.padding(top = 4.dp, bottom = 4.dp))
                     queueRows(user.reorder, reorder, playback::jumpToUser) { playback.removeQueueTrack(user.slice, it) }
+                    // On its own the rest needs no name: the player's header already says where it plays from.
+                    if (more) header(playback.source?.let { "Playing from $it" } ?: "Up Next", Modifier.padding(top = 20.dp, bottom = 4.dp))
                 }
-                header(playback.source?.let { "Playing from $it" } ?: "Up Next")
+                if (!added && !more) {
+                    item(key = "empty") { Text("Nothing up next", Modifier.padding(vertical = 8.dp), style = SdatType.body, color = SdatTheme.colors.secondaryContent) }
+                }
                 queueRows(upcoming.reorder, reorder, playback::jumpToUpNext) { playback.removeQueueTrack(upcoming.slice, it) }
             }
             ReorderOverlay(
@@ -146,26 +162,26 @@ private fun rememberQueueRows(section: String, slice: QueueSlice<Track>, playbac
 }
 
 @Composable
-private fun QueueHeader(playback: Playback) {
-    val colors = SdatTheme.colors
-    Box(Modifier.fillMaxWidth().heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
-        LiveButton(20.dp, if (Live.active) colors.accent else colors.tertiaryContent, Modifier.align(Alignment.CenterStart))
-        Text("Queue", style = SdatType.headline, color = colors.content)
-        Row(Modifier.align(Alignment.CenterEnd)) {
-            IconTap("shuffle", if (playback.shuffle) "Shuffle: On" else "Shuffle: Off", 20.dp, tint = if (playback.shuffle) colors.accent else colors.tertiaryContent) {
-                playback.setShuffle(!playback.shuffle)
-            }
-            val repeat = playback.repeat
-            IconTap(if (repeat == Repeat.One) "repeat.1" else "repeat", "Repeat: " + when (repeat) { Repeat.Off -> "Off"; Repeat.All -> "All"; Repeat.One -> "One" }, 20.dp, tint = if (repeat == Repeat.Off) colors.tertiaryContent else colors.accent) {
-                playback.cycleRepeat()
-            }
-        }
+private fun QueueHeader(playback: Playback, modifier: Modifier) {
+    Row(modifier.fillMaxWidth().heightIn(min = 44.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Queue", Modifier.weight(1f).semantics { heading() }, style = SdatType.title3, fontWeight = FontWeight.SemiBold)
+        val shuffle = playback.shuffle
+        IconTile("shuffle", "Shuffle", shuffle, Modifier.toggleable(shuffle, role = Role.Switch, onValueChange = playback::setShuffle))
+        val repeat = playback.repeat
+        IconTile(
+            if (repeat == Repeat.One) "repeat.1" else "repeat",
+            "Repeat",
+            repeat != Repeat.Off,
+            // A switch only says on or off, and on is two things here.
+            Modifier.semantics { stateDescription = when (repeat) { Repeat.Off -> "Off"; Repeat.All -> "All songs"; Repeat.One -> "One song" } }
+                .toggleable(repeat != Repeat.Off, role = Role.Switch) { playback.cycleRepeat() },
+        )
     }
 }
 
-private fun LazyListScope.header(title: String) {
+private fun LazyListScope.header(title: String, modifier: Modifier) {
     item(key = "header $title") {
-        Text(title, style = SdatType.headline, color = SdatTheme.colors.content, modifier = Modifier.padding(top = 20.dp, bottom = 4.dp))
+        Text(title, modifier, style = SdatType.subheadline, fontWeight = FontWeight.SemiBold, color = SdatTheme.colors.secondaryContent)
     }
 }
 
@@ -225,7 +241,7 @@ private fun LazyListScope.queueRows(
                             customActions = listOf(CustomAccessibilityAction(action) { remove(i) }) + rows.accessibilityActions(i)
                         },
                     ) { TrackRow(track, Modifier.padding(vertical = 6.dp)) }
-                    IconTap("minus.circle", action, 20.dp, tint = SdatTheme.colors.destructive) { remove(i) }
+                    IconTap("minus.circle", action, 20.dp, tint = SdatTheme.colors.tertiaryContent) { remove(i) }
                     if (rows.canMove(i)) ReorderHandle()
                 }
             }

@@ -132,7 +132,6 @@ internal fun BottomBar(playback: Playback, nav: NavState) {
         val mini by animateFloatAsState(if (playback.track != null) 1f else 0f, label = "mini player slot")
         if (mini > 0f) Box(Modifier.weight(mini), contentAlignment = Alignment.Center) { MiniPlayer(playback) }
     }
-    if (Chrome.showPlayer && playback.track != null) PlayerSheet(playback) { Chrome.showPlayer = false }
 }
 
 @Composable

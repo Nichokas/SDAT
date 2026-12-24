@@ -209,7 +209,7 @@ struct TrackRow: View {
                     if track.explicit { Image(systemName: "e.square.fill").font(.caption2) }
                     Text(track.artistLine).lineLimit(1)
                 }
-                .font(.subheadline).foregroundStyle(isCurrent ? Color.blue.opacity(0.8) : .secondary)
+                .font(.subheadline).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
             DownloadBadge(id: track.id)
