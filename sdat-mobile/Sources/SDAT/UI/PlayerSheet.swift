@@ -391,18 +391,21 @@ private struct QueuePage: View {
     var body: some View {
         NavigationStack {
             List {
+                modes
+                    .listRowInsets(EdgeInsets()).listRowBackground(Color.clear).listRowSeparator(.hidden)
                 if let t = player.current {
-                    Section("Now Playing") { TrackRow(track: t).listRowBackground(Color.primary.opacity(0.06)) }
+                    Section("Now Playing") { TrackRow(track: t).listRowBackground(Color.primary.opacity(0.09)) }
                 }
                 if Live.shared.isGuest {
                     // Guests follow the host's queue; the header opens the session sheet.
                     Section {
                         let editable = Live.shared.canEditShownQueue
-                        ForEach(Live.shared.upNext) { row in
-                            TrackRow(track: row.track).trackMenu(row.track)
+                        ForEach(Array(Live.shared.upNext.enumerated()), id: \.element.id) { i, row in
+                            removable(row.track, remove: editable ? { Live.shared.userRemove(at: [i]) } : nil) {
+                                TrackRow(track: row.track).trackMenu(row.track)
+                            }
                         }
                         .onMove(perform: editable ? { (from: IndexSet, to: Int) in Live.shared.userMove(from: from, to: to) } : nil)
-                        .onDelete(perform: editable ? { (offsets: IndexSet) in Live.shared.userRemove(at: offsets) } : nil)
                         .listRowBackground(Color.primary.opacity(0.06))
                     } header: {
                         Button { Live.shared.showSheet = true } label: {
@@ -413,51 +416,87 @@ private struct QueuePage: View {
                 } else if !player.userQueue.isEmpty {
                     Section("Next in Queue") {
                         ForEach(queueRows(player.userQueue), id: \.key) { i, _, t in
-                            Button { player.jump(toUser: i) } label: { TrackRow(track: t) }
-                                .buttonStyle(.plain)
-                                .trackMenu(t)
+                            removable(t, remove: { player.removeUserQueue(at: [i]) }) {
+                                Button { player.jump(toUser: i) } label: { TrackRow(track: t) }
+                                    .buttonStyle(.plain)
+                                    .trackMenu(t)
+                            }
                         }
                         .onMove { player.moveUserQueue(from: $0, to: $1) }
-                        .onDelete { player.removeUserQueue(at: $0) }
                         .listRowBackground(Color.primary.opacity(0.06))
                     }
                 }
                 if !Live.shared.isGuest {
                 Section(player.sourceTitle.map { "Playing from \($0)" } ?? "Up Next") {
                     ForEach(queueRows(player.upNext), id: \.key) { i, _, t in
-                        Button { player.jump(toUpNext: i) } label: { TrackRow(track: t) }
-                            .buttonStyle(.plain)
-                            .trackMenu(t)
+                        removable(t, remove: { player.removeUpNext(at: [i]) }) {
+                            Button { player.jump(toUpNext: i) } label: { TrackRow(track: t) }
+                                .buttonStyle(.plain)
+                                .trackMenu(t)
+                        }
                     }
                     .onMove { player.moveUpNext(from: $0, to: $1) }
-                    .onDelete { player.removeUpNext(at: $0) }
                     .listRowBackground(Color.primary.opacity(0.06))
                 }
                 }
             }
             .scrollContentBackground(.hidden)
+            .contentMargins(.top, 8, for: .scrollContent)
             .contentMargins(.bottom, 24, for: .scrollContent)
             .environment(\.editMode, .constant(.active))
             .navigationTitle("Queue")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    LiveButton(tint: Live.shared.active ? Color.primary : Color.primary.opacity(0.45))
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button { player.setShuffle(!player.shuffle) } label: {
-                        Image(systemName: "shuffle").foregroundStyle(player.shuffle ? Color.primary : Color.primary.opacity(0.45))
-                    }
-                    .accessibilityLabel(player.shuffle ? "Shuffle: On" : "Shuffle: Off")
-                    Button { player.cycleRepeat() } label: {
-                        Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
-                            .foregroundStyle(player.repeatMode == .off ? Color.primary.opacity(0.45) : Color.primary)
-                    }
-                    .accessibilityLabel(repeatLabel)
+                    LiveButton(tint: Live.shared.active ? Color.primary : Color.primary.opacity(0.7))
                 }
             }
-            .background { ZStack { Color(.systemBackground).opacity(0.55); Rectangle().fill(.ultraThinMaterial).opacity(0.9) }.ignoresSafeArea() }
+            // Calms the halo behind the rows and keeps its colour.
+            .background { Color(.systemBackground).opacity(0.3).ignoresSafeArea() }
         }
+    }
+
+    /// The row with a quiet remove button, in place of the edit mode's red ones down the whole list.
+    private func removable(_ track: Track, remove: (() -> Void)?, @ViewBuilder row: () -> some View) -> some View {
+        HStack(spacing: 4) {
+            row()
+            if let remove {
+                Button { withAnimation { remove() } } label: {
+                    Image(systemName: "minus.circle").foregroundStyle(.secondary)
+                        .frame(width: 40, height: 44).contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Remove \(track.displayTitle) from the queue")
+            }
+        }
+    }
+
+    private var modes: some View {
+        HStack(spacing: 10) {
+            mode("Shuffle", "shuffle", on: player.shuffle, label: player.shuffle ? "Shuffle: On" : "Shuffle: Off") {
+                player.setShuffle(!player.shuffle)
+            }
+            mode("Repeat", player.repeatMode == .one ? "repeat.1" : "repeat", on: player.repeatMode != .off, label: repeatLabel) {
+                player.cycleRepeat()
+            }
+        }
+    }
+
+    private func mode(_ title: String, _ symbol: String, on: Bool, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: symbol).contentTransition(.symbolEffect(.replace))
+                Text(title)
+            }
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .foregroundStyle(on ? Color(.systemBackground) : Color.primary)
+                .background(Color.primary.opacity(on ? 0.9 : 0.1), in: .capsule)
+                .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .animation(.smooth(duration: 0.2), value: on)
+        .accessibilityLabel(label)
     }
 }
 
