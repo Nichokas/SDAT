@@ -351,7 +351,7 @@ struct PagedPlaylists: View {
     }
 }
 
-/// Play (prominent blue glass) + Shuffle (glass), as in the design.
+/// Play (prominent, in the text colour so that it goes with any cover's tint) + Shuffle (glass).
 struct PlayShuffleButtons: View {
     let play: () -> Void
     let shuffle: () -> Void
@@ -361,12 +361,12 @@ struct PlayShuffleButtons: View {
         GlassEffectContainer(spacing: 12) {
             HStack(spacing: 12) {
                 Button(action: play) {
-                    HStack(spacing: 6) { Image(systemName: "play.fill"); Text("Play") }.font(compact ? .subheadline.weight(.semibold) : .headline).foregroundStyle(.white).frame(maxWidth: .infinity, minHeight: compact ? 28 : 34)
+                    HStack(spacing: 6) { Image(systemName: "play.fill"); Text("Play") }.font(compact ? .subheadline.weight(.semibold) : .headline).foregroundStyle(Color(.systemBackground)).frame(maxWidth: .infinity, minHeight: compact ? 28 : 34)
                 }
                 .buttonStyle(.glassProminent)
-                .tint(.blue)
+                .tint(.primary)
                 Button(action: shuffle) {
-                    HStack(spacing: 6) { Image(systemName: "shuffle"); Text("Shuffle") }.font(compact ? .subheadline.weight(.semibold) : .headline).foregroundStyle(.primary).frame(maxWidth: .infinity, minHeight: compact ? 28 : 34)
+                    HStack(spacing: 6) { Image(systemName: "shuffle"); Text("Shuffle") }.font(compact ? .subheadline.weight(.semibold) : .headline).foregroundStyle(Color.primary).frame(maxWidth: .infinity, minHeight: compact ? 28 : 34)
                 }
                 .buttonStyle(.glass)
             }

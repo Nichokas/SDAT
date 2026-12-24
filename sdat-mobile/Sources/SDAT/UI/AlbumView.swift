@@ -298,10 +298,18 @@ struct DetailPage: View {
     var body: some View {
         List {
             VStack(spacing: 12) {
-                artwork.frame(maxWidth: 270).shadow(color: .black.opacity(0.5), radius: 24, y: 12)
-                Text(title).font(.title2.bold()).multilineTextAlignment(.center).padding(.top, 6)
+                artwork.frame(maxWidth: 280)
+                    .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Color.primary.opacity(0.1), lineWidth: 1) }
+                    .shadow(color: .black.opacity(0.35), radius: 24, y: 14)
+                Text(title).font(.title.bold()).multilineTextAlignment(.center).padding(.top, 8)
                 if let subtitleRoute {
-                    Button(subtitle) { Chrome.shared.push(subtitleRoute) }.buttonStyle(.plain).foregroundStyle(.blue)
+                    Button { Chrome.shared.push(subtitleRoute) } label: {
+                        HStack(spacing: 4) {
+                            Text(subtitle)
+                            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).opacity(0.6)
+                        }
+                    }
+                    .buttonStyle(.plain).foregroundStyle(Color.primary.opacity(0.75))
                 } else {
                     Text(subtitle).foregroundStyle(.secondary)
                 }
@@ -362,6 +370,7 @@ struct DetailPage: View {
     @ViewBuilder private var menu: some View {
         if let favourite {
             Button { toggleFav(favourite) } label: { Image(systemName: isFav ? "checkmark" : "plus") }
+                .tint(.primary)
         }
         Menu {
             Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
@@ -742,7 +751,7 @@ struct FollowButton: View {
                 Button(action: toggle) { Label("Following", systemImage: "checkmark").font(.subheadline.weight(.semibold)).padding(.horizontal, 6) }
                     .buttonStyle(.glassProminent)
             } else {
-                Button(action: toggle) { Label("Follow", systemImage: "plus").font(.subheadline.weight(.semibold)).padding(.horizontal, 6) }
+                Button(action: toggle) { Label("Follow", systemImage: "plus").font(.subheadline.weight(.semibold)).foregroundStyle(Color.primary).padding(.horizontal, 6) }
                     .buttonStyle(.glass)
             }
         }
