@@ -111,7 +111,7 @@ fun PlayerSheet(playback: Playback, onDismiss: () -> Unit) = CoverTheme(playback
 }
 
 @Composable
-private fun NowPlayingPage(playback: Playback, track: Track, onDismiss: () -> Unit, showQueue: () -> Unit) {
+internal fun NowPlayingPage(playback: Playback, track: Track, onDismiss: () -> Unit, showQueue: () -> Unit) {
     val colors = SdatTheme.colors
     var forward by remember { mutableStateOf(true) }
     val view = LocalView.current
