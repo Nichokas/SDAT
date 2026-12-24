@@ -11,7 +11,7 @@ use crate::model::{format_duration, TrackQuality};
 use crate::player::{self, PlaybackStatus, RepeatMode};
 use crate::signals::State;
 use crate::ui::components::{media_viewer, offline, render_cover, squircle_picture, CancelToken};
-use crate::ui::dsl::{on_state, W, spacing, vstack, label, hstack, on_state_lazy, spacer};
+use crate::ui::dsl::{add_css, on_state, W, spacing, vstack, label, hstack, on_state_lazy, spacer};
 use crate::{global_signal, imgutil, router, service, settings};
 
 global_signal!(fn is_controllable() -> State<bool> = State::new(false));
@@ -33,6 +33,7 @@ fn sensitive_if_loaded<W: IsA<gtk::Widget>>(w: &W) {
 }
 
 pub fn new_player() -> gtk::Box {
+    add_css(include_str!("../player.css"));
     let empty = adw::StatusPage::builder().title(tr("No Song Currently Playing")).icon_name("music-note-outline-symbolic").build().class("compact");
     let transport = controls();
     sensitive_if_loaded(&transport);
@@ -144,7 +145,7 @@ fn track_cover() -> gtk::Picture {
             }
         }));
     });
-    squircle_picture(p).css("picture { box-shadow: 0 2px 4px alpha(black, 0.12), 0 6px 16px alpha(black, 0.12); }")
+    squircle_picture(p).css("picture { box-shadow: 0 2px 6px alpha(black, 0.16), 0 12px 32px alpha(black, 0.22); }")
 }
 
 fn track_info() -> gtk::Box {
@@ -379,7 +380,7 @@ fn track_timeline() -> gtk::Box {
     let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
     scale.set_increments(1.0, 1.0);
     scale.set_draw_value(false);
-    let scale = scale.hexp(true).background("transparent").hpadding(0);
+    let scale = scale.class("scrubber").hexp(true).background("transparent").hpadding(0);
     let sync = |s: &gtk::Scale| s.set_sensitive(is_controllable().get() && !crate::live::peer_offline().get());
     on_state(is_controllable(), &scale, move |s, _| sync(s));
     on_state(crate::live::peer_offline(), &scale, move |s, _| sync(s));
@@ -645,7 +646,7 @@ fn controls() -> gtk::Box {
         b.set_icon_name(icon);
         b.set_tooltip_text(Some(&tip));
     });
-    let pp = gtk::Button::new().class("suggested-action").class("circular").valign(gtk::Align::Center);
+    let pp = gtk::Button::new().class("opaque").class("player-play").class("circular").valign(gtk::Align::Center);
     pp.set_size_request(56, 56);
     pp.set_action_name(Some("win.player.play-pause"));
     let pause_icon = gtk::Image::from_icon_name("pause-symbolic");

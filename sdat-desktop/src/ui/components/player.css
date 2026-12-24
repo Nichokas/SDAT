@@ -1,0 +1,44 @@
+/* Neutral controls: the cover gives the colour, so the accent stays out of its way. */
+.player .player-play {
+  background-color: var(--window-fg-color);
+  color: var(--window-bg-color);
+}
+
+.player button.accent {
+  color: inherit;
+}
+
+.player scale.scrubber > trough {
+  min-height: 6px;
+  border-radius: 6px;
+  background-color: alpha(var(--window-fg-color), 0.18);
+}
+
+.player scale.scrubber > trough > highlight {
+  min-height: 6px;
+  border-radius: 6px;
+  background-color: var(--window-fg-color);
+}
+
+/* The knob shows once it can be used. */
+.player scale.scrubber > trough > slider {
+  min-width: 14px;
+  min-height: 14px;
+  margin: -4px;
+  opacity: 0;
+  background-color: var(--window-fg-color);
+  box-shadow: none;
+  transition: opacity 150ms ease;
+}
+
+.player scale.scrubber:hover > trough > slider,
+.player scale.scrubber:focus-visible > trough > slider,
+.player scale.scrubber.dragging > trough > slider {
+  opacity: 1;
+}
+
+@media (prefers-contrast: more) {
+  .player scale.scrubber > trough > slider {
+    opacity: 1;
+  }
+}
