@@ -3,8 +3,14 @@ package com.nichokas.sdat.ui
 import androidx.activity.ComponentDialog
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -14,9 +20,14 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import com.nichokas.sdat.core.Accent
+import com.nichokas.sdat.core.AudioCache
+import com.nichokas.sdat.core.Preferences
+import com.nichokas.sdat.core.Repeat
 import com.nichokas.sdat.ui.kit.SdatTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
 
@@ -60,6 +71,22 @@ class PlayerStageTest : PlaybackScreenshots() {
         button("Queue").performClick()
         compose.waitForIdle()
         assertEquals(before, tops())
+    }
+
+    @Test fun shuffleAndRepeatReadAsSwitchesWithTheirState() {
+        // The queue asks the audio cache what to load next, and an app that is not running has not opened it.
+        AudioCache::class.java.getDeclaredField("prefs").apply { isAccessible = true }
+            .set(AudioCache, Preferences(RuntimeEnvironment.getApplication(), { 1_000_000uL }, { false }).apply { audioCacheLimit = 0 })
+        val playback = page()
+        button("Queue").performClick()
+        val switch = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)
+        button("Shuffle").assert(switch).assertIsOff().performClick().assertIsOn()
+        assertTrue(playback.shuffle)
+        fun repeatReads(state: String) = button("Repeat").assert(switch).assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, state))
+        repeatReads("Off").assertIsOff().performClick()
+        repeatReads("All songs").assertIsOn().performClick()
+        repeatReads("One song").assertIsOn()
+        assertEquals(Repeat.One, playback.repeat)
     }
 
     @Test fun backClosesThePaneBeforeThePlayer() {

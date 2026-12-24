@@ -18,7 +18,7 @@ import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -36,7 +37,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -49,7 +49,6 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -63,7 +62,6 @@ import com.nichokas.sdat.core.Repeat
 import com.nichokas.sdat.core.displayTitle
 import com.nichokas.sdat.ui.kit.SdatTheme
 import com.nichokas.sdat.ui.kit.SdatType
-import com.nichokas.sdat.ui.kit.capsule
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import uniffi.tonearm_ffi.Track
@@ -165,38 +163,19 @@ private fun rememberQueueRows(section: String, slice: QueueSlice<Track>, playbac
 
 @Composable
 private fun QueueHeader(playback: Playback, modifier: Modifier) {
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Queue", Modifier.semantics { heading() }, style = SdatType.title3, fontWeight = FontWeight.SemiBold)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            QueueToggle("shuffle", "Shuffle", playback.shuffle, if (playback.shuffle) "On" else "Off", Modifier.weight(1f)) {
-                playback.setShuffle(!playback.shuffle)
-            }
-            val repeat = playback.repeat
-            QueueToggle(
-                if (repeat == Repeat.One) "repeat.1" else "repeat",
-                if (repeat == Repeat.One) "Repeat One" else "Repeat",
-                repeat != Repeat.Off,
-                when (repeat) { Repeat.Off -> "Off"; Repeat.All -> "All"; Repeat.One -> "One" },
-                Modifier.weight(1f),
-                playback::cycleRepeat,
-            )
-        }
-    }
-}
-
-/** A labelled capsule, in the accent while [on]; [state] is what a screen reader adds to the label. */
-@Composable
-private fun QueueToggle(symbol: String, label: String, on: Boolean, state: String, modifier: Modifier, onClick: () -> Unit) {
-    val colors = SdatTheme.colors
-    val content = if (on) colors.onAccent else colors.content
-    Row(
-        modifier.height(48.dp).clip(capsule).background(if (on) colors.accent else colors.fill)
-            .clickable(role = Role.Button, onClick = onClick).semantics { selected = on; stateDescription = state },
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        SdatIcon(symbol, null, size = 20.dp, tint = content)
-        Text(label, style = SdatType.subheadline, fontWeight = FontWeight.SemiBold, color = content, maxLines = 1)
+    Row(modifier.fillMaxWidth().heightIn(min = 44.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Queue", Modifier.weight(1f).semantics { heading() }, style = SdatType.title3, fontWeight = FontWeight.SemiBold)
+        val shuffle = playback.shuffle
+        IconTile("shuffle", "Shuffle", shuffle, Modifier.toggleable(shuffle, role = Role.Switch, onValueChange = playback::setShuffle))
+        val repeat = playback.repeat
+        IconTile(
+            if (repeat == Repeat.One) "repeat.1" else "repeat",
+            "Repeat",
+            repeat != Repeat.Off,
+            // A switch only says on or off, and on is two things here.
+            Modifier.semantics { stateDescription = when (repeat) { Repeat.Off -> "Off"; Repeat.All -> "All songs"; Repeat.One -> "One song" } }
+                .toggleable(repeat != Repeat.Off, role = Role.Switch) { playback.cycleRepeat() },
+        )
     }
 }
 

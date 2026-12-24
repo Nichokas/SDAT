@@ -46,6 +46,9 @@ class PlayerScreenshots : PlaybackScreenshots() {
 
     @Test fun queueDark() = queue("queue-dark", dark = true)
     @Test fun queueLight() = queue("queue-light", dark = false)
+    @Test fun queueShuffleDark() = queue("queue-shuffle-dark", dark = true, shuffle = true)
+    @Test fun queueRepeatOneDark() = queue("queue-repeat-one-dark", dark = true, repeat = Repeat.One)
+    @Test fun queueBothLight() = queue("queue-shuffle-repeat-light", dark = false, shuffle = true, repeat = Repeat.All)
     @Test @Config(qualifiers = "w360dp-h640dp-xhdpi") fun queueSmallDark() = queue("queue-small-dark", dark = true, shuffle = true)
     @Test @Config(qualifiers = "w800dp-h400dp-land-xhdpi") fun queueLandscapeDark() = queue("queue-landscape-dark", dark = true)
 }
