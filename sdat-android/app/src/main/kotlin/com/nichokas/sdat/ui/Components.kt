@@ -231,10 +231,9 @@ fun TrackRow(track: Track, modifier: Modifier = Modifier, showCover: Boolean = t
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val secondary = if (isCurrent) colors.accent.copy(alpha = 0.8f) else colors.secondaryContent
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (track.explicit) SdatIcon("e.square.fill", "Explicit", size = 12.dp, tint = secondary)
-                Text(track.artistLine, style = SdatType.subheadline, color = secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (track.explicit) SdatIcon("e.square.fill", "Explicit", size = 12.dp, tint = colors.secondaryContent)
+                Text(track.artistLine, style = SdatType.subheadline, color = colors.secondaryContent, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         DownloadBadge(track.id)
