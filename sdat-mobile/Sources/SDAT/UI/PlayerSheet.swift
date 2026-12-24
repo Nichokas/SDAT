@@ -73,9 +73,17 @@ private struct NowPlayingPage: View {
         .padding(.horizontal, 24)
         .padding(.top, 22)
         .padding(.bottom, 8)
-        // One view that travels between the places, so an animated cover keeps playing on the way.
         .backgroundPreferenceValue(CoverSlots.self) { slots in
-            GeometryReader { geo in cover(in: coverFrame(slots, geo)) }
+            GeometryReader { geo in
+                // The panel is behind the cover, which uncovers it on its way to the title.
+                if let stage = slots[.stage].map({ geo[$0] }) {
+                    panelContent
+                        .frame(width: stage.width, height: stage.height)
+                        .position(x: stage.midX, y: stage.midY)
+                }
+                // One view for every place, so an animated cover keeps playing on the way.
+                cover(in: coverFrame(slots, geo)).allowsHitTesting(false)
+            }
         }
         .animation(Self.morph, value: bleeds)
         .onChange(of: player.current?.id) { forward = true }
@@ -87,23 +95,23 @@ private struct NowPlayingPage: View {
     /// An animated cover fills the top of the player instead of sitting in a frame.
     private var bleeds: Bool { panel == nil && !reduceMotion && player.current?.album?.coverVideoUrl != nil }
 
+    /// The room for the cover or the panel, which are drawn behind the page.
     private var stage: some View {
         Color.clear
             .anchorPreference(key: CoverSlots.self, value: .bounds) { [.stage: $0] }
-            .overlay {
-                Group {
-                    switch panel {
-                    case .lyrics: if let id = player.current?.id { LyricsView(id: id).id(id) }
-                    case .queue: QueuePanel()
-                    case nil: EmptyView()
-                    }
-                }
-                // In once the cover is out of the way, out before it is back.
-                .transition(.asymmetric(insertion: .opacity.animation(.smooth(duration: 0.3).delay(0.15)),
-                                        removal: .opacity.animation(.smooth(duration: 0.15))))
-            }
             .contentShape(.rect)
-            .gesture(SwipeLeft { if panel == nil { show(.queue) } })
+            .gesture(SwipeLeft { show(.queue) })
+            .allowsHitTesting(panel == nil)
+    }
+
+    private var panelContent: some View {
+        ZStack {
+            switch panel {
+            case .lyrics: if let id = player.current?.id { LyricsView(id: id).id(id).transition(.blurReplace) }
+            case .queue: QueuePanel().transition(.blurReplace)
+            case nil: EmptyView()
+            }
+        }
     }
 
     private func coverFrame(_ slots: [CoverSlots.Slot: Anchor<CGRect>], _ geo: GeometryProxy) -> CGRect {
@@ -179,6 +187,8 @@ private struct NowPlayingPage: View {
                 .transition(slide)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            // Both lines make room for the small cover together.
+            .geometryGroup()
             .animation(.spring(duration: 0.4, bounce: 0.2), value: track?.id)
             .padding(.trailing, 10)
             GlassEffectContainer(spacing: 8) {
@@ -474,6 +484,8 @@ private struct QueuePanel: View {
             .scrollIndicators(.hidden)
             .contentMargins(.bottom, 24, for: .scrollContent)
             .environment(\.editMode, .constant(.active))
+            // The system insets the reorder handles from the edge: line them up with the header.
+            .padding(.trailing, -16)
             .mask {
                 LinearGradient(stops: [.init(color: .black, location: 0.86), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom)
             }
