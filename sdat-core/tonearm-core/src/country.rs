@@ -4,6 +4,9 @@
 //! so an older installed schema (e.g. from the Go package) can't make reads abort.
 
 use std::path::PathBuf;
+use std::sync::{PoisonError, RwLock};
+
+static PREFERRED: RwLock<Option<(Option<PathBuf>, Option<String>)>> = RwLock::new(None);
 
 /// (code, English name) for countries where TIDAL is available.
 pub const COUNTRIES: &[(&str, &str)] = &[
@@ -34,16 +37,31 @@ pub fn parse(s: &str) -> Option<String> {
 
 /// The user's choice, or `None` for automatic (account/session country).
 pub fn preferred() -> Option<String> {
-    path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| parse(&s))
+    let p = path();
+    {
+        let cached = PREFERRED.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some((cached_path, value)) = cached.as_ref()
+            && *cached_path == p
+        {
+            return value.clone();
+        }
+    }
+    // Locked before the read, so a choice saved meanwhile is not replaced by the file's old one.
+    let mut cached = PREFERRED.write().unwrap_or_else(PoisonError::into_inner);
+    let value = p.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| parse(&s));
+    *cached = Some((p, value.clone()));
+    value
 }
 
 /// Saves the choice (`None` = automatic), then drops the cached country and
 /// lists, so the next request uses whatever the file now holds.
 pub fn set_preferred(code: Option<&str>) {
-    if let Some(p) = path() {
+    let p = path();
+    let mut cached = PREFERRED.write().unwrap_or_else(PoisonError::into_inner);
+    if let Some(p) = &p {
         let r = match code {
-            Some(c) => p.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&p, c)),
-            None => match std::fs::remove_file(&p) {
+            Some(c) => p.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(p, c)),
+            None => match std::fs::remove_file(p) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 r => r,
             },
@@ -52,6 +70,8 @@ pub fn set_preferred(code: Option<&str>) {
             log::warn!("saving country preference failed error={e}");
         }
     }
+    *cached = Some((p, code.and_then(parse)));
+    drop(cached);
     crate::api::reset_country_code();
     crate::cache::clear();
 }

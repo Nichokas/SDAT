@@ -13,11 +13,14 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.tonearm_ffi.Shuffle
@@ -129,12 +132,16 @@ object Boot {
                 ),
                 covers = WarmUpStep(BootPart.Covers, 6_000) { report ->
                     val loader = SingletonImageLoader.get(app)
-                    val list = covers.toList()
+                    val list = covers.distinct()
+                    if (list.isEmpty()) return@WarmUpStep
+                    val permits = Semaphore(6)
                     var n = 0
                     coroutineScope {
                         list.map { url ->
                             async {
-                                loader.execute(ImageRequest.Builder(app).data(url).size(px).build())
+                                permits.withPermit {
+                                    loader.execute(ImageRequest.Builder(app).data(url).size(px).build())
+                                }
                                 report(++n / list.size.toDouble())
                             }
                         }.awaitAll()
@@ -163,14 +170,20 @@ object Boot {
     private suspend fun discover(cache: DiscoverCache, report: (Double) -> Unit) {
         val epoch = DiscoverCache.epoch
         val pool = CoverPool()
-        Shuffle(homeMixes()).use { source ->
-            repeat(12) {
-                val batch = source.nextBatch(60u)
-                pool.add(batch)
-                // Incremental, so a timeout keeps what arrived.
-                if (pool.tracks.isNotEmpty()) pool.tracks.toList().let { withContext(Dispatchers.IO) { cache.save(it, epoch) } }
-                report(pool.tracks.size / TARGET_COVERS.toDouble())
-                if (pool.tracks.size >= TARGET_COVERS * 2 || (pool.tracks.size >= TARGET_COVERS && batch.isEmpty())) return
+        try {
+            Shuffle(homeMixes()).use { source ->
+                repeat(12) {
+                    val batch = source.nextBatch(60u)
+                    pool.add(batch)
+                    report(pool.tracks.size / TARGET_COVERS.toDouble())
+                    if (pool.tracks.size >= TARGET_COVERS * 2 || (pool.tracks.size >= TARGET_COVERS && batch.isEmpty())) return
+                }
+            }
+        } finally {
+            // One atomic write at the end (or on timeout/cancel) keeps whatever arrived without rewriting JSON 12 times.
+            if (pool.tracks.isNotEmpty()) {
+                val snapshot = pool.tracks.toList()
+                withContext(NonCancellable + Dispatchers.IO) { cache.save(snapshot, epoch) }
             }
         }
     }

@@ -111,7 +111,7 @@ impl UserData {
 }
 
 fn users_of(included: &openapi::IncludedObjects, rels: &[openapi::Relationship]) -> Vec<UserData> {
-    included.from_relationships(rels, "users").into_iter().filter_map(|o| from_value_lenient(o.raw.clone()).ok()).collect()
+    included.from_relationships(rels, "users").into_iter().filter_map(openapi::IncludedObject::deserialize_lenient).collect()
 }
 
 /// Creates an invitation to the playlist; the account must own it.
@@ -148,9 +148,10 @@ fn parse_invite_preview(response: Value) -> Result<InvitePreview> {
     let subject = invite.relationships.subject.data;
     let playlist: openapi::PlaylistData = found
         .included
-        .from_relationships(std::slice::from_ref(&subject), "playlists")
+        .playlists(std::slice::from_ref(&subject))
         .into_iter()
-        .find_map(|o| from_value_lenient(o.raw.clone()).ok())
+        .next()
+        .map(|p| p.data)
         .ok_or_else(|| CoreError::Decode("TIDAL returned no playlist for the invitation".into()))?;
     let owner_name = users_of(&found.included, &invite.relationships.owners.data).first().map_or_else(String::new, UserData::name);
     Ok(InvitePreview { invite_id: invite.id, playlist_id: playlist.id, name: playlist.attributes.name, track_count: playlist.attributes.number_of_items, owner_name })

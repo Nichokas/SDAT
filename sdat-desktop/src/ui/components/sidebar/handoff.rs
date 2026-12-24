@@ -98,7 +98,8 @@ pub fn banner() -> gtk::Revealer {
             t.cancel();
         }
         let cw = cw.clone();
-        *token.borrow_mut() = Some((id, render_cover(e.track.cover(80), move |pt| {
+        let cover = crate::model::Cover::new("", e.track.cover(80).static_);
+        *token.borrow_mut() = Some((id, render_cover(cover, move |pt| {
             if let Some(c) = cw.upgrade() {
                 c.set_paintable(Some(&pt));
             }

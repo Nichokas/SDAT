@@ -121,7 +121,12 @@ struct SettingsView: View {
             Section {
                 Picker("Country / Region", selection: Binding(
                     get: { country },
-                    set: { setPreferredCountry(code: $0); country = preferredCountry() }
+                    set: {
+                        setPreferredCountry(code: $0)
+                        country = preferredCountry()
+                        ArtistCache.clear()
+                        DiscoverCache.clear()
+                    }
                 )) {
                     Text(automatic.map { "Automatic (\($0.name))" } ?? "Automatic").tag(String?.none)
                     ForEach(countries(), id: \.code) { c in Text("\(c.name) (\(c.code))").tag(Optional(c.code)) }

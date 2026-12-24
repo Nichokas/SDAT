@@ -377,7 +377,7 @@ struct DetailPage: View {
                 if !Live.shared.userPlayNext(tracks) { player.playNext(tracks) }
             }
             Button("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward") {
-                if !Live.shared.userEnqueue(tracks) { for t in tracks { player.addToQueue(t) } }
+                if !Live.shared.userEnqueue(tracks) { player.addToQueue(tracks) }
             }
             DownloadButton(tracks: tracks)
             if let ownMenu {
@@ -438,7 +438,7 @@ struct CoverBackdrop: View {
                     .transition(.opacity)
                 GeometryReader { g in
                     let w = g.size.width
-                    TimelineView(.animation(paused: !moving)) { ctx in
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !moving)) { ctx in
                         let b = beats + (run.map { max(0, ctx.date.timeIntervalSince($0.start)) * $0.beatsPerSecond } ?? 0)
                         // One slow breath per 4-beat bar: TIDAL gives the tempo but not where the beats fall.
                         let breath = 0.5 - 0.5 * cos(b * .pi / 2)
@@ -464,7 +464,7 @@ struct CoverBackdrop: View {
         .task(id: url) {
             // The old glow stays up while the new cover loads, so covers crossfade instead of flashing.
             var next: CoverGlow?
-            if let url, let img = await ImageStore.shared.image(url) {
+            if let url, let img = await ImageStore.shared.image(CoverURL.sized(url, pixels: 160)) {
                 next = await Task.detached { CoverGlow(img) }.value
             }
             // A load for the previous cover can finish after this task was replaced.
@@ -575,8 +575,22 @@ struct CoverGlow: Hashable, Sendable {
 /// In-memory artist data so artist pages open instantly.
 @MainActor enum ArtistCache {
     static var overviews: [String: ArtistOverview] = [:]
+    private static var fetchedAt: [String: Date] = [:]
     static var hints: [String: (name: String, picture: String?)] = [:]
+    private static let ttl: TimeInterval = 5 * 60
     static func hint(_ id: String, _ name: String, _ picture: String?) { hints[id] = (name, picture) }
+    static func putOverview(_ id: String, _ overview: ArtistOverview) {
+        overviews[id] = overview
+        fetchedAt[id] = Date()
+    }
+    static func isFresh(_ id: String) -> Bool {
+        guard overviews[id] != nil, let at = fetchedAt[id] else { return false }
+        return Date().timeIntervalSince(at) < ttl
+    }
+    static func clear() {
+        overviews = [:]
+        fetchedAt = [:]
+    }
 }
 
 /// Opens immediately (header from the cached overview or the tapped row), then loads in the background.
@@ -662,10 +676,13 @@ struct ArtistView: View {
     }
 
     private func load() async {
-        if let o = ArtistCache.overviews[id] { overview = o }
+        if let o = ArtistCache.overviews[id] {
+            overview = o
+            if ArtistCache.isFresh(id) { return }
+        }
         do {
             let o = try await artistOverview(id: id)
-            ArtistCache.overviews[id] = o
+            ArtistCache.putOverview(id, o)
             // The extra tracks were picked against the old list.
             if overview.map({ $0.topTracks.map(\.id) }) != o.topTracks.map(\.id) {
                 moreTracks = []; morePager = nil; canShowMore = true

@@ -26,7 +26,15 @@ final class HandoffHub {
     @ObservationIgnored private var retryAt: Date?
     /// Bumped on every start and stop; a late start result or event from an older one is dropped.
     @ObservationIgnored private var generation = 0
-    @ObservationIgnored private var reported: (local: HandoffLocal, at: Date)?
+    private struct LocalKey: Equatable {
+        let queueVersion: Int
+        let index: Int?
+        let currentId: String?
+        let playing: Bool
+        let repeatMode: HandoffRepeat
+        let endless: Bool
+    }
+    @ObservationIgnored private var reported: (local: HandoffLocal, key: LocalKey, at: Date)?
     /// An Upcoming that came while `continuing`: applied once that result is played.
     @ObservationIgnored private var pendingUpcoming: (currentId: String, tracks: [Track])?
     private let player = Player.shared
@@ -106,32 +114,54 @@ final class HandoffHub {
 
     // MARK: reporting
 
-    private var local: HandoffLocal {
-        let r: HandoffRepeat = switch player.repeatMode { case .off: .off; case .all: .all; case .one: .one }
+    private var repeatState: HandoffRepeat {
+        switch player.repeatMode { case .off: .off; case .all: .all; case .one: .one }
+    }
+
+    private var positionMs: Int64 {
         // A queue restored at launch has no player item yet: its position is the saved one.
         let secs = player.liveHasItem ? player.liveHostPosition : player.position
-        return HandoffLocal(current: player.current?.id,
-                            future: player.userQueue.map(\.id) + player.upNext.map(\.id),
-                            past: player.played.map(\.id), discover: player.endless,
-                            positionMs: Int64(max(secs, 0) * 1000),
-                            playing: player.isPlaying, repeat: r)
+        return Int64(max(secs, 0) * 1000)
+    }
+
+    private var localKey: LocalKey {
+        LocalKey(queueVersion: player.queueVersion, index: player.index, currentId: player.current?.id,
+                 playing: player.isPlaying, repeatMode: repeatState, endless: player.endless)
+    }
+
+    private func buildLocal(positionMs: Int64, repeatState: HandoffRepeat) -> HandoffLocal {
+        HandoffLocal(current: player.current?.id,
+                     future: player.userQueue.map(\.id) + player.upNext.map(\.id),
+                     past: player.played.map(\.id), discover: player.endless,
+                     positionMs: positionMs,
+                     playing: player.isPlaying, repeat: repeatState)
     }
 
     /// Reports when something changed since the last report; the position only
     /// when it left the course the last one implies (a seek).
     private func report(force: Bool = false) {
         guard let handoff, !Live.shared.isGuest else { return }
-        let l = local
         let now = Date()
+        let posMs = positionMs
+        let key = localKey
+        if !force, let last = reported, last.key == key {
+            var expectedPos = last.local.positionMs
+            if last.local.playing { expectedPos += Int64(now.timeIntervalSince(last.at) * 1000) }
+            if abs(expectedPos - posMs) <= Self.seekMs { return }
+        }
+        let l = buildLocal(positionMs: posMs, repeatState: key.repeatMode)
         if !force, let last = reported {
             var expected = last.local
             if expected.playing { expected.positionMs += Int64(now.timeIntervalSince(last.at) * 1000) }
             let moved = abs(expected.positionMs - l.positionMs) > Self.seekMs
             expected.positionMs = l.positionMs
-            if expected == l, !moved { return }
+            if expected == l, !moved {
+                reported = (last.local, key, last.at)
+                return
+            }
         }
         handoff.report(local: l)
-        reported = (l, now)
+        reported = (l, key, now)
     }
 
     // MARK: actions

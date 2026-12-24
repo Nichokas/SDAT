@@ -22,10 +22,7 @@ impl Default for Queue {
 
 impl Queue {
     pub fn append(&self, t: Track) {
-        self.entries.notify(|mut v| {
-            v.push(t);
-            v
-        });
+        self.entries.update(|v| v.push(t));
     }
     pub fn clear(&self) {
         self.entries.set(Vec::new());
@@ -52,10 +49,7 @@ impl Queue {
         if i > n {
             bail!("invalid index, must be between 0 and {n}");
         }
-        self.entries.notify(|mut v| {
-            v.insert(i, t);
-            v
-        });
+        self.entries.update(|v| v.insert(i, t));
         Ok(())
     }
     pub fn peek(&self) -> Option<Track> {
@@ -65,27 +59,24 @@ impl Queue {
         if self.is_empty() {
             return None;
         }
-        let first = self.get(0);
-        self.entries.notify(|mut v| {
-            v.remove(0);
-            v
+        let mut first = None;
+        self.entries.update(|v| {
+            if !v.is_empty() {
+                first = Some(v.remove(0));
+            }
         });
         first
     }
     pub fn prepend(&self, t: Track) {
-        self.entries.notify(|mut v| {
-            v.insert(0, t);
-            v
-        });
+        self.entries.update(|v| v.insert(0, t));
     }
     pub fn remove_at(&self, i: usize) -> Result<()> {
         let n = self.len();
         if i >= n {
             bail!("invalid index, must be between 0 and {n}");
         }
-        self.entries.notify(|mut v| {
+        self.entries.update(|v| {
             v.remove(i);
-            v
         });
         Ok(())
     }
@@ -97,10 +88,9 @@ impl Queue {
         if self.len() < n {
             bail!("not enough tracks in queue");
         }
-        let skipped = self.entries.with(|v| v[..n].to_vec());
-        self.entries.notify(|mut v| {
-            v.drain(..n);
-            v
+        let mut skipped = Vec::with_capacity(n);
+        self.entries.update(|v| {
+            skipped = v.drain(..n).collect();
         });
         Ok(skipped)
     }
@@ -139,6 +129,26 @@ impl DurableQueue {
             self.upcoming.borrow().iter().map(|&i| source[i].as_ref().clone()).collect()
         };
         self.queue.set(tracks);
+    }
+
+    /// Rebuilds the displayed upcoming list by moving unchanged `Track` values out of
+    /// the previous display vector instead of deep-cloning them from `source`.
+    fn publish_reusing(&self, old_upcoming: &[usize]) {
+        self.queue.entries().update(|entries| {
+            let source = self.source.borrow();
+            let upcoming = self.upcoming.borrow();
+            let mut pool: Vec<Option<Track>> = vec![None; source.len()];
+            for (&src_idx, track) in old_upcoming.iter().zip(entries.drain(..)) {
+                if let Some(slot) = pool.get_mut(src_idx) {
+                    *slot = Some(track);
+                }
+            }
+            entries.reserve(upcoming.len());
+            for &src_idx in upcoming.iter() {
+                let track = pool[src_idx].take().unwrap_or_else(|| source[src_idx].as_ref().clone());
+                entries.push(track);
+            }
+        });
     }
 
     pub fn clear(&self) {
@@ -180,11 +190,15 @@ impl DurableQueue {
 
     pub fn pop(&self) -> Option<Track> {
         let index = self.take_head()?;
-        let track = self.source.borrow()[index].as_ref().clone();
         self.took(index);
         self.last_taken.set(Some(index));
-        self.publish();
-        Some(track)
+        let mut track = None;
+        self.queue.entries().update(|entries| {
+            if !entries.is_empty() {
+                track = Some(entries.remove(0));
+            }
+        });
+        track.or_else(|| Some(self.source.borrow()[index].as_ref().clone()))
     }
 
     /// The source tracks that [`DurableQueue::rewind`] brings back and that
@@ -224,49 +238,73 @@ impl DurableQueue {
             }
             upcoming.remove(at)
         };
-        let entry = self.history_entry(index);
-        self.publish();
-        Some(entry)
+        let occurrence = Some(Rc::downgrade(&self.source.borrow()[index]));
+        let mut track = None;
+        self.queue.entries().update(|entries| {
+            if at < entries.len() {
+                track = Some(entries.remove(at));
+            }
+        });
+        let track = track.unwrap_or_else(|| self.source.borrow()[index].as_ref().clone());
+        Some(HistoryEntry { track, occurrence })
     }
 
     /// Returns a user-queued row to the base queue, at its final upcoming index.
     pub fn insert_upcoming(&self, at: usize, entry: HistoryEntry) {
-        let index = {
+        let (index, track) = {
             let mut source = self.source.borrow_mut();
             if let Some(index) = entry.occurrence.as_ref().and_then(|occurrence| {
                 source.iter().position(|track| Rc::as_ptr(track) == occurrence.as_ptr())
             }) {
                 self.taken.borrow_mut().retain(|track| !Rc::ptr_eq(track, &source[index]));
-                index
+                (index, source[index].as_ref().clone())
             } else {
                 let index = source.len();
-                source.push(Rc::new(entry.track));
-                index
+                let rc = Rc::new(entry.track);
+                let track = rc.as_ref().clone();
+                source.push(rc);
+                (index, track)
             }
         };
-        {
+        let (old_pos, insert_at) = {
             let mut upcoming = self.upcoming.borrow_mut();
-            upcoming.retain(|&i| i != index);
+            let old_pos = upcoming.iter().position(|&i| i == index);
+            if let Some(pos) = old_pos {
+                upcoming.remove(pos);
+            }
             let at = at.min(upcoming.len());
             upcoming.insert(at, index);
-        }
-        self.publish();
-    }
-
-    fn history_entry(&self, index: usize) -> HistoryEntry {
-        let source = self.source.borrow();
-        HistoryEntry { track: source[index].as_ref().clone(), occurrence: Some(Rc::downgrade(&source[index])) }
+            (old_pos, at)
+        };
+        self.queue.entries().update(|entries| {
+            let track = if let Some(pos) = old_pos
+                && pos < entries.len()
+            {
+                entries.remove(pos)
+            } else {
+                track
+            };
+            let pos = insert_at.min(entries.len());
+            entries.insert(pos, track);
+        });
     }
 
     pub fn move_entry(&self, from: usize, to: usize) {
-        {
+        let to = {
             let mut upcoming = self.upcoming.borrow_mut();
             if from >= upcoming.len() { return; }
             let index = upcoming.remove(from);
             let to = to.min(upcoming.len());
             upcoming.insert(to, index);
-        }
-        self.publish();
+            to
+        };
+        self.queue.entries().update(|entries| {
+            if from < entries.len() {
+                let track = entries.remove(from);
+                let to = to.min(entries.len());
+                entries.insert(to, track);
+            }
+        });
     }
 
     pub fn set_rest(&self, current: Track, rest: Vec<Track>) {
@@ -274,11 +312,11 @@ impl DurableQueue {
             .filter(|entry| entry.id() == current.id() && entry.playlist_item_id == current.playlist_item_id)
             .unwrap_or_else(|| Rc::new(current));
         *self.upcoming.borrow_mut() = (1..=rest.len()).collect();
-        *self.source.borrow_mut() = std::iter::once(selected).chain(rest.into_iter().map(Rc::new)).collect();
+        *self.source.borrow_mut() = std::iter::once(selected).chain(rest.iter().cloned().map(Rc::new)).collect();
         self.last_taken.set(Some(0));
         self.taken.borrow_mut().clear();
         self.took(0);
-        self.publish();
+        self.queue.set(rest);
     }
 
     pub fn remove_at(&self, i: usize) -> Result<()> {
@@ -298,45 +336,59 @@ impl DurableQueue {
     fn remove_source_at(&self, removed: usize) {
         let entry = self.source.borrow_mut().remove(removed);
         self.taken.borrow_mut().retain(|t| !Rc::ptr_eq(t, &entry));
-        {
+        let removed_pos = {
             let mut upcoming = self.upcoming.borrow_mut();
-            upcoming.retain(|&i| i != removed);
+            let pos = upcoming.iter().position(|&i| i == removed);
+            if let Some(p) = pos {
+                upcoming.remove(p);
+            }
             for index in upcoming.iter_mut() {
                 *index -= usize::from(*index > removed);
             }
-        }
+            pos
+        };
         self.last_taken.set(self.last_taken.get().filter(|&index| index != removed)
             .map(|index| index - usize::from(index > removed)));
-        self.publish();
+        if let Some(pos) = removed_pos {
+            self.queue.entries().update(|entries| {
+                if pos < entries.len() {
+                    entries.remove(pos);
+                }
+            });
+        } else {
+            self.publish();
+        }
     }
 
     /// Restores source order for upcoming entries that have yet to be taken.
     pub fn restore(&self) {
-        {
+        let old_upcoming = {
             let source = self.source.borrow();
             let taken: std::collections::HashSet<_> = self.taken.borrow().iter().map(Rc::as_ptr).collect();
             let mut upcoming = self.upcoming.borrow_mut();
+            let old = upcoming.clone();
             upcoming.retain(|&index| !taken.contains(&Rc::as_ptr(&source[index])));
             upcoming.sort_unstable();
-        }
+            old
+        };
         self.shuffled.set(false);
-        self.publish();
+        self.publish_reusing(&old_upcoming);
     }
 
     pub fn rewind(&self) {
         self.last_taken.set(None);
         self.taken.borrow_mut().clear();
-        *self.upcoming.borrow_mut() = (0..self.source_len()).collect();
+        let old_upcoming = std::mem::replace(&mut *self.upcoming.borrow_mut(), (0..self.source_len()).collect());
         self.shuffled.set(false);
-        self.publish();
+        self.publish_reusing(&old_upcoming);
     }
 
     pub fn set(&self, tracks: Vec<Track>) {
         *self.upcoming.borrow_mut() = (0..tracks.len()).collect();
-        *self.source.borrow_mut() = tracks.into_iter().map(Rc::new).collect();
+        *self.source.borrow_mut() = tracks.iter().cloned().map(Rc::new).collect();
         self.last_taken.set(None);
         self.taken.borrow_mut().clear();
-        self.publish();
+        self.queue.set(tracks);
     }
 
     pub fn shuffle(&self, current_id: &str, user_occurrences: &[Weak<Track>]) {
@@ -348,9 +400,9 @@ impl DurableQueue {
             .collect();
         drop(src);
         upcoming.shuffle(&mut rand::rng());
-        *self.upcoming.borrow_mut() = upcoming;
+        let old_upcoming = std::mem::replace(&mut *self.upcoming.borrow_mut(), upcoming);
         self.shuffled.set(true);
-        self.publish();
+        self.publish_reusing(&old_upcoming);
     }
 
     pub fn current_occurrence(&self, track: &Track) -> Option<Weak<Track>> {
@@ -373,14 +425,20 @@ impl DurableQueue {
         if self.queue.len() < n {
             bail!("not enough tracks in queue");
         }
-        let skipped = {
-            self.upcoming.borrow_mut().drain(..n).map(|i| {
+        let occurrences: Vec<Weak<Track>> = {
+            let drained: Vec<usize> = self.upcoming.borrow_mut().drain(..n).collect();
+            for &i in &drained {
                 self.took(i);
-                self.history_entry(i)
-            }).collect()
+            }
+            let source = self.source.borrow();
+            drained.into_iter().map(|i| Rc::downgrade(&source[i])).collect()
         };
-        self.publish();
-        Ok(skipped)
+        let mut removed = Vec::with_capacity(n);
+        self.queue.entries().update(|entries| {
+            let take = n.min(entries.len());
+            removed = entries.drain(..take).collect();
+        });
+        Ok(removed.into_iter().zip(occurrences).map(|(track, occ)| HistoryEntry { track, occurrence: Some(occ) }).collect())
     }
 
     /// Adds only track IDs that have not appeared in the source.
@@ -401,22 +459,31 @@ impl DurableQueue {
         let range = {
             let mut source = self.source.borrow_mut();
             let start = source.len();
-            source.extend(tracks.into_iter().map(Rc::new));
+            source.extend(tracks.iter().cloned().map(Rc::new));
             start..source.len()
         };
-        {
-            let mut upcoming = self.upcoming.borrow_mut();
-            if self.shuffled.get() {
+        if self.shuffled.get() {
+            let positions: Vec<usize> = {
+                let mut upcoming = self.upcoming.borrow_mut();
                 let mut rng = rand::rng();
+                let mut positions = Vec::with_capacity(range.len());
                 for i in range {
                     let pos = rand::RngExt::random_range(&mut rng, 0..=upcoming.len());
                     upcoming.insert(pos, i);
+                    positions.push(pos);
                 }
-            } else {
-                upcoming.extend(range);
-            }
+                positions
+            };
+            self.queue.entries().update(|entries| {
+                for (pos, track) in positions.into_iter().zip(tracks) {
+                    let pos = pos.min(entries.len());
+                    entries.insert(pos, track);
+                }
+            });
+        } else {
+            self.upcoming.borrow_mut().extend(range);
+            self.queue.entries().update(|entries| entries.extend(tracks));
         }
-        self.publish();
     }
 }
 

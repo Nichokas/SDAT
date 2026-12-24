@@ -1,3 +1,4 @@
+import CryptoKit
 import ImageIO
 import PhotosUI
 import SwiftUI
@@ -259,7 +260,10 @@ final class ImageStore: @unchecked Sendable {
         return URLSession(configuration: c)
     }()
 
-    init() { cache.countLimit = 600 }
+    init() {
+        cache.countLimit = 600
+        cache.totalCostLimit = 64 << 20
+    }
 
     func cached(_ url: String) -> UIImage? { cache.object(forKey: url as NSString) }
 
@@ -295,7 +299,10 @@ final class ImageStore: @unchecked Sendable {
         }
         let img = await task.value
         lock.withLock { tasks[key] = nil }
-        if let img { cache.setObject(img, forKey: key as NSString) }
+        if let img {
+            let cost = img.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+            cache.setObject(img, forKey: key as NSString, cost: cost)
+        }
         return img
     }
 
@@ -308,6 +315,99 @@ final class ImageStore: @unchecked Sendable {
     func warm(_ urls: [String]) {
         for u in urls.compactMap(URL.init(string:)) {
             Task.detached(priority: .utility) { [session] in _ = try? await session.data(from: u) }
+        }
+    }
+}
+
+/// Bounded disk cache for looping animated cover videos (MP4), with in-flight coalescing.
+final class CoverVideoStore: @unchecked Sendable {
+    static let shared = CoverVideoStore()
+    private static let maxBytes: Int64 = 64 << 20
+    private let lock = NSLock()
+    private var tasks: [String: Task<URL?, Never>] = [:]
+    private let session: URLSession = {
+        let c = URLSessionConfiguration.default
+        c.urlCache = nil
+        c.httpMaximumConnectionsPerHost = 4
+        return URLSession(configuration: c)
+    }()
+    private let dir: URL = {
+        let d = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("cover_videos", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }()
+
+    private func fileURL(for url: URL) -> URL {
+        let digest = SHA256.hash(data: Data(url.absoluteString.utf8))
+        let name = digest.map { String(format: "%02x", $0) }.joined()
+        return dir.appendingPathComponent("\(name).mp4")
+    }
+
+    func cachedURL(for url: URL) -> URL? {
+        if url.isFileURL { return url }
+        let file = fileURL(for: url)
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+        return file
+    }
+
+    func localURL(for url: URL) async -> URL? {
+        if let local = cachedURL(for: url) { return local }
+        let key = url.absoluteString
+        let cacheDir = dir
+        let dst = fileURL(for: url)
+        let task: Task<URL?, Never> = lock.withLock {
+            if let existing = tasks[key] { return existing }
+            let t = Task.detached(priority: .utility) { [session] in
+                guard let (data, response) = try? await session.data(from: url),
+                      (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? false,
+                      !data.isEmpty, Int64(data.count) <= Self.maxBytes else { return nil as URL? }
+                do {
+                    try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+                    try data.write(to: dst, options: .atomic)
+                    return dst
+                } catch {
+                    return nil
+                }
+            }
+            tasks[key] = t
+            return t
+        }
+        let saved = await task.value
+        lock.withLock { tasks[key] = nil }
+        if saved != nil {
+            let cacheDir = dir
+            Task.detached(priority: .background) { Self.prune(dir: cacheDir) }
+        }
+        return saved
+    }
+
+    func clear() {
+        let fm = FileManager.default
+        if let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+            for f in files { try? fm.removeItem(at: f) }
+        }
+    }
+
+    private static func prune(dir: URL) {
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
+        guard let urls = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys) else { return }
+        var items: [(url: URL, size: Int64, date: Date)] = []
+        var total: Int64 = 0
+        for u in urls {
+            guard let vals = try? u.resourceValues(forKeys: Set(keys)),
+                  let size = vals.fileSize else { continue }
+            let s = Int64(size)
+            total += s
+            items.append((u, s, vals.contentModificationDate ?? .distantPast))
+        }
+        guard total > maxBytes else { return }
+        items.sort { $0.date < $1.date }
+        for item in items where total > maxBytes {
+            try? fm.removeItem(at: item.url)
+            total -= item.size
         }
     }
 }
@@ -350,5 +450,6 @@ extension ImageStore {
     func clear() {
         cache.removeAllObjects()
         session.configuration.urlCache?.removeAllCachedResponses()
+        CoverVideoStore.shared.clear()
     }
 }

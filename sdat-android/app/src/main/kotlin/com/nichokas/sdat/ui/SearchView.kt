@@ -51,29 +51,10 @@ import uniffi.tonearm_ffi.searchTracks
 
 private enum class SearchFilter(val label: String) { Top("Top"), Tracks("Tracks"), Artists("Artists"), Albums("Albums"), Playlists("Playlists") }
 
-/** A search's results, with the first artist's overview when it matches the query well enough to lead. */
-private data class SearchHit(val results: SearchResults, val topArtist: ArtistOverview?)
-
-private suspend fun searchHit(q: String): SearchHit {
-    val results = search(q)
-    val artist = results.artists.firstOrNull()?.takeIf { isTopArtist(it.name, q) }
-    val overview = artist?.let {
-        ArtistCache.overviews[it.id] ?: try {
-            artistOverview(it.id).also { o -> ArtistCache.overviews[it.id] = o }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            // As on iOS, the top result is a bonus: without it the plain results still show.
-            null
-        }
-    }
-    return SearchHit(results, overview)
-}
-
 /** The Search tab: Explore while the field is empty, otherwise the top results or one kind of result, paged. */
 @Composable
 fun SearchView() {
-    val model = rememberRetained { SearchModel(search = ::searchHit) }
+    val model = rememberRetained { SearchModel(search = ::search) }
     var field by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(model.state.query)) }
     var active by remember { mutableStateOf(false) }
     var filter by rememberSaveable { mutableStateOf(SearchFilter.Top) }
@@ -84,6 +65,19 @@ fun SearchView() {
     LaunchedEffect(state.query) { model.settle() }
     val explore = rememberExplore("explore")
     val shown = state.shown
+    val topArtistId = state.result?.artists?.firstOrNull()?.takeIf { isTopArtist(it.name, shown) }?.id
+    var topArtist by remember(topArtistId) { mutableStateOf(topArtistId?.let { ArtistCache.overview(it) }) }
+    LaunchedEffect(topArtistId) {
+        val id = topArtistId ?: return@LaunchedEffect
+        if (ArtistCache.isFresh(id)) return@LaunchedEffect
+        topArtist = try {
+            artistOverview(id).also { ArtistCache.putOverview(id, it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            topArtist
+        }
+    }
     // Only the selected filter gets a pager, made again for each query.
     val paging = if (shown.isEmpty()) null else filter
     val tracks = if (paging == SearchFilter.Tracks) rememberRetained(shown, paging) { searchTracks(shown).let { p -> PagedLoader(pager = p, next = p::nextPage) } } else null
@@ -117,7 +111,7 @@ fun SearchView() {
             artists != null -> paged(artists, artists.list.items, { it.id }) { items, i -> ArtistRow(items[i]) }
             albums != null -> paged(albums, albums.list.items, { it.id }) { items, i -> AlbumRow(items[i]) }
             playlists != null -> paged(playlists, OwnPlaylists.changes.apply(playlists.list.items), { it.id }) { items, i -> PlaylistRow(items[i]) }
-            else -> topResults(state)
+            else -> topResults(state, topArtist)
         }
     }
 }
@@ -137,10 +131,10 @@ private fun LazyListScope.header(title: String) = item(key = "header-$title") {
     SectionHeader(title, Modifier.padding(top = 20.dp, bottom = 4.dp))
 }
 
-private fun LazyListScope.topResults(state: SearchState<SearchHit>) {
+private fun LazyListScope.topResults(state: SearchState<SearchResults>, topArtist: ArtistOverview?) {
     state.error?.let { item(key = "search-error") { ErrorBanner(it, Modifier.padding(horizontal = ListGutter, vertical = 8.dp)) } }
-    val hit = state.result
-    if (hit == null) {
+    val r = state.result
+    if (r == null) {
         if (state.searching) {
             item(key = "search-skeleton") {
                 Column(Modifier.padding(ListGutter), verticalArrangement = Arrangement.spacedBy(14.dp)) { repeat(8) { RowSkeleton() } }
@@ -148,13 +142,12 @@ private fun LazyListScope.topResults(state: SearchState<SearchHit>) {
         }
         return
     }
-    val r = hit.results
     if (r.tracks.isEmpty() && r.albums.isEmpty() && r.artists.isEmpty() && r.playlists.isEmpty()) {
         item(key = "search-empty") {
             Unavailable("magnifyingglass", "No Results for “${state.shown}”", "Check the spelling or try a new search.")
         }
     }
-    hit.topArtist?.let { o ->
+    topArtist?.let { o ->
         header("Top Result")
         item(key = "top-artist") { TopArtist(o) }
         trackItems(o.topTracks, o.artist.name, "top", limit = 5)
@@ -211,7 +204,7 @@ private fun LazyListScope.playlistItems(playlists: List<Playlist>) =
 private fun TopArtist(o: ArtistOverview) {
     Row(
         Modifier.fillMaxWidth().clickable(role = Role.Button) {
-            ArtistCache.overviews[o.artist.id] = o
+            ArtistCache.overviews.putIfAbsent(o.artist.id, o)
             Chrome.push(Route.Artist(o.artist.id))
         }
             .padding(horizontal = ListGutter, vertical = 8.dp),

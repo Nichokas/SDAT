@@ -31,13 +31,14 @@ struct LoopingVideo: UIViewRepresentable {
 
     func makeUIView(context: Context) -> PlayerView { PlayerView() }
     func updateUIView(_ view: PlayerView, context: Context) { view.load(url) }
-    static func dismantleUIView(_ view: PlayerView, coordinator: ()) { view.player.pause() }
+    static func dismantleUIView(_ view: PlayerView, coordinator: ()) { view.stop() }
 
     final class PlayerView: UIView {
         override static var layerClass: AnyClass { AVPlayerLayer.self }
         let player = AVQueuePlayer()
         private var looper: AVPlayerLooper?
         private var url: URL?
+        private var loadTask: Task<Void, Never>?
 
         init() {
             super.init(frame: .zero)
@@ -55,10 +56,32 @@ struct LoopingVideo: UIViewRepresentable {
 
         @objc private func resume() { player.play() }
 
+        func stop() {
+            loadTask?.cancel()
+            loadTask = nil
+            player.pause()
+        }
+
         func load(_ url: URL) {
             guard url != self.url else { return }
             self.url = url
-            looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
+            loadTask?.cancel()
+            if let local = CoverVideoStore.shared.cachedURL(for: url) {
+                attach(local)
+                return
+            }
+            // Stream progressively on the first view while warming the disk cache for future views.
+            attach(url)
+            loadTask = Task.detached(priority: .utility) {
+                _ = await CoverVideoStore.shared.localURL(for: url)
+            }
+        }
+
+        private func attach(_ fileOrRemote: URL) {
+            looper?.disableLooping()
+            looper = nil
+            player.removeAllItems()
+            looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: fileOrRemote))
             player.play()
         }
     }
@@ -76,18 +99,21 @@ enum CoverURL {
             }
         }
     }
-    static func sized(_ url: String, points: CGFloat, kind: Kind = .album) -> String {
+    static func sized(_ url: String, points: CGFloat, kind: Kind = .album, scale: CGFloat = 3) -> String {
+        sized(url, pixels: Int(ceil(points * max(scale, 1))), kind: kind)
+    }
+
+    static func sized(_ url: String, pixels: Int, kind: Kind = .album) -> String {
         // Parsed by hand: this runs for every cover in every row render, and a regex
         // is compiled anew on each call.
-        guard url.contains("resources.tidal.com/images/"), points > 0,
+        guard url.contains("resources.tidal.com/images/"), pixels > 0,
               let slash = url.lastIndex(of: "/"), let dot = url.lastIndex(of: "."), slash < dot else { return url }
         let ext = url[url.index(after: dot)...]
         let dims = url[url.index(after: slash)..<dot].split(separator: "x", omittingEmptySubsequences: false)
         guard ext == "jpg" || ext == "png", dims.count == 2,
               dims.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isNumber) }) else { return url }
-        let px = Int(points * 3)
         let sizes = ext == "png" ? Kind.profile.sizes : kind.sizes
-        let size = sizes.first { $0 >= px } ?? sizes.last!
+        let size = sizes.first { $0 >= pixels } ?? sizes.last!
         return "\(url[...slash])\(size)x\(size).\(ext)"
     }
 }
@@ -97,11 +123,12 @@ enum CoverURL {
 struct CachedImage: View {
     let url: String?
     var kind: CoverURL.Kind = .album
+    @Environment(\.displayScale) private var displayScale
     @State private var image: UIImage?
     @State private var loadedURL: String?
     @State private var width: CGFloat = 0
 
-    private var target: String? { url.map { CoverURL.sized($0, points: width, kind: kind) } }
+    private var target: String? { url.map { CoverURL.sized($0, points: width, kind: kind, scale: displayScale) } }
 
     var body: some View {
         Rectangle().fill(Color.primary.opacity(0.08))
@@ -128,7 +155,7 @@ struct CachedImage: View {
                 }
                 // Downloaded artwork first: no network and works offline. Through the store, so
                 // the file is decoded off the main thread and only once, at the size shown.
-                let px = kind.sizes.first { $0 >= Int(width * 3) } ?? kind.sizes.last!
+                let px = kind.sizes.first { $0 >= Int(ceil(width * max(displayScale, 1))) } ?? kind.sizes.last!
                 // A cancelled load keeps running past its awaits; it must not overwrite the
                 // artwork of the target that replaced it.
                 if let u = url, let f = Downloads.shared.coverFile(forRemote: u),

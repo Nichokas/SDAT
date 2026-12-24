@@ -253,7 +253,7 @@ private fun MiniPlayer(playback: Playback) {
 @Composable
 private fun MiniRing(progress: () -> Double, spinning: Boolean, modifier: Modifier) {
     val colors = SdatTheme.colors
-    val q by animateFloatAsState(progress().coerceIn(0.0, 1.0).toFloat(), tween(250, easing = LinearEasing), label = "progress")
+    val q = animateFloatAsState(progress().coerceIn(0.0, 1.0).toFloat(), tween(250, easing = LinearEasing), label = "progress")
     // Composed only while spinning: an idle infinite transition would keep animating unseen.
     val phase = if (spinning) {
         rememberInfiniteTransition(label = "spin").animateFloat(0f, 1f, infiniteRepeatable(tween(1200, easing = LinearEasing)), label = "phase")
@@ -288,13 +288,14 @@ private fun MiniRing(progress: () -> Double, spinning: Boolean, modifier: Modifi
         onDrawBehind {
             drawRoundRect(colors.separator, Offset(left, top), Size(right - left, bottom - top), CornerRadius(r), style = Stroke(w))
             played.reset()
+            val progressVal = q.value
             if (phase != null) {
                 val from = phase.value * length
                 val to = from + length / 4
                 measure.getSegment(from, minOf(to, length), played, true)
                 if (to > length) measure.getSegment(0f, to - length, played, true)
-            } else if (q > 0f) {
-                measure.getSegment(0f, q * length, played, true)
+            } else if (progressVal > 0f) {
+                measure.getSegment(0f, progressVal * length, played, true)
             }
             drawPath(played, colors.accent, style = stroke)
         }

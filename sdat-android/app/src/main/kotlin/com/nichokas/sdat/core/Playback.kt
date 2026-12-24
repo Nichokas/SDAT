@@ -1363,7 +1363,11 @@ private fun metadata(t: Track) = MediaMetadata.Builder()
     .setTitle(t.displayTitle)
     .setArtist(t.artistLine)
     .setAlbumTitle(t.album?.title)
-    .setArtworkUri(Downloads.coverFile(t.album?.coverUrlLarge)?.let(Uri::fromFile) ?: t.album?.coverUrlLarge?.let(Uri::parse))
+    .setArtworkUri(
+        Downloads.coverFile(t.album?.coverUrlLarge)?.let(Uri::fromFile)
+            ?: Downloads.coverFile(t.album?.coverUrl)?.let(Uri::fromFile)
+            ?: (t.album?.coverUrl ?: t.album?.coverUrlLarge)?.let { Uri.parse(com.nichokas.sdat.ui.CoverUrl.sized(it, 640)) },
+    )
     .build()
 
 internal fun clampSeek(secs: Double, duration: Double) = if (duration > 0) secs.coerceIn(0.0, duration) else maxOf(secs, 0.0)

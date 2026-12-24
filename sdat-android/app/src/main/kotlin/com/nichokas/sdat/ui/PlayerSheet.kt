@@ -46,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -458,6 +459,9 @@ private fun Scrubber(playback: Playback, modifier: Modifier = Modifier) {
         }
         val end = dragEnd ?: maxOf(playback.duration, 1.0)
         val displayed = if (locked) shown else scrub ?: shown
+        val shownSec by remember(locked, playback.duration) {
+            derivedStateOf { (if (locked) shown else scrub ?: shown).toInt() }
+        }
         // The quality's touch target reaches under the slider's, so its text can sit close to the bar.
         Column(modifier, verticalArrangement = Arrangement.spacedBy((-6).dp)) {
             Slider(
@@ -481,14 +485,19 @@ private fun Scrubber(playback: Playback, modifier: Modifier = Modifier) {
                     dragEnd = null
                 },
             )
-            Box(Modifier.fillMaxWidth()) {
-                val digits = SdatType.caption1.copy(fontFeatureSettings = "tnum")
-                val secondary = SdatTheme.colors.secondaryContent
-                Text(Fmt.time(displayed), Modifier.align(Alignment.CenterStart), style = digits, color = secondary)
-                QualityBadge(playback, Modifier.align(Alignment.Center))
-                Text("-" + Fmt.time(maxOf(0.0, playback.duration - displayed)), Modifier.align(Alignment.CenterEnd), style = digits, color = secondary)
-            }
+            ScrubberTimes(playback, shownSec)
         }
+    }
+}
+
+@Composable
+private fun ScrubberTimes(playback: Playback, shownSec: Int) {
+    Box(Modifier.fillMaxWidth()) {
+        val digits = SdatType.caption1.copy(fontFeatureSettings = "tnum")
+        val secondary = SdatTheme.colors.secondaryContent
+        Text(Fmt.time(shownSec.toDouble()), Modifier.align(Alignment.CenterStart), style = digits, color = secondary)
+        QualityBadge(playback, Modifier.align(Alignment.Center))
+        Text("-" + Fmt.time(maxOf(0.0, playback.duration - shownSec)), Modifier.align(Alignment.CenterEnd), style = digits, color = secondary)
     }
 }
 

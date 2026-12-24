@@ -106,9 +106,9 @@ fun CoverPlane(tracks: List<Track>, background: Color, placeholder: Color, onTap
         val margin = 75f
         val (w, h) = maxWidth.value to maxHeight.value
         val context = LocalContext.current
-        // One rendition and decode size for every row, so a cover is fetched, decoded and cached once, and a
-        // tile entering the screen finds it in the memory cache on its first frame.
-        val coverPx = (plane.largestSize * px).roundToInt()
+        // One rendition and decode size for every row, capped at 320 px so covers stay sharp on
+        // ~160 dp tiles without downloading 640x640 JPEGs for the whole plane.
+        val coverPx = minOf((plane.largestSize * px).roundToInt(), 320)
         // The pan changes every frame of a drag or fling. Composition sees only the set of
         // visible cells, which changes when a tile enters or leaves; the tiles follow the pan
         // in the layout phase.
@@ -118,17 +118,34 @@ fun CoverPlane(tracks: List<Track>, background: Color, placeholder: Color, onTap
                 plane.cells(view.x - margin, view.y - margin, view.x + w + margin, view.y + h + margin)
             }
         }
-        // Every cover reaches the disk cache before a fling can, a few at a time so the tiles on screen are
-        // not queued behind the whole pool. Those tiles load their own covers; warming them too would
-        // download them twice, since Coil does not merge identical requests in flight.
-        LaunchedEffect(tracks, coverPx) {
+        // Only warm a one-screen ring around the viewport instead of downloading all 320 covers at
+        // launch; track already-warmed indices so panning never repeats work.
+        val warmed = remember(tracks, coverPx) { HashSet<Int>() }
+        val prefetchBucket by remember(plane, px, w, h) {
+            derivedStateOf {
+                val view = pan / px
+                val step = maxOf(minOf(w, h) * 0.5f, 160f)
+                (view.x / step).toInt() to (view.y / step).toInt()
+            }
+        }
+        LaunchedEffect(tracks, coverPx, prefetchBucket) {
             val loader = SingletonImageLoader.get(context)
             val permits = Semaphore(4)
+            val view = pan / px
+            val padX = maxOf(w * 0.85f, margin * 2f)
+            val padY = maxOf(h * 0.85f, margin * 2f)
             val onScreen = cells.mapTo(HashSet()) { plane.index(it) }
-            for ((i, track) in tracks.withIndex()) {
-                if (i in onScreen) continue
-                val url = track.album?.coverUrl?.let { CoverUrl.sized(it, coverPx) } ?: continue
-                launch { permits.withPermit { loader.execute(coverRequest(context, url, coverPx)) } }
+            warmed.addAll(onScreen)
+            val nearby = plane.cells(view.x - padX, view.y - padY, view.x + w + padX, view.y + h + padY)
+            val launched = HashSet<Int>()
+            for (cell in nearby) {
+                val i = plane.index(cell)
+                if (i in warmed || !launched.add(i)) continue
+                val url = tracks[i].album?.coverUrl?.let { CoverUrl.sized(it, coverPx) } ?: continue
+                launch {
+                    val result = permits.withPermit { loader.execute(coverRequest(context, url, coverPx)) }
+                    if (result is coil3.request.SuccessResult) warmed.add(i)
+                }
             }
         }
         for (cell in cells) {

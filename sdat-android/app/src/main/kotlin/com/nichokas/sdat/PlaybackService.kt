@@ -1,11 +1,16 @@
 package com.nichokas.sdat
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.compose.runtime.snapshotFlow
+import androidx.media3.common.util.BitmapLoader
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
@@ -14,11 +19,19 @@ import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionCommands
 import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
+import coil3.SingletonImageLoader
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.toBitmap
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
 import com.nichokas.sdat.core.Favs
 import com.nichokas.sdat.core.Playback
+import java.io.IOException
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -38,6 +51,7 @@ class PlaybackService : MediaSessionService() {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val favourites = NotificationFavouriteActions()
         val session = MediaSession.Builder(this, playback.sessionPlayer).setSessionActivity(open)
+            .setBitmapLoader(CoilBitmapLoader(applicationContext, scope))
             .setCallback(Callback(playback, favourites)).build()
         this.session = session
         // A restored queue is idle until played; by default an idle player gets no notification, and with it no lock
@@ -153,5 +167,42 @@ internal class NotificationFavouriteActions(private val clock: () -> Long = Syst
 
     private companion object {
         const val FAVOURITE_GRACE_MS = 5_000L
+    }
+}
+
+/** Routes MediaSession artwork loads through Coil's RAM and disk cache instead of downloading a separate copy. */
+@OptIn(UnstableApi::class)
+private class CoilBitmapLoader(
+    private val context: Context,
+    private val scope: kotlinx.coroutines.CoroutineScope,
+) : BitmapLoader {
+    override fun supportsMimeType(mimeType: String): Boolean = mimeType.startsWith("image/")
+
+    override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> {
+        val bitmap = BitmapFactory.decodeByteArray(data, 0, data.size)
+            ?: return Futures.immediateFailedFuture(IOException("Could not decode image data"))
+        return Futures.immediateFuture(bitmap)
+    }
+
+    override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> {
+        val future = SettableFuture.create<Bitmap>()
+        scope.launch(Dispatchers.IO) {
+            try {
+                val request = ImageRequest.Builder(context)
+                    .data(uri)
+                    .size(640)
+                    .allowHardware(false)
+                    .build()
+                val result = SingletonImageLoader.get(context).execute(request)
+                if (result is SuccessResult) {
+                    future.set(result.image.toBitmap())
+                } else {
+                    future.setException(IOException("Failed to load artwork $uri"))
+                }
+            } catch (e: Exception) {
+                future.setException(e)
+            }
+        }
+        return future
     }
 }

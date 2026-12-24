@@ -66,7 +66,18 @@ pub fn render_cover(cover: Cover, target: impl Fn(gdk::Paintable) + 'static) -> 
         if !cover.has_animated() || t.is_cancelled() {
             return;
         }
-        let media = gtk::MediaFile::for_file(&gio::File::for_uri(&cover.animated));
+        let media_file = match imgutil::cached_video_file(&cover.animated) {
+            Some(path) => gio::File::for_path(&path),
+            None => {
+                // Stream progressively on the first view while warming the disk cache for future views.
+                let url = cover.animated.clone();
+                glib::spawn_future_local(async move {
+                    let _ = imgutil::fetch_video_file(&url).await;
+                });
+                gio::File::for_uri(&cover.animated)
+            }
+        };
+        let media = gtk::MediaFile::for_file(&media_file);
         media.set_loop(true);
         media.set_muted(true);
         // Keep the media alive until it is prepared or fails. Dropping it while
@@ -104,7 +115,10 @@ pub fn render_cover(cover: Cover, target: impl Fn(gdk::Paintable) + 'static) -> 
 }
 
 /// A rounded square cover of `size` pixels that shows the placeholder until the artwork is rendered.
-pub fn cover_frame(cover: Cover, size: i32, radius: i32) -> gtk::AspectFrame {
+pub fn cover_frame(mut cover: Cover, size: i32, radius: i32) -> gtk::AspectFrame {
+    if size <= 64 {
+        cover.animated.clear();
+    }
     let img = gtk::Image::from_paintable(Some(&imgutil::missing_album()));
     img.set_pixel_size(size);
     img.connect_realize(move |i| {

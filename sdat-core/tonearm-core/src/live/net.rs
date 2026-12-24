@@ -220,24 +220,39 @@ type Peers = Arc<Mutex<HashMap<String, (u64, Outbox)>>>;
 /// Messages queued for one guest before it counts as too slow.
 const OUT_BUFFER: usize = 64;
 
+/// Pre-encoded framed message shared across every peer in a broadcast so the
+/// host serializes JSON once instead of once per guest.
+#[derive(Debug, Clone)]
+struct EncodedFrame {
+    bytes: Arc<[u8]>,
+    ends_stream: bool,
+}
+
+impl EncodedFrame {
+    fn encode(m: &Msg) -> Option<Self> {
+        let bytes = proto::encode(m).ok()?;
+        Some(Self { bytes: bytes.into(), ends_stream: matches!(m, Msg::End { .. } | Msg::Reject { .. }) })
+    }
+}
+
 /// Bounded outbound queue of one guest connection. A guest that stops
 /// reading fills it; it is then disconnected instead of growing memory.
 #[derive(Debug, Clone)]
 struct Outbox {
-    tx: mpsc::Sender<Msg>,
+    tx: mpsc::Sender<EncodedFrame>,
     kicked: Arc<Stop>,
 }
 
 impl Outbox {
-    fn new() -> (Self, mpsc::Receiver<Msg>) {
+    fn new() -> (Self, mpsc::Receiver<EncodedFrame>) {
         let (tx, rx) = mpsc::channel(OUT_BUFFER);
         (Self { tx, kicked: Arc::default() }, rx)
     }
     /// A full queue (guest stopped reading) or a closed one (the writer hit a
     /// dead stream) disconnects the guest, so it reconnects instead of
     /// silently missing every update.
-    fn send(&self, m: Msg) {
-        if self.tx.try_send(m).is_err() {
+    fn send(&self, f: EncodedFrame) {
+        if self.tx.try_send(f).is_err() {
             self.kicked.trigger();
         }
     }
@@ -258,14 +273,27 @@ fn route_from(peers: &Peers, outs: Vec<super::session::Out>, own: Option<(&str, 
     let p = peers.lock().unwrap_or_else(PoisonError::into_inner);
     for o in outs {
         match o.to {
-            To::All => p.values().for_each(|(_, tx)| tx.send(o.msg.clone())),
+            To::All => {
+                if !p.is_empty()
+                    && let Some(frame) = EncodedFrame::encode(&o.msg)
+                {
+                    for (_, tx) in p.values() {
+                        tx.send(frame.clone());
+                    }
+                }
+            }
             To::Peer(id) => {
-                if let Some((own_id, tx)) = own
+                let target = if let Some((own_id, tx)) = own
                     && own_id == id
                 {
-                    tx.send(o.msg);
-                } else if let Some((_, tx)) = p.get(&id) {
-                    tx.send(o.msg);
+                    Some(tx)
+                } else {
+                    p.get(&id).map(|(_, tx)| tx)
+                };
+                if let Some(tx) = target
+                    && let Some(frame) = EncodedFrame::encode(&o.msg)
+                {
+                    tx.send(frame);
                 }
             }
         }
@@ -567,12 +595,11 @@ async fn serve_guest(
     let kicked = Arc::clone(&tx.kicked);
     let mut guest = GuestConn { peer, token: next_token(), tx, registered: false };
     let writer = tokio::spawn(async move {
-        while let Some(m) = rx.recv().await {
-            let end = matches!(m, Msg::End { .. } | Msg::Reject { .. });
-            if write_msg(&mut send, &m).await.is_err() {
+        while let Some(frame) = rx.recv().await {
+            if send.write_all(&frame.bytes).await.is_err() {
                 break;
             }
-            if end {
+            if frame.ends_stream {
                 drop(send.finish());
                 break;
             }
@@ -1121,14 +1148,23 @@ mod tests {
         Outbox::new().0
     }
 
+    fn frame(m: &Msg) -> EncodedFrame {
+        EncodedFrame::encode(m).expect("encode frame")
+    }
+
+    fn recv_msg(rx: &mut mpsc::Receiver<EncodedFrame>) -> Result<Msg, mpsc::error::TryRecvError> {
+        let f = rx.try_recv()?;
+        Ok(proto::decode(&f.bytes[4..]).expect("decode frame"))
+    }
+
     #[test]
     fn guest_that_stops_reading_is_kicked() {
         let (out, mut rx) = Outbox::new();
         for _ in 0..OUT_BUFFER {
-            out.send(Msg::Bye);
+            out.send(frame(&Msg::Bye));
         }
         assert!(!out.kicked.is_set(), "a full but not overflowing buffer is fine");
-        out.send(Msg::Bye);
+        out.send(frame(&Msg::Bye));
         assert!(out.kicked.is_set(), "overflow disconnects the guest");
         // Memory stays bounded: nothing beyond the buffer was queued.
         let mut n = 0;
@@ -1142,7 +1178,7 @@ mod tests {
     fn guest_whose_writer_died_is_kicked() {
         let (out, rx) = Outbox::new();
         drop(rx);
-        out.send(Msg::Bye);
+        out.send(frame(&Msg::Bye));
         assert!(out.kicked.is_set(), "a dead outbound stream disconnects the guest so it reconnects");
     }
 
@@ -1169,8 +1205,8 @@ mod tests {
             super::super::session::Out { to: To::Peer("stranger".into()), msg: Msg::Reject { reason: RejectReason::BadSecret, proto: PROTO_VERSION } },
         ];
         route_from(&peers, outs, Some(("stranger", &utx)));
-        assert!(matches!(arx.try_recv(), Ok(Msg::Bye)));
-        assert!(matches!(urx.try_recv(), Ok(Msg::Reject { .. })), "reject reaches the caller");
+        assert!(matches!(recv_msg(&mut arx), Ok(Msg::Bye)));
+        assert!(matches!(recv_msg(&mut urx), Ok(Msg::Reject { .. })), "reject reaches the caller");
         assert!(urx.try_recv().is_err(), "broadcast does not reach an unaccepted connection");
     }
 
@@ -1233,7 +1269,7 @@ mod tests {
         let mut conn1 = GuestConn { peer: "g".into(), token: 1, tx: tx1, registered: false };
         conn1.on_message(&state, &peers, hello(), t0);
         assert!(conn1.registered);
-        assert!(matches!(rx1.try_recv(), Ok(Msg::Welcome { .. })));
+        assert!(matches!(recv_msg(&mut rx1), Ok(Msg::Welcome { .. })));
 
         // Reconnect arrives within RESYNC_MIN_NS while conn1 is still open:
         // host drops Hello silently, so conn2 must NOT register or steal peers["g"].
@@ -1247,7 +1283,7 @@ mod tests {
         // Broadcasts reach conn1 only, never unregistered conn2.
         let hb = state.lock().expect("state").tick(t0 + RESYNC_MIN_NS / 2);
         route(&peers, hb);
-        assert!(matches!(rx1.try_recv(), Ok(Msg::Heartbeat { .. })));
+        assert!(matches!(recv_msg(&mut rx1), Ok(Msg::Heartbeat { .. })));
         assert!(matches!(rx2.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
 
         // Non-Hello messages from unregistered conn2 are ignored (no Pong to conn1,
@@ -1261,7 +1297,7 @@ mod tests {
         conn2.on_message(&state, &peers, hello(), t0 + HELLO_RETRY_NS);
         assert!(conn2.registered);
         assert_eq!(peers.lock().expect("peers").get("g").map(|(t, _)| *t), Some(2));
-        assert!(matches!(rx2.try_recv(), Ok(Msg::Welcome { .. })));
+        assert!(matches!(recv_msg(&mut rx2), Ok(Msg::Welcome { .. })));
 
         // conn1 later closing does not drop the guest now owned by conn2.
         assert!(!conn1.disconnect(&state, &peers));
@@ -1280,21 +1316,21 @@ mod tests {
         let (tx1, mut rx1) = Outbox::new();
         let mut conn1 = GuestConn { peer: "g".into(), token: 1, tx: tx1, registered: false };
         conn1.on_message(&state, &peers, hello(&secret), 0);
-        assert!(matches!(rx1.try_recv(), Ok(Msg::Welcome { .. })));
+        assert!(matches!(recv_msg(&mut rx1), Ok(Msg::Welcome { .. })));
 
         // A second connection with a bad secret gets Reject itself without affecting conn1.
         let (tx_bad, mut rx_bad) = Outbox::new();
         let mut bad = GuestConn { peer: "g".into(), token: 2, tx: tx_bad, registered: false };
         bad.on_message(&state, &peers, hello("wrong"), RESYNC_MIN_NS);
         assert!(!bad.registered);
-        assert!(matches!(rx_bad.try_recv(), Ok(Msg::Reject { reason: RejectReason::BadSecret, .. })));
+        assert!(matches!(recv_msg(&mut rx_bad), Ok(Msg::Reject { reason: RejectReason::BadSecret, .. })));
         assert!(matches!(rx1.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
         assert!(!bad.disconnect(&state, &peers));
         assert_eq!(state.lock().expect("state").guests().len(), 1);
 
         // Refresh conn1's rate limit so conn2's first Hello is dropped, then disconnect conn1.
         conn1.on_message(&state, &peers, hello(&secret), RESYNC_MIN_NS);
-        assert!(matches!(rx1.try_recv(), Ok(Msg::Welcome { .. })));
+        assert!(matches!(recv_msg(&mut rx1), Ok(Msg::Welcome { .. })));
 
         let (tx2, mut rx2) = Outbox::new();
         let mut conn2 = GuestConn { peer: "g".into(), token: 3, tx: tx2, registered: false };
@@ -1309,7 +1345,7 @@ mod tests {
         assert!(!conn2.registered);
         conn2.on_message(&state, &peers, hello(&secret), 2 * RESYNC_MIN_NS);
         assert!(conn2.registered);
-        assert!(matches!(rx2.try_recv(), Ok(Msg::Welcome { .. })));
+        assert!(matches!(recv_msg(&mut rx2), Ok(Msg::Welcome { .. })));
         assert_eq!(state.lock().expect("state").guests().len(), 1);
     }
 
@@ -1325,14 +1361,14 @@ mod tests {
         let mut conn1 = GuestConn { peer: "g".into(), token: 1, tx: tx1, registered: false };
         conn1.on_message(&state, &peers, hello(&secret), 0);
         assert!(conn1.registered);
-        assert!(matches!(rx1.try_recv(), Ok(Msg::Welcome { .. })));
+        assert!(matches!(recv_msg(&mut rx1), Ok(Msg::Welcome { .. })));
 
         // Guest reconnects on a new connection and takes ownership of the peer entry.
         let (tx2, mut rx2) = Outbox::new();
         let mut conn2 = GuestConn { peer: "g".into(), token: 2, tx: tx2, registered: false };
         conn2.on_message(&state, &peers, hello(&secret), RESYNC_MIN_NS);
         assert!(conn2.registered);
-        assert!(matches!(rx2.try_recv(), Ok(Msg::Welcome { .. })));
+        assert!(matches!(recv_msg(&mut rx2), Ok(Msg::Welcome { .. })));
         assert!(conn1.tx.kicked.is_set(), "the superseded connection is closed instead of lingering");
         assert!(!conn2.tx.kicked.is_set());
 

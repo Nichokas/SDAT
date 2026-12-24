@@ -74,9 +74,8 @@ fn play(fut: impl std::future::Future<Output = anyhow::Result<()>> + 'static, to
 
 // ------------------------------------------------------------------ pages
 
-/// How many viewport heights ahead of the end we keep loaded. Go loaded at 80%
-/// of the content, which left the spinner visible on long lists.
-const PREFETCH_SCREENS: f64 = 3.0;
+/// How many viewport heights ahead of the end we keep loaded.
+const PREFETCH_SCREENS: f64 = 1.0;
 
 /// Whether to fetch another page: one request at a time, never after the end,
 /// and whenever less than `PREFETCH_SCREENS` viewports remain below the view
@@ -303,8 +302,10 @@ mod pagination_tests {
     fn fetches_only_when_close_to_the_end() {
         // 600px viewport at the top of 10000px of content: far from the end.
         assert!(!should_fetch(false, false, 0.0, 600.0, 10_000.0));
-        // Within three screens of the end: prefetch.
-        assert!(should_fetch(false, false, 7_700.0, 600.0, 10_000.0));
+        // Still nearly three screens away: do not eagerly fetch yet.
+        assert!(!should_fetch(false, false, 7_700.0, 600.0, 10_000.0));
+        // Within one screen of the end: prefetch.
+        assert!(should_fetch(false, false, 8_900.0, 600.0, 10_000.0));
         // Content shorter than the viewport.
         assert!(should_fetch(false, false, 0.0, 600.0, 300.0));
         // Just opened, first page fills 2 screens: prefetch the next one.
@@ -474,9 +475,7 @@ async fn paginated_media_cards<T: Clone + Send + 'static>(p: Paginator<T>, facto
 /// Appends the paginator's items the list doesn't show yet. Idempotent, so the
 /// scroll loader and a click-triggered full fetch can't duplicate rows.
 fn append_loaded_tracks(list: &TrackList, start: usize, tracks: &[Track]) {
-    for t in tracks.iter().skip(list.len().saturating_sub(start)).cloned() {
-        list.add_track(t);
-    }
+    list.add_tracks(tracks.iter().skip(list.len().saturating_sub(start)).cloned());
 }
 
 /// Clicking a row plays the list from it right away with what is loaded; more
@@ -610,9 +609,7 @@ async fn paginated_tracklist_page(p: SharedPaginator<Track>, columns: Vec<Col>, 
     let key = cache.as_ref().map(cache::Job::key);
     if let (Some(job), Some(cached)) = (cache, key.as_deref().and_then(cache::get)) {
         let list = TrackList::new(columns);
-        for t in cached.iter().cloned() {
-            list.add_track(t);
-        }
+        list.add_tracks(cached.iter().cloned());
         if let Some(s) = source {
             play_whole_list_on_click(&list, None, move || s.clone());
         }
@@ -626,9 +623,7 @@ async fn paginated_tracklist_page(p: SharedPaginator<Track>, columns: Vec<Col>, 
         service::next_page(&p).await?
     };
     let list = TrackList::new(columns);
-    for t in first {
-        list.add_track(t);
-    }
+    list.add_tracks(first);
     if let Some(s) = source {
         play_whole_list_on_click(&list, Some(Arc::clone(&p)), move || s.clone());
     }
@@ -688,6 +683,10 @@ fn tracklist_scroller(list: &TrackList, margin: i32) -> gtk::ScrolledWindow {
 
 /// Refetches a cached list in the background and updates the page if it changed.
 fn revalidate(job: cache::Job, cached: Vec<Track>, list: &TrackList) {
+    const REVALIDATE_TTL: std::time::Duration = std::time::Duration::from_mins(5);
+    if cache::is_fresh(&job.key(), REVALIDATE_TTL) {
+        return;
+    }
     let lw = list.downgrade();
     glib::spawn_future_local(async move {
         let key = job.key();
@@ -1060,10 +1059,12 @@ async fn feed() -> Response {
         }
     }
     body.append(&bx);
-    if has_unseen
-        && let Err(e) = api::run(move || api::feed_seen(&uid)).await
-    {
-        log::warn!("failed to mark the feed as seen: {e:#}");
+    if has_unseen {
+        glib::spawn_future_local(async move {
+            if let Err(e) = api::run(move || api::feed_seen(&uid)).await {
+                log::warn!("failed to mark the feed as seen: {e:#}");
+            }
+        });
     }
     let c = adw::Clamp::new().hpadding(8);
     c.set_child(Some(&body));

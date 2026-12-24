@@ -1,9 +1,26 @@
 //! Small helpers replacing schwifty's fluent widget modifiers.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use adw::prelude::*;
+
+thread_local! {
+    static CSS_PROVIDERS: RefCell<HashMap<String, gtk::CssProvider>> = RefCell::new(HashMap::new());
+}
+
+fn shared_css_provider(css: String) -> gtk::CssProvider {
+    CSS_PROVIDERS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(provider) = cache.get(&css) {
+            return provider.clone();
+        }
+        let provider = gtk::CssProvider::new();
+        provider.load_from_string(&css);
+        cache.insert(css, provider.clone());
+        provider
+    })
+}
 
 /// Fluent modifiers implemented for every widget (schwifty's template.go/css.go).
 pub trait W: IsA<gtk::Widget> + Sized {
@@ -75,8 +92,7 @@ pub trait W: IsA<gtk::Widget> + Sized {
     /// Per-widget CSS (schwifty CSSWithCallback): `rule` receives the css name.
     #[expect(deprecated, reason = "GTK has no non-deprecated per-widget style provider; mirrors schwifty")]
     fn css_with(self, rule: impl FnOnce(&str) -> String) -> Self {
-        let provider = gtk::CssProvider::new();
-        provider.load_from_string(&rule(self.css_name().as_str()));
+        let provider = shared_css_provider(rule(self.css_name().as_str()));
         self.style_context().add_provider(&provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
         self
     }

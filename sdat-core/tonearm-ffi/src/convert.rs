@@ -71,7 +71,7 @@ pub struct ArtistRef {
 
 impl From<&model::ArtistInfo> for ArtistRef {
     fn from(a: &model::ArtistInfo) -> Self {
-        ArtistRef { id: a.id.clone(), name: a.name.clone(), picture_url: opt(a.cover(SMALL).static_) }
+        ArtistRef { id: a.id.clone(), name: a.name.clone(), picture_url: opt(a.cover.cover_static(SMALL)) }
     }
 }
 
@@ -92,9 +92,9 @@ impl From<&model::AlbumInfo> for AlbumRef {
         AlbumRef {
             id: a.id.clone(),
             title: a.title.clone(),
-            cover_url: opt(a.cover(SMALL).static_),
-            cover_url_large: opt(a.cover(LARGE).static_),
-            cover_video_url: opt(a.cover(VIDEO).animated),
+            cover_url: opt(a.cover.cover_static(SMALL)),
+            cover_url_large: opt(a.cover.cover_static(LARGE)),
+            cover_video_url: opt(a.cover.cover_animated(VIDEO)),
         }
     }
 }
@@ -185,9 +185,9 @@ impl From<&model::Album> for Album {
             id: a.info.id.clone(),
             title: a.info.title.clone(),
             artists: a.artists.iter().map(ArtistRef::from).collect(),
-            cover_url: opt(a.info.cover(SMALL).static_),
-            cover_url_large: opt(a.info.cover(LARGE).static_),
-            cover_video_url: opt(a.info.cover(VIDEO).animated),
+            cover_url: opt(a.info.cover.cover_static(SMALL)),
+            cover_url_large: opt(a.info.cover.cover_static(LARGE)),
+            cover_video_url: opt(a.info.cover.cover_animated(VIDEO)),
             release_date: a.info.released_at.map(|d| d.to_string()),
             track_count: u32::try_from(a.count).unwrap_or(0),
             duration_secs: u32::try_from(a.info.duration.as_secs()).unwrap_or(u32::MAX),
@@ -220,8 +220,8 @@ impl From<&model::Playlist> for Playlist {
             description: p.info.description.clone(),
             is_mix: p.info.is_mix(),
             creator: p.creator.as_ref().map(|c| c.name.clone()),
-            cover_url: opt(p.info.cover(SMALL).static_),
-            cover_url_large: opt(p.info.cover(LARGE).static_),
+            cover_url: opt(p.info.cover.cover_static(SMALL)),
+            cover_url_large: opt(p.info.cover.cover_static(LARGE)),
             track_count: u32::try_from(p.count).unwrap_or(0),
             duration_secs: u32::try_from(p.info.duration.as_secs()).unwrap_or(u32::MAX),
             updated_at: p.info.updated_at.or(p.info.created_at).map(|d| d.timestamp()),
@@ -243,7 +243,7 @@ impl From<&model::Artist> for Artist {
         Artist {
             id: a.info.id.clone(),
             name: a.info.name.clone(),
-            picture_url: opt(a.info.cover(ARTIST_LARGE).static_),
+            picture_url: opt(a.info.cover.cover_static(ARTIST_LARGE)),
             bio: a.description.clone(),
             followers: a.follower_count,
         }

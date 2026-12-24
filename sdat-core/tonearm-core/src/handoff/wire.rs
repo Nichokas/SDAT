@@ -191,7 +191,8 @@ fn unix_ms(s: &str) -> Option<i64> {
 }
 
 fn included_objects(v: &Value) -> openapi::IncludedObjects {
-    v.get("included").and_then(|i| serde::Deserialize::deserialize(i).ok()).unwrap_or_default()
+    let document = json!({ "included": v.get("included") });
+    openapi::from_value_lenient::<openapi::Response<serde::de::IgnoredAny>>(document).map_or_default(|r| r.included)
 }
 
 fn track(included: &openapi::IncludedObjects, rel: &Value) -> Option<Track> {
@@ -256,6 +257,11 @@ pub(super) fn head(queue: &str) -> Result<Head> {
     call(Method::GET, &format!("/v2/playQueues/{queue}?include=changeEventStream,{inc}"), None).map(|v| parse_head(&v))
 }
 
+/// Queue head without track metadata or event stream (revision, repeat, and current entry linkage only).
+pub(super) fn head_bare(queue: &str) -> Result<Head> {
+    call(Method::GET, &format!("/v2/playQueues/{queue}?includeLinkage=current"), None).map(|v| parse_head(&v))
+}
+
 /// [`head`] for showing or playing the current track: the included
 /// metadata can be missing while the queue still names the track.
 pub(super) fn head_with_track(queue: &str) -> Result<Head> {
@@ -288,24 +294,36 @@ fn future(queue: &str, cap: usize, with_tracks: bool, mut get: impl FnMut(&str) 
     loop {
         let v = get(&path)?;
         let page = if with_tracks { included_objects(&v) } else { openapi::IncludedObjects::default() };
-        for rel in v.get("data").and_then(Value::as_array).into_iter().flatten() {
-            let Some(e) = entry(rel) else { continue };
-            if with_tracks {
-                // Entries and tracks stay aligned: a track whose metadata is
-                // missing is looked up, and left out of both if that fails too.
-                let found = match track(&page, rel) {
-                    Some(t) => Some(t),
-                    // Gone from the catalogue: left out. Any other failure fails the read, which is retried.
-                    None => match crate::service::get_track(&e.track_id) {
-                        Ok(t) => Some(t),
-                        Err(CoreError::Http { status: 404, .. }) => None,
-                        Err(e) => return Err(e),
-                    },
-                };
-                let Some(t) = found else { continue };
+        if with_tracks {
+            let mut page_rows: Vec<(Entry, Option<Track>)> = Vec::new();
+            let mut missing_ids: Vec<String> = Vec::new();
+            for rel in v.get("data").and_then(Value::as_array).into_iter().flatten() {
+                let Some(e) = entry(rel) else { continue };
+                let found = track(&page, rel);
+                if found.is_none() {
+                    missing_ids.push(e.track_id.clone());
+                }
+                page_rows.push((e, found));
+            }
+            let fetched: std::collections::HashMap<String, Track> = if missing_ids.is_empty() {
+                std::collections::HashMap::new()
+            } else {
+                crate::service::get_tracks(&missing_ids)?
+                    .into_iter()
+                    .map(|t| (t.id().to_owned(), t))
+                    .collect()
+            };
+            for (e, found) in page_rows {
+                let Some(t) = found.or_else(|| fetched.get(&e.track_id).cloned()) else { continue };
+                entries.push(e);
                 out.push(t);
             }
-            entries.push(e);
+        } else {
+            for rel in v.get("data").and_then(Value::as_array).into_iter().flatten() {
+                if let Some(e) = entry(rel) {
+                    entries.push(e);
+                }
+            }
         }
         match str_at(&v, "/links/next") {
             Some(next) if entries.len() < cap => path = format!("/v2{next}"),
@@ -461,6 +479,15 @@ mod tests {
         assert_eq!(t.album.map(|a| a.title).as_deref(), Some("Album"));
         assert_eq!(t.artists.first().map(|a| a.name.as_str()), Some("Artist"));
         assert_eq!(h.stream.as_deref(), Some("https://pulsar.tidal.com/playQueues/q1"));
+    }
+
+    #[test]
+    fn a_track_repeated_in_the_head_is_merged() {
+        let mut head: Value = serde_json::from_str(HEAD).expect("json");
+        let repeated = json!({ "id": "40475829", "type": "tracks", "attributes": { "popularity": 0.5 } });
+        head["included"].as_array_mut().expect("included").push(repeated);
+        let t = parse_head(&head).track.expect("track");
+        assert_eq!((t.title(), t.duration().as_secs()), ("Song", 195));
     }
 
     #[test]

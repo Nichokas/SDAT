@@ -302,11 +302,18 @@ final class Player: LivePlaybackPort {
         invalidatePreload()
     }
 
-    func addToQueue(_ track: Track) {
+    func addToQueue(_ track: Track) { addToQueue([track]) }
+
+    func addToQueue(_ tracks: [Track]) {
+        guard !tracks.isEmpty else { return }
         if Live.shared.refusesOffline() { return }
         defer { persist() }
-        if current == nil { play([track]); return }
-        userQueue.append(track)
+        if current == nil, let first = tracks.first {
+            userQueue.append(contentsOf: tracks.dropFirst())
+            play([first])
+            return
+        }
+        userQueue.append(contentsOf: tracks)
         invalidatePreload()
     }
 
@@ -1500,7 +1507,7 @@ final class Player: LivePlaybackPort {
     @ObservationIgnored private var lastSave = Date.distantPast
     @ObservationIgnored private var restoring = true
 
-    @ObservationIgnored private var queueVersion = 0
+    @ObservationIgnored private(set) var queueVersion = 0
     @ObservationIgnored private var savedQueueVersion = -1
     @ObservationIgnored private var savedQueueRange = 0..<0
     @ObservationIgnored private var queueID = 0
@@ -1868,10 +1875,15 @@ final class Player: LivePlaybackPort {
     }
 
     private func loadArtwork(_ track: Track) async {
-        var data = Downloads.shared.localCover(track.id).flatMap { try? Data(contentsOf: $0) }
-        if data == nil, let url = track.coverURLLarge { data = try? await URLSession.shared.data(from: url).0 }
-        guard let data,
-              let image = UIImage(data: data), current?.id == track.id else { return }
+        let image: UIImage?
+        if let local = Downloads.shared.localCover(track.id) {
+            image = await ImageStore.shared.image(local.absoluteString, maxPixel: 640)
+        } else if let urlStr = track.album?.coverUrl ?? track.album?.coverUrlLarge {
+            image = await ImageStore.shared.image(CoverURL.sized(urlStr, pixels: 640))
+        } else {
+            image = nil
+        }
+        guard let image, current?.id == track.id else { return }
         artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
         updateNowPlaying()
     }

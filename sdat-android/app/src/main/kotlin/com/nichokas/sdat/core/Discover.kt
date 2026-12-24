@@ -16,6 +16,8 @@ import uniffi.tonearm_ffi.Track
 import uniffi.tonearm_ffi.homeMixes
 
 private const val POOL_TARGET = 320
+private const val MIN_FRESH_COVERS = 100
+private const val POOL_TTL_MS = 6L * 3600_000L
 
 /**
  * Discover's plane and home mixes for the session. They outlive the tab, as on iOS, so switching tabs neither
@@ -44,10 +46,15 @@ object Discover {
         error = null
         if (tracks.isEmpty()) tracks = withContext(Dispatchers.IO) { cache.load() }
         val hadCache = tracks.isNotEmpty()
+        val cacheFresh = tracks.size >= MIN_FRESH_COVERS && withContext(Dispatchers.IO) { cache.isFresh(POOL_TTL_MS) }
         val pool = CoverPool()
         var cutShort = false
         try {
             mixes = homeMixes()
+            if (cacheFresh) {
+                loaded = epoch == DiscoverCache.epoch
+                return
+            }
             Shuffle(mixes).use { source ->
                 repeat(10) {
                     val batch = try {
@@ -68,7 +75,7 @@ object Discover {
             }
             // A refresh cut short by the network shows what arrived, but keeps the saved pool and is retried on the
             // next load.
-            loaded = pool.tracks.isNotEmpty() && !cutShort
+            loaded = pool.tracks.isNotEmpty() && !cutShort && epoch == DiscoverCache.epoch
             if (loaded) pool.tracks.toList().let { withContext(Dispatchers.IO) { cache.save(it, epoch) } }
             if (pool.tracks.isEmpty() && !hadCache) error = "Your home mixes have no covers yet."
         } catch (e: CancellationException) {
@@ -78,6 +85,12 @@ object Discover {
         }
         // The cached plane stays on screen this session; the fresh pool shows on the next launch.
         if (!hadCache) tracks = pool.tracks.toList()
+    }
+
+    /** Drops the saved pool, so every load fetches for the new region until one succeeds. */
+    fun regionChanged(cache: DiscoverCache) {
+        cache.clear()
+        loaded = false
     }
 
     /** The next account starts from its own pool. */

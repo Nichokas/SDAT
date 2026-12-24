@@ -4,6 +4,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,11 +27,14 @@ pub fn strip_nulls(v: &mut Value) {
 
 pub fn from_value_lenient<T: DeserializeOwned>(mut v: Value) -> serde_json::Result<T> {
     strip_nulls(&mut v);
+    merge_repeated_included(&mut v);
     serde_json::from_value(v)
 }
 
+/// Decodes straight into `T`; a document that repeats an included object or has unexpected nulls takes the slower way
+/// through a [`Value`].
 pub fn from_slice_lenient<T: DeserializeOwned>(b: &[u8]) -> serde_json::Result<T> {
-    from_value_lenient(serde_json::from_slice(b)?)
+    serde_json::from_slice(b).or_else(|_| from_value_lenient(serde_json::from_slice(b)?))
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -38,6 +42,7 @@ pub fn from_slice_lenient<T: DeserializeOwned>(b: &[u8]) -> serde_json::Result<T
 pub struct Response<D> {
     #[serde(deserialize_with = "de_null_default")]
     pub data: D,
+    #[serde(deserialize_with = "decode_included")]
     pub included: IncludedObjects,
     #[serde(deserialize_with = "de_null_default")]
     pub links: Links,
@@ -71,10 +76,80 @@ pub struct Relationship {
 pub type Relationships = Response<Vec<Relationship>>;
 
 #[derive(Debug, Clone)]
+enum IncludedBody {
+    Album(Box<AlbumData>),
+    Artist(Box<ArtistData>),
+    Artwork(ArtworkData),
+    Genre(GenreData),
+    Lyrics(LyricsData),
+    Playlist(Box<PlaylistData>),
+    Track(Box<TrackData>),
+    Raw(Value),
+}
+
+#[derive(Debug, Clone)]
 pub struct IncludedObject {
     pub id: String,
     pub type_: String,
-    pub raw: Value,
+    body: IncludedBody,
+}
+
+impl IncludedObject {
+    pub fn deserialize_lenient<T: DeserializeOwned>(&self) -> Option<T> {
+        match &self.body {
+            IncludedBody::Raw(v) => from_value_lenient(v.clone()).ok(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_album(&self) -> Option<&AlbumData> {
+        match &self.body {
+            IncludedBody::Album(d) => Some(d),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_artist(&self) -> Option<&ArtistData> {
+        match &self.body {
+            IncludedBody::Artist(d) => Some(d),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_artwork(&self) -> Option<&ArtworkData> {
+        match &self.body {
+            IncludedBody::Artwork(d) => Some(d),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_genre(&self) -> Option<&GenreData> {
+        match &self.body {
+            IncludedBody::Genre(d) => Some(d),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_lyrics(&self) -> Option<&LyricsData> {
+        match &self.body {
+            IncludedBody::Lyrics(d) => Some(d),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_playlist(&self) -> Option<&PlaylistData> {
+        match &self.body {
+            IncludedBody::Playlist(d) => Some(d),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_track(&self) -> Option<&TrackData> {
+        match &self.body {
+            IncludedBody::Track(d) => Some(d),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -84,9 +159,9 @@ struct IncludedIndex {
     by_type: HashMap<String, HashMap<String, usize>>,
 }
 
-/// Included objects, de-duplicated by (type, id) with their JSON deep-merged,
-/// mirroring the Go implementation (jsons.Merge). Shared, because every object
-/// read out of a response carries all of its included objects.
+/// Included objects by `(type, id)`. Decoding fails on a repeated one, which [`from_value_lenient`] merges first.
+///
+/// Shared via `Arc` because every object read out of a response carries all of its included objects.
 #[derive(Debug, Clone, Default)]
 pub struct IncludedObjects(Arc<IncludedIndex>);
 
@@ -111,26 +186,275 @@ fn merge_json(a: &mut Value, b: Value) {
     }
 }
 
-impl<'de> Deserialize<'de> for IncludedObjects {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw: Option<Vec<Value>> = Option::deserialize(deserializer)?;
-        let raw = raw.unwrap_or_default();
-        let mut objects: Vec<IncludedObject> = Vec::with_capacity(raw.len());
-        let mut by_type: HashMap<String, HashMap<String, usize>> = HashMap::new();
-        for v in raw {
-            let id = v.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
-            let type_ = v.get("type").and_then(Value::as_str).unwrap_or_default().to_string();
-            let bucket = by_type.entry(type_.clone()).or_default();
-            if let Some(&idx) = bucket.get(&id) {
-                merge_json(&mut objects[idx].raw, v);
-            } else {
-                let idx = objects.len();
-                bucket.insert(id.clone(), idx);
-                objects.push(IncludedObject { id, type_, raw: v });
+/// Merges the included objects that share a type and id, mirroring the Go implementation (`jsons.Merge`), in `document`
+/// and in the relationships of its objects, which are documents too.
+fn merge_repeated_included(document: &mut Value) {
+    if let Some(Value::Array(included)) = document.get_mut("included") {
+        merge_repeated(included);
+    }
+    for key in ["data", "included"] {
+        let objects = match document.get_mut(key) {
+            Some(Value::Array(objects)) => objects.as_mut_slice(),
+            Some(object) => std::slice::from_mut(object),
+            None => continue,
+        };
+        objects.iter_mut().filter_map(|object| object.get_mut("relationships")).for_each(merge_repeated_in_relationships);
+    }
+}
+
+fn merge_repeated_in_relationships(relationships: &mut Value) {
+    relationships.as_object_mut().into_iter().flat_map(serde_json::Map::values_mut).for_each(merge_repeated_included);
+}
+
+fn merge_repeated(included: &mut Vec<Value>) {
+    let mut at: HashMap<(String, String), usize> = HashMap::with_capacity(included.len());
+    let mut merged: Vec<Value> = Vec::with_capacity(included.len());
+    for object in std::mem::take(included) {
+        let text = |key| object.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+        match at.entry((text("type"), text("id"))) {
+            Entry::Occupied(first) => merge_json(&mut merged[*first.get()], object),
+            Entry::Vacant(new) => {
+                new.insert(merged.len());
+                merged.push(object);
             }
         }
-        Ok(IncludedObjects(Arc::new(IncludedIndex { objects, by_type })))
     }
+    *included = merged;
+}
+
+struct ParsedIncluded {
+    id: String,
+    type_: String,
+    body: IncludedBody,
+}
+
+fn is_known_type(t: &str) -> bool {
+    matches!(
+        t,
+        OBJECT_TYPE_TRACKS
+            | OBJECT_TYPE_ALBUMS
+            | OBJECT_TYPE_ARTISTS
+            | OBJECT_TYPE_ARTWORKS
+            | OBJECT_TYPE_GENRES
+            | OBJECT_TYPE_LYRICS
+            | OBJECT_TYPE_PLAYLISTS
+    )
+}
+
+fn decode_relationships<T: DeserializeOwned + Default>(mut v: Option<Value>) -> T {
+    if let Some(relationships) = &mut v {
+        merge_repeated_in_relationships(relationships);
+    }
+    decode_val_or_default(v)
+}
+
+fn decode_val_or_default<T: DeserializeOwned + Default>(v: Option<Value>) -> T {
+    v.and_then(|val| from_value_lenient::<Option<T>>(val).ok().flatten()).unwrap_or_default()
+}
+
+impl<'de> Deserialize<'de> for ParsedIncluded {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{IgnoredAny, MapAccess, Visitor};
+
+        struct ItemVisitor;
+        impl<'de> Visitor<'de> for ItemVisitor {
+            type Value = ParsedIncluded;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a JSON:API included object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut id = String::new();
+                let mut type_ = String::new();
+
+                let mut track_attrs: Option<TrackAttributes> = None;
+                let mut track_rels: Option<TrackRelationships> = None;
+                let mut album_attrs: Option<AlbumAttributes> = None;
+                let mut album_rels: Option<AlbumRelationships> = None;
+                let mut artist_attrs: Option<ArtistAttributes> = None;
+                let mut artist_rels: Option<ArtistRelationships> = None;
+                let mut artwork_attrs: Option<ArtworkAttributes> = None;
+                let mut genre_attrs: Option<GenreAttributes> = None;
+                let mut lyrics_attrs: Option<LyricsAttributes> = None;
+                let mut playlist_attrs: Option<PlaylistAttributes> = None;
+                let mut playlist_rels: Option<PlaylistRelationships> = None;
+
+                let mut raw_attrs: Option<Value> = None;
+                let mut raw_rels: Option<Value> = None;
+                let mut extra: Option<serde_json::Map<String, Value>> = None;
+
+                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "id" => {
+                            id = map.next_value::<Option<String>>()?.unwrap_or_default();
+                        }
+                        "type" => {
+                            type_ = map.next_value::<Option<String>>()?.unwrap_or_default();
+                            if is_known_type(&type_) {
+                                extra = None;
+                            }
+                        }
+                        "attributes" => match type_.as_str() {
+                            OBJECT_TYPE_TRACKS => {
+                                track_attrs = map.next_value::<Option<TrackAttributes>>()?;
+                            }
+                            OBJECT_TYPE_ALBUMS => {
+                                album_attrs = map.next_value::<Option<AlbumAttributes>>()?;
+                            }
+                            OBJECT_TYPE_ARTISTS => {
+                                artist_attrs = map.next_value::<Option<ArtistAttributes>>()?;
+                            }
+                            OBJECT_TYPE_ARTWORKS => {
+                                artwork_attrs = map.next_value::<Option<ArtworkAttributes>>()?;
+                            }
+                            OBJECT_TYPE_GENRES => {
+                                genre_attrs = map.next_value::<Option<GenreAttributes>>()?;
+                            }
+                            OBJECT_TYPE_LYRICS => {
+                                lyrics_attrs = map.next_value::<Option<LyricsAttributes>>()?;
+                            }
+                            OBJECT_TYPE_PLAYLISTS => {
+                                playlist_attrs = map.next_value::<Option<PlaylistAttributes>>()?;
+                            }
+                            _ => {
+                                raw_attrs = Some(map.next_value::<Value>()?);
+                            }
+                        },
+                        "relationships" => match type_.as_str() {
+                            OBJECT_TYPE_TRACKS => {
+                                track_rels = map.next_value::<Option<TrackRelationships>>()?;
+                            }
+                            OBJECT_TYPE_ALBUMS => {
+                                album_rels = map.next_value::<Option<AlbumRelationships>>()?;
+                            }
+                            OBJECT_TYPE_ARTISTS => {
+                                artist_rels = map.next_value::<Option<ArtistRelationships>>()?;
+                            }
+                            OBJECT_TYPE_PLAYLISTS => {
+                                playlist_rels = map.next_value::<Option<PlaylistRelationships>>()?;
+                            }
+                            OBJECT_TYPE_ARTWORKS | OBJECT_TYPE_GENRES | OBJECT_TYPE_LYRICS => {
+                                let _ = map.next_value::<IgnoredAny>()?;
+                            }
+                            _ => {
+                                raw_rels = Some(map.next_value::<Value>()?);
+                            }
+                        },
+                        _ => {
+                            if is_known_type(&type_) {
+                                let _ = map.next_value::<IgnoredAny>()?;
+                            } else {
+                                let v = map.next_value::<Value>()?;
+                                extra.get_or_insert_with(serde_json::Map::new).insert(key.into_owned(), v);
+                            }
+                        }
+                    }
+                }
+
+                let body = match type_.as_str() {
+                    OBJECT_TYPE_TRACKS => IncludedBody::Track(Box::new(TrackData {
+                        id: id.clone(),
+                        type_: type_.clone(),
+                        attributes: track_attrs.unwrap_or_else(|| decode_val_or_default(raw_attrs)),
+                        relationships: track_rels.unwrap_or_else(|| decode_relationships(raw_rels)),
+                    })),
+                    OBJECT_TYPE_ALBUMS => IncludedBody::Album(Box::new(AlbumData {
+                        id: id.clone(),
+                        type_: type_.clone(),
+                        attributes: album_attrs.unwrap_or_else(|| decode_val_or_default(raw_attrs)),
+                        relationships: album_rels.unwrap_or_else(|| decode_relationships(raw_rels)),
+                    })),
+                    OBJECT_TYPE_ARTISTS => IncludedBody::Artist(Box::new(ArtistData {
+                        id: id.clone(),
+                        type_: type_.clone(),
+                        attributes: artist_attrs.unwrap_or_else(|| decode_val_or_default(raw_attrs)),
+                        relationships: artist_rels.unwrap_or_else(|| decode_relationships(raw_rels)),
+                    })),
+                    OBJECT_TYPE_ARTWORKS => IncludedBody::Artwork(ArtworkData {
+                        id: id.clone(),
+                        type_: type_.clone(),
+                        attributes: artwork_attrs.unwrap_or_else(|| decode_val_or_default(raw_attrs)),
+                    }),
+                    OBJECT_TYPE_GENRES => IncludedBody::Genre(GenreData {
+                        id: id.clone(),
+                        attributes: genre_attrs.unwrap_or_else(|| decode_val_or_default(raw_attrs)),
+                    }),
+                    OBJECT_TYPE_LYRICS => IncludedBody::Lyrics(LyricsData {
+                        id: id.clone(),
+                        attributes: lyrics_attrs.unwrap_or_else(|| decode_val_or_default(raw_attrs)),
+                    }),
+                    OBJECT_TYPE_PLAYLISTS => IncludedBody::Playlist(Box::new(PlaylistData {
+                        id: id.clone(),
+                        type_: type_.clone(),
+                        attributes: playlist_attrs.unwrap_or_else(|| decode_val_or_default(raw_attrs)),
+                        relationships: playlist_rels.unwrap_or_else(|| decode_relationships(raw_rels)),
+                    })),
+                    _ => {
+                        let mut m = extra.unwrap_or_default();
+                        m.insert("id".into(), Value::String(id.clone()));
+                        m.insert("type".into(), Value::String(type_.clone()));
+                        if let Some(a) = raw_attrs {
+                            m.insert("attributes".into(), a);
+                        }
+                        if let Some(r) = raw_rels {
+                            m.insert("relationships".into(), r);
+                        }
+                        IncludedBody::Raw(Value::Object(m))
+                    }
+                };
+
+                Ok(ParsedIncluded { id, type_, body })
+            }
+        }
+
+        deserializer.deserialize_map(ItemVisitor)
+    }
+}
+
+/// Not a `Deserialize` impl, so included objects are only read as part of a [`Response`], where repeats can be merged.
+fn decode_included<'de, D: Deserializer<'de>>(deserializer: D) -> Result<IncludedObjects, D::Error> {
+    use serde::de::{SeqAccess, Visitor};
+
+    struct SeqVisitor;
+    impl<'de> Visitor<'de> for SeqVisitor {
+        type Value = IncludedObjects;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("an optional array of included objects")
+        }
+
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(IncludedObjects::default())
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(IncludedObjects::default())
+        }
+
+        fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+            deserializer.deserialize_seq(self)
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut objects: Vec<IncludedObject> = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+            let mut by_type: HashMap<String, HashMap<String, usize>> = HashMap::new();
+            while let Some(item) = seq.next_element::<ParsedIncluded>()? {
+                let bucket = if let Some(b) = by_type.get_mut(&item.type_) {
+                    b
+                } else {
+                    by_type.entry(item.type_.clone()).or_default()
+                };
+                if bucket.insert(item.id.clone(), objects.len()).is_some() {
+                    return Err(serde::de::Error::custom("an included object is repeated"));
+                }
+                objects.push(IncludedObject { id: item.id, type_: item.type_, body: item.body });
+            }
+            Ok(IncludedObjects(Arc::new(IncludedIndex { objects, by_type })))
+        }
+    }
+
+    deserializer.deserialize_option(SeqVisitor)
 }
 
 pub const OBJECT_TYPE_ALBUMS: &str = "albums";
@@ -191,40 +515,57 @@ impl IncludedObjects {
         found
     }
 
-    fn plain<T: DeserializeOwned>(&self, rels: &[Relationship], t: &str) -> Vec<T> {
-        self.from_relationships(rels, t)
-            .into_iter()
-            .filter_map(|o| T::deserialize(&o.raw).ok())
-            .collect()
-    }
-
-    fn wrap<T: DeserializeOwned>(&self, rels: &[Relationship], t: &str) -> Vec<Response<T>> {
-        self.plain::<T>(rels, t)
-            .into_iter()
-            .map(|data| Response { data, included: self.clone(), links: Links::default() })
-            .collect()
+    pub(crate) fn iter_typed<'a>(&'a self, rels: &'a [Relationship], t: &'a str) -> impl Iterator<Item = &'a IncludedObject> + 'a {
+        let bucket = (!rels.is_empty()).then(|| self.0.by_type.get(t)).flatten();
+        rels.iter().filter_map(move |rel| {
+            let bucket = bucket?;
+            if !rel.type_.is_empty() && rel.type_ != t {
+                return None;
+            }
+            bucket.get(&rel.id).map(|&idx| &self.0.objects[idx])
+        })
     }
 
     pub fn plain_artworks(&self, rels: &[Relationship]) -> Artworks {
-        Artworks(self.plain(rels, OBJECT_TYPE_ARTWORKS))
+        Artworks(self.iter_typed(rels, OBJECT_TYPE_ARTWORKS).filter_map(|o| o.as_artwork().cloned()).collect())
     }
     pub fn albums(&self, rels: &[Relationship]) -> Vec<Album> {
-        self.wrap(rels, OBJECT_TYPE_ALBUMS)
+        self.iter_typed(rels, OBJECT_TYPE_ALBUMS)
+            .filter_map(|o| o.as_album().cloned())
+            .map(|data| Response { data, included: self.clone(), links: Links::default() })
+            .collect()
     }
     pub fn artists(&self, rels: &[Relationship]) -> Vec<Artist> {
-        self.wrap(rels, OBJECT_TYPE_ARTISTS)
+        self.iter_typed(rels, OBJECT_TYPE_ARTISTS)
+            .filter_map(|o| o.as_artist().cloned())
+            .map(|data| Response { data, included: self.clone(), links: Links::default() })
+            .collect()
     }
     pub fn playlists(&self, rels: &[Relationship]) -> Vec<Playlist> {
-        self.wrap(rels, OBJECT_TYPE_PLAYLISTS)
+        self.iter_typed(rels, OBJECT_TYPE_PLAYLISTS)
+            .filter_map(|o| o.as_playlist().cloned())
+            .map(|data| Response { data, included: self.clone(), links: Links::default() })
+            .collect()
     }
     pub fn tracks(&self, rels: &[Relationship]) -> Vec<Track> {
-        self.wrap(rels, OBJECT_TYPE_TRACKS)
+        self.iter_typed(rels, OBJECT_TYPE_TRACKS)
+            .filter_map(|o| o.as_track().cloned())
+            .map(|data| Response { data, included: self.clone(), links: Links::default() })
+            .collect()
+    }
+    pub fn track(&self, rel: &Relationship) -> Option<Track> {
+        if !rel.type_.is_empty() && rel.type_ != OBJECT_TYPE_TRACKS {
+            return None;
+        }
+        let idx = *self.0.by_type.get(OBJECT_TYPE_TRACKS)?.get(&rel.id)?;
+        let data = self.0.objects[idx].as_track()?.clone();
+        Some(Response { data, included: self.clone(), links: Links::default() })
     }
     pub fn plain_genres(&self, rels: &[Relationship]) -> Vec<GenreData> {
-        self.plain(rels, OBJECT_TYPE_GENRES)
+        self.iter_typed(rels, OBJECT_TYPE_GENRES).filter_map(|o| o.as_genre().cloned()).collect()
     }
     pub fn plain_lyrics(&self, rels: &[Relationship]) -> Vec<LyricsData> {
-        self.plain(rels, OBJECT_TYPE_LYRICS)
+        self.iter_typed(rels, OBJECT_TYPE_LYRICS).filter_map(|o| o.as_lyrics().cloned()).collect()
     }
 }
 
@@ -890,11 +1231,57 @@ mod tests {
             {"id":"1","type":"tracks","attributes":{"title":"a"}},
             {"id":"1","type":"tracks","relationships":{"albums":{"data":[{"id":"9","type":"albums"}]}}}
         ]}"#;
-        let r: Relationships = serde_json::from_str(json).unwrap();
+        let r: Relationships = from_slice_lenient(json.as_bytes()).unwrap();
         assert_eq!(r.included.len(), 1);
         let t = r.included.tracks(&[Relationship { id: "1".into(), meta: None, type_: "tracks".into() }]);
         assert_eq!(t[0].data.attributes.title, "a");
         assert_eq!(t[0].data.relationships.albums.data[0].id, "9");
+    }
+
+    #[test]
+    fn included_merge_ignores_null_attributes() {
+        let json = r#"{"data":[],"included":[
+            {"id":"1","type":"tracks","attributes":{"title":"Keep Me"}},
+            {"id":"1","type":"tracks","attributes":null,"relationships":{"albums":{"data":[{"id":"9","type":"albums"}]}}}
+        ]}"#;
+        let r: Relationships = from_slice_lenient(json.as_bytes()).expect("decode");
+        assert_eq!(r.included.len(), 1);
+        let t = r.included.tracks(&[Relationship { id: "1".into(), meta: None, type_: "tracks".into() }]);
+        assert_eq!(t[0].data.attributes.title, "Keep Me");
+        assert_eq!(t[0].data.relationships.albums.data[0].id, "9");
+    }
+
+    #[test]
+    fn included_merge_keeps_fields_the_repeated_object_leaves_out() {
+        let json = r#"{"data":[],"included":[
+            {"id":"1","type":"tracks","attributes":{"title":"Song","duration":"PT3M"}},
+            {"id":"2","type":"albums","relationships":{"items":{"links":{"meta":{"nextCursor":"20"}}}}},
+            {"id":"1","type":"tracks","attributes":{"popularity":0.8}},
+            {"id":"1","type":"tracks","attributes":{}},
+            {"id":"2","type":"albums","relationships":{"items":{"links":{"meta":{"nextCursor":null}}}}}
+        ]}"#;
+        let r: Relationships = from_slice_lenient(json.as_bytes()).expect("decode");
+        assert_eq!(r.included.len(), 2);
+        let rel = |id: &str, t: &str| [Relationship { id: id.into(), meta: None, type_: t.into() }];
+        let track = &r.included.tracks(&rel("1", "tracks"))[0].data;
+        assert_eq!(track.attributes.title, "Song");
+        assert_eq!(track.attributes.duration.as_secs(), 180);
+        assert!((track.attributes.popularity - 0.8).abs() < f64::EPSILON);
+        let items = &r.included.albums(&rel("2", "albums"))[0].data.relationships.items;
+        assert_eq!(items.links.meta.as_ref().and_then(|m| m.next_cursor.as_deref()), Some("20"));
+    }
+
+    #[test]
+    fn repeated_objects_in_a_relationship_are_merged() {
+        let albums = r#""relationships":{"albums":{"data":[{"id":"9","type":"albums"}],"included":[
+            {"id":"9","type":"albums","attributes":{"title":"Album"}},{"id":"9","type":"albums","attributes":{"popularity":0.5}}]}}"#;
+        // The type decides how the relationships are decoded, so it matters which comes first.
+        for track in [format!(r#"{{"id":"1","type":"tracks",{albums}}}"#), format!(r#"{{{albums},"id":"1","type":"tracks"}}"#)] {
+            let json = format!(r#"{{"data":[{{"id":"1","type":"tracks"}}],"included":[{track}]}}"#);
+            let r: Relationships = from_slice_lenient(json.as_bytes()).expect("decode");
+            let albums = &r.included.tracks(&r.data)[0].data.relationships.albums;
+            assert_eq!(albums.included.albums(&albums.data)[0].data.attributes.title, "Album", "{track}");
+        }
     }
 
     #[test]

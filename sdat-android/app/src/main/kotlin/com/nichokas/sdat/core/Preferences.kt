@@ -249,8 +249,9 @@ fun eraseAll(context: Context, session: Session, prefs: Preferences, secrets: Se
     crashReporting.reset()
     diagClear()
     Vault.forget()
-    Region.select(null)
+    Region.select(null, DiscoverCache.of(context))
     eraseScope.launch(Dispatchers.IO) {
+        CoverVideoCache.release()
         // diagClear emptied the diagnostics files; the core keeps diag.log open, so its directory stays.
         val diag = File(context.filesDir, "diag")
         listOf(context.cacheDir, context.filesDir).forEach { dir -> dir.listFiles()?.filter { it != diag }?.forEach { it.deleteRecursively() } }

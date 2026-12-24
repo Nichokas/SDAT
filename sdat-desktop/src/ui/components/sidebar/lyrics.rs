@@ -90,6 +90,8 @@ struct View {
     lines: RefCell<Vec<gtk::Button>>,
     sub: Cell<Option<Subscription>>,
     generation: Cell<u64>,
+    current_track: RefCell<Option<crate::model::Track>>,
+    fetched_track_id: RefCell<Option<String>>,
 }
 
 thread_local! {
@@ -148,6 +150,9 @@ impl View {
         overlay.add_overlay(&sync);
         let panel = adw::Bin::new();
         panel.set_child(Some(&status(&tr("No Song Currently Playing"), Some("no-track-symbolic"), false)));
+        panel.connect_map(|_| {
+            maybe_load_for_visible_panel();
+        });
         View {
             scrolled,
             scroll_anim,
@@ -157,6 +162,8 @@ impl View {
             lines: RefCell::new(Vec::new()),
             sub: Cell::new(None),
             generation: Cell::new(0),
+            current_track: RefCell::new(None),
+            fetched_track_id: RefCell::new(None),
         }
     }
 }
@@ -257,10 +264,11 @@ fn set_lines(lines: Vec<Line>, timed: bool, track_id: &str) {
     let timings = Rc::new(timings);
     let generation = v.generation.get();
     let sub = player::playback_state_changed().on(move |ps| {
-        if view().generation.get() != generation {
+        let v = view();
+        if v.generation.get() != generation {
             return true;
         }
-        if ps.status != PlaybackStatus::Playing {
+        if ps.status != PlaybackStatus::Playing || !v.panel.is_mapped() {
             return false;
         }
         let mut has_active = false;
@@ -295,6 +303,45 @@ fn set_lines(lines: Vec<Line>, timed: bool, track_id: &str) {
     v.sub.set(Some(sub));
 }
 
+fn maybe_load_for_visible_panel() {
+    let v = view();
+    if !v.panel.is_mapped() {
+        return;
+    }
+    let Some(track) = v.current_track.borrow().clone() else {
+        return;
+    };
+    let id = track.id().to_string();
+    if v.fetched_track_id.borrow().as_deref() == Some(id.as_str()) {
+        return;
+    }
+    *v.fetched_track_id.borrow_mut() = Some(id.clone());
+    v.panel.set_child(Some(&status(&tr("Loading Lyrics"), None, true)));
+    let generation = v.generation.get();
+    glib::spawn_future_local(async move {
+        let r = api::run(move || get_lyrics(&id)).await;
+        let v = view();
+        if v.generation.get() != generation {
+            return;
+        }
+        match r {
+            Err(e) => {
+                log::error!("Error while fetching lyrics error={e:#}");
+                *v.fetched_track_id.borrow_mut() = None;
+                v.panel.set_child(Some(&status(&tr("Error Fetching Lyrics"), Some("dialog-error-symbolic"), false)));
+            }
+            Ok((text, _)) if text.is_empty() => {
+                v.panel.set_child(Some(&status(&tr("No Lyrics Available"), Some("no-lyrics-symbolic"), false)));
+            }
+            Ok((text, timed)) => {
+                let lines = if timed { parse_lrc(&text, track.duration()) } else { parse_untimed(&text) };
+                set_lines(lines, timed, track.id());
+                v.panel.set_child(Some(&v.overlay));
+            }
+        }
+    });
+}
+
 pub fn init() {
     player::track_changed().on_lazy(|ev| {
         let v = view();
@@ -305,37 +352,22 @@ pub fn init() {
         v.scroll_anim.pause();
         v.scrolled.vadjustment().set_value(0.0);
         manually_scrolled().set(false);
-        v.panel.set_child(Some(&status(&tr("Loading Lyrics"), None, true)));
         v.scrolled.set_child(gtk::Widget::NONE);
         v.lines.borrow_mut().clear();
         *v.active.borrow_mut() = None;
+        *v.fetched_track_id.borrow_mut() = None;
         let Some(ev) = ev.clone() else {
+            *v.current_track.borrow_mut() = None;
             v.panel.set_child(Some(&status(&tr("No Song Currently Playing"), Some("no-track-symbolic"), false)));
             return false;
         };
-        let generation = v.generation.get();
-        glib::spawn_future_local(async move {
-            let id = ev.track.id().to_string();
-            let r = api::run(move || get_lyrics(&id)).await;
-            let v = view();
-            if v.generation.get() != generation {
-                return;
-            }
-            match r {
-                Err(e) => {
-                    log::error!("Error while fetching lyrics error={e:#}");
-                    v.panel.set_child(Some(&status(&tr("Error Fetching Lyrics"), Some("dialog-error-symbolic"), false)));
-                }
-                Ok((text, _)) if text.is_empty() => {
-                    v.panel.set_child(Some(&status(&tr("No Lyrics Available"), Some("no-lyrics-symbolic"), false)));
-                }
-                Ok((text, timed)) => {
-                    let lines = if timed { parse_lrc(&text, ev.track.duration()) } else { parse_untimed(&text) };
-                    set_lines(lines, timed, ev.track.id());
-                    v.panel.set_child(Some(&v.overlay));
-                }
-            }
-        });
+        *v.current_track.borrow_mut() = Some(ev.track);
+        // Defer the network request until the Lyrics panel is actually visible.
+        if v.panel.is_mapped() {
+            maybe_load_for_visible_panel();
+        } else {
+            v.panel.set_child(Some(&status(&tr("Loading Lyrics"), None, true)));
+        }
         false
     });
 }

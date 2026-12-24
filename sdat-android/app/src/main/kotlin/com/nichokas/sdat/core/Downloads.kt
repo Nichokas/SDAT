@@ -7,11 +7,13 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
-import java.net.HttpURLConnection
 import java.net.URI
+import okhttp3.Request
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -308,16 +310,24 @@ object Downloads {
         var spec: Pair<Int?, Int?> = null to null
         val name = "${t.id}.mp4"
         val tmp = File(dir, partName(t.id))
+        var out: BufferedOutputStream? = null
         try {
-            save { dir.mkdirs(); tmp.delete() }
+            // `out` is set inside the block: a cancelled `save` drops what it returns, and the stream would stay open.
+            val streamOut = save {
+                dir.mkdirs()
+                tmp.delete()
+                BufferedOutputStream(FileOutputStream(tmp), 64 * 1024).also { out = it }
+            }
             for ((i, uri) in parts.withIndex()) {
                 val data = get(uri)
                 if (i == 0) spec = Hls.audioSpec(data)
-                save { tmp.appendBytes(data) }
+                save { streamOut.write(data) }
                 sizes[i] = data.size.toLong()
                 queue = queue.progress(t.id, (i + 1.0) / parts.size)
             }
             save {
+                streamOut.close()
+                out = null
                 val playlist = Hls.localPlaylist(name, sizes[0], media.segments.mapIndexed { i, seg -> seg to sizes[i + 1] })
                 File(dir, playlistName(t.id)).writeText(playlist)
                 val dst = File(dir, name)
@@ -348,7 +358,10 @@ object Downloads {
                 trackNumber = detail?.tracks?.indexOfFirst { it.id == t.id }?.takeIf { it >= 0 }?.plus(1),
             )
         } catch (e: Throwable) {
-            withContext(NonCancellable + writes) { discard(t.id) }
+            withContext(NonCancellable + writes) {
+                runCatching { out?.close() }
+                discard(t.id)
+            }
             throw e
         }
     }
@@ -420,14 +433,12 @@ object Downloads {
             if (!prefs.downloadOverCellular && onCellular()) throw DownloadFailure.cellular
             try {
                 return withContext(Dispatchers.IO) {
-                    val c = uri.toURL().openConnection() as HttpURLConnection
-                    c.connectTimeout = TIMEOUT_MS
-                    c.readTimeout = TIMEOUT_MS
-                    try {
-                        if (c.responseCode !in 200..299) throw IOException("HTTP ${c.responseCode}")
+                    val req = Request.Builder().url(uri.toString()).build()
+                    SdatHttp.client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
                         // A blocking read ignores cancellation, so it is checked between chunks.
                         val body = ByteArrayOutputStream()
-                        c.inputStream.use { input ->
+                        (resp.body ?: throw IOException("Empty HTTP body")).byteStream().use { input ->
                             val buf = ByteArray(64 * 1024)
                             while (true) {
                                 ensureActive()
@@ -436,9 +447,7 @@ object Downloads {
                                 body.write(buf, 0, n)
                             }
                         }
-                        body.toByteArray() to c.url.toURI()
-                    } finally {
-                        c.disconnect()
+                        body.toByteArray() to resp.request.url.toUri()
                     }
                 }
             } catch (e: CancellationException) {
@@ -491,7 +500,6 @@ object Downloads {
 
     private const val INDEX = "index.json"
     private const val PENDING = "pending.json"
-    private const val TIMEOUT_MS = 30_000
 }
 
 internal fun shouldRestorePending(pendingLoaded: Boolean, frozen: Boolean, restoring: Boolean) =

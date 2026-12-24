@@ -501,29 +501,60 @@ fn pump_host_enqueue() {
             };
             let mut tracks = Vec::new();
             let mut deferred = false;
-            for (idx, id) in ids.iter().enumerate() {
-                if !guest_request_still_valid(generation) {
-                    break;
+            let mut handled_batch = false;
+            if ids.len() > 1 {
+                if guest_request_still_valid(generation) {
+                    let fetch_ids = ids.clone();
+                    let res = crate::api::run(move || crate::service::get_tracks(&fetch_ids)).await;
+                    if peer_offline().get() {
+                        HOST_ENQUEUE.with(|q| q.borrow_mut().push_front((generation, ids, ticket.take())));
+                        break;
+                    } else {
+                        match res {
+                            Ok(found) if ticket.is_some() => {
+                                tracks = found;
+                                handled_batch = true;
+                            }
+                            Ok(found) if guest_request_still_valid(generation) => {
+                                player::add_tracklist_to_user_queue(found);
+                                handled_batch = true;
+                            }
+                            Ok(_) => handled_batch = true,
+                            Err(e) => {
+                                // Fall back to per-track fetches so one bad ID or transient error doesn't drop the whole batch.
+                                log::warn!("batched guest track lookup failed, falling back count={} error={e}", ids.len());
+                            }
+                        }
+                    }
+                } else {
+                    handled_batch = true;
                 }
-                if peer_offline().get() {
-                    let rest = if ticket.is_some() { ids.clone() } else { ids[idx..].to_vec() };
-                    HOST_ENQUEUE.with(|q| q.borrow_mut().push_front((generation, rest, ticket.take())));
-                    deferred = true;
-                    break;
-                }
-                let fetch_id = id.clone();
-                let res = crate::api::run(move || crate::service::get_track(&fetch_id)).await;
-                if peer_offline().get() {
-                    let rest = if ticket.is_some() { ids.clone() } else { ids[idx..].to_vec() };
-                    HOST_ENQUEUE.with(|q| q.borrow_mut().push_front((generation, rest, ticket.take())));
-                    deferred = true;
-                    break;
-                }
-                match res {
-                    Ok(track) if ticket.is_some() => tracks.push(track),
-                    Ok(track) if guest_request_still_valid(generation) => player::add_tracklist_to_user_queue(vec![track]),
-                    Ok(_) => {}
-                    Err(e) => log::warn!("failed to queue a guest track id={id} error={e}"),
+            }
+            if !handled_batch {
+                for (idx, id) in ids.iter().enumerate() {
+                    if !guest_request_still_valid(generation) {
+                        break;
+                    }
+                    if peer_offline().get() {
+                        let rest = if ticket.is_some() { ids.clone() } else { ids[idx..].to_vec() };
+                        HOST_ENQUEUE.with(|q| q.borrow_mut().push_front((generation, rest, ticket.take())));
+                        deferred = true;
+                        break;
+                    }
+                    let fetch_id = id.clone();
+                    let res = crate::api::run(move || crate::service::get_track(&fetch_id)).await;
+                    if peer_offline().get() {
+                        let rest = if ticket.is_some() { ids.clone() } else { ids[idx..].to_vec() };
+                        HOST_ENQUEUE.with(|q| q.borrow_mut().push_front((generation, rest, ticket.take())));
+                        deferred = true;
+                        break;
+                    }
+                    match res {
+                        Ok(track) if ticket.is_some() => tracks.push(track),
+                        Ok(track) if guest_request_still_valid(generation) => player::add_tracklist_to_user_queue(vec![track]),
+                        Ok(_) => {}
+                        Err(e) => log::warn!("failed to queue a guest track id={id} error={e}"),
+                    }
                 }
             }
             if deferred {

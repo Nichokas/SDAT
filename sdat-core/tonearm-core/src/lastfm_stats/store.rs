@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -44,33 +44,83 @@ fn days_for(range: Range) -> Option<Day> {
     }
 }
 
+/// Short in-memory lifetime for the current open period so all cards on one Stats screen share one chart fetch.
+const LIVE_TTL_SECS: i64 = 120;
+
+enum FlightState<V> {
+    Pending,
+    Ready(V),
+    Failed,
+}
+
+/// Coalesces concurrent fetches of the same key on a [`Memo`].
+struct InFlight<V> {
+    done: Mutex<FlightState<V>>,
+    cv: Condvar,
+}
+
+impl<V: Clone> InFlight<V> {
+    fn new() -> Arc<Self> {
+        Arc::new(Self { done: Mutex::new(FlightState::Pending), cv: Condvar::new() })
+    }
+
+    fn finish(&self, v: Option<V>) {
+        *self.done.lock().unwrap_or_else(PoisonError::into_inner) = match v {
+            Some(val) => FlightState::Ready(val),
+            None => FlightState::Failed,
+        };
+        self.cv.notify_all();
+    }
+
+    fn wait(&self) -> Option<V> {
+        let mut g = self.done.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            match &*g {
+                FlightState::Pending => g = self.cv.wait(g).unwrap_or_else(PoisonError::into_inner),
+                FlightState::Ready(v) => return Some(v.clone()),
+                FlightState::Failed => return None,
+            }
+        }
+    }
+}
+
 /// Answers used until the day they expire. The file has them as a list of those that have not, because a JSON key can
 /// only be a string.
-pub struct Memo<K, V>(BTreeMap<K, (Day, V, bool)>);
+pub struct Memo<K, V> {
+    entries: BTreeMap<K, (Day, V, bool)>,
+    live: BTreeMap<K, (i64, V)>,
+    in_flight: BTreeMap<K, Arc<InFlight<V>>>,
+}
 
 impl<K, V> Default for Memo<K, V> {
     fn default() -> Self {
-        Self(BTreeMap::new())
+        Self { entries: BTreeMap::new(), live: BTreeMap::new(), in_flight: BTreeMap::new() }
     }
 }
 
 impl<K: Ord, V> Memo<K, V> {
     fn remove_expired(&mut self, day: Day) {
-        self.0.retain(|_, (expires, _, _)| *expires > day);
+        self.entries.retain(|_, (expires, _, _)| *expires > day);
+        let now = now_unix();
+        self.live.retain(|_, (expires, _)| *expires > now);
     }
 }
 
 impl<K: Serialize, V: Serialize> Serialize for Memo<K, V> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let today = today();
-        serializer.collect_seq(self.0.iter().filter(|(_, (expires, _, on_disk))| *expires > today && *on_disk).map(|(k, (expires, v, _))| (k, expires, v)))
+        serializer.collect_seq(self.entries.iter().filter(|(_, (expires, _, on_disk))| *expires > today && *on_disk).map(|(k, (expires, v, _))| (k, expires, v)))
     }
 }
 
 impl<'de, K: Ord + Deserialize<'de>, V: Deserialize<'de>> Deserialize<'de> for Memo<K, V> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let (today, entries) = (today(), Vec::<(K, Day, V)>::deserialize(deserializer)?);
-        Ok(Self(entries.into_iter().filter(|(_, expires, _)| *expires > today).map(|(k, expires, v)| (k, (expires, v, true))).collect()))
+        Ok(Self {
+            entries: entries.into_iter().filter(|(_, expires, _)| *expires > today).map(|(k, expires, v)| (k, (expires, v, true))).collect(),
+            live: BTreeMap::new(),
+            in_flight: BTreeMap::new(),
+        })
     }
 }
 
@@ -135,9 +185,9 @@ impl StoredCaches {
         let settled_at_expiry = |end: i64, expires: Day| {
             end + LATE_SCROBBLES <= i64::from(expires.saturating_sub(1)) * 86_400
         };
-        self.totals.0.retain(|(_, range), (expires, _, _)| settled_at_expiry(range.to, *expires));
-        self.charts.0.retain(|(_, _, range), (expires, _, _)| settled_at_expiry(range.to, *expires));
-        self.played_before.0.retain(|(_, _, from, _, _), (expires, _, _)| settled_at_expiry(*from, *expires));
+        self.totals.entries.retain(|(_, range), (expires, _, _)| settled_at_expiry(range.to, *expires));
+        self.charts.entries.retain(|(_, _, range), (expires, _, _)| settled_at_expiry(range.to, *expires));
+        self.played_before.entries.retain(|(_, _, from, _, _), (expires, _, _)| settled_at_expiry(*from, *expires));
         self
     }
 }
@@ -327,40 +377,105 @@ pub fn call<V>(generation: u64, f: impl FnOnce() -> CoreResult<V>) -> CoreResult
 }
 
 pub fn get<K: Ord, V: Clone>(memo: &Field<K, V>, k: &K) -> Option<V> {
-    memo.select(store().caches()).0.get(k).filter(|(expires, _, _)| *expires > today()).map(|(_, v, _)| v.clone())
+    let mut s = store();
+    let m = memo.select(s.caches());
+    if let Some((_, v, _)) = m.entries.get(k).filter(|(expires, _, _)| *expires > today()) {
+        return Some(v.clone());
+    }
+    let now = now_unix();
+    m.live.get(k).filter(|(expires, _)| *expires > now).map(|(_, v)| v.clone())
 }
 
 /// Keeps `v` for `days`, today included, unless a [`call`] from before a [`forget`] is under way.
 pub fn insert<K: Ord, V>(memo: Field<K, V>, k: K, v: V, days: Day) {
+    insert_ref(&memo, k, v, days);
+}
+
+fn insert_ref<K: Ord, V>(memo: &Field<K, V>, k: K, v: V, days: Day) {
     let mut store = store();
     if store.calls.stale == 0 {
         // Answers subject to late scrobbles expire at midnight, and a relaunch fetches them again.
         let on_disk = days != 1;
-        memo.select(store.caches()).0.insert(k, (today() + days, v, on_disk));
+        memo.select(store.caches()).entries.insert(k, (today() + days, v, on_disk));
         store.unsaved |= on_disk && matches!(memo, Field::Stored(_));
     }
 }
 
-/// Two threads may fetch the same key at once; the later answer wins.
-fn get_or_try_for<K: Ord, V: Clone>(memo: Field<K, V>, k: K, days: Day, f: impl FnOnce() -> CoreResult<V>) -> CoreResult<V> {
-    if let Some(v) = get(&memo, &k) {
-        return Ok(v);
+/// Keeps an open-period answer in memory only for [`LIVE_TTL_SECS`], never written to disk.
+fn insert_live<K: Ord, V>(memo: &Field<K, V>, k: K, v: V) {
+    let mut store = store();
+    if store.calls.stale == 0 {
+        memo.select(store.caches()).live.insert(k, (now_unix() + LIVE_TTL_SECS, v));
     }
-    let v = f()?;
-    insert(memo, k, v.clone(), days);
-    Ok(v)
 }
 
-pub fn get_or_try<K: Ord, V: Clone>(memo: Field<K, V>, k: K, f: impl FnOnce() -> CoreResult<V>) -> CoreResult<V> {
-    get_or_try_for(memo, k, KEEP_DAYS, f)
+/// Fetches `key` once even when several cards request it concurrently.
+fn get_or_try_ttl<K: Ord + Clone, V: Clone>(memo: &Field<K, V>, key: K, days: Option<Day>, fetch: impl FnOnce() -> CoreResult<V>) -> CoreResult<V> {
+    struct FlightGuard<'a, K: Ord + Clone, V: Clone> {
+        memo: &'a Field<K, V>,
+        key: K,
+        flight: Arc<InFlight<V>>,
+        result: Option<V>,
+    }
+    impl<K: Ord + Clone, V: Clone> Drop for FlightGuard<'_, K, V> {
+        fn drop(&mut self) {
+            {
+                let mut guard = store();
+                let cache = self.memo.select(guard.caches());
+                if cache.in_flight.get(&self.key).is_some_and(|existing| Arc::ptr_eq(existing, &self.flight)) {
+                    cache.in_flight.remove(&self.key);
+                }
+            }
+            self.flight.finish(self.result.take());
+        }
+    }
+
+    let fetch_and_keep = |key: K| -> CoreResult<V> {
+        let val = fetch()?;
+        match days {
+            Some(keep) => insert_ref(memo, key, val.clone(), keep),
+            None => insert_live(memo, key, val.clone()),
+        }
+        Ok(val)
+    };
+    let waiter = {
+        let mut guard = store();
+        let cache = memo.select(guard.caches());
+        if let Some((_, val, _)) = cache.entries.get(&key).filter(|(expires, _, _)| *expires > today()) {
+            return Ok(val.clone());
+        }
+        let now = now_unix();
+        if let Some((_, val)) = cache.live.get(&key).filter(|(expires, _)| *expires > now) {
+            return Ok(val.clone());
+        }
+        if let Some(running) = cache.in_flight.get(&key) {
+            Some(Arc::clone(running))
+        } else {
+            let flight = InFlight::new();
+            cache.in_flight.insert(key.clone(), Arc::clone(&flight));
+            drop(guard);
+            let mut flight_guard = FlightGuard { memo, key: key.clone(), flight, result: None };
+            let val = fetch_and_keep(key)?;
+            flight_guard.result = Some(val.clone());
+            return Ok(val);
+        }
+    };
+    if let Some(running) = waiter
+        && let Some(val) = running.wait()
+    {
+        return Ok(val);
+    }
+    // The leader failed or panicked; retry ourselves.
+    fetch_and_keep(key)
 }
 
-/// An answer about `range`, cached for as long as [`days_for`] allows.
-pub fn get_or_try_closed<K: Ord, V: Clone>(memo: Field<K, V>, k: K, range: Range, f: impl FnOnce() -> CoreResult<V>) -> CoreResult<V> {
-    match days_for(range) {
-        Some(days) => get_or_try_for(memo, k, days, f),
-        None => f(),
-    }
+pub fn get_or_try<K: Ord + Clone, V: Clone>(memo: Field<K, V>, k: K, f: impl FnOnce() -> CoreResult<V>) -> CoreResult<V> {
+    get_or_try_ttl(&memo, k, Some(KEEP_DAYS), f)
+}
+
+/// An answer about `range`, cached for as long as [`days_for`] allows (or briefly in memory while open).
+pub fn get_or_try_closed<K: Ord + Clone, V: Clone>(memo: Field<K, V>, k: K, range: Range, f: impl FnOnce() -> CoreResult<V>) -> CoreResult<V> {
+    get_or_try_ttl(&memo, k, days_for(range), f)
 }
 
 #[cfg(test)]
@@ -372,7 +487,6 @@ pub mod tests {
 
     use super::Field::Stored;
     use super::*;
-    use crate::error::CoreError;
     use crate::lastfm_stats::fetch::{self, ChartEntry};
     use crate::lastfm_stats::{Period, PeriodKind, leaderboard, mainstream, overview};
 
@@ -784,13 +898,13 @@ pub mod tests {
         app.relaunch();
         let tags = |name: &str| get(&Stored(|c| &mut c.artist_tags), &name.to_string());
         assert_eq!([tags("expired"), tags("kept")], [None, Some(vec!["pop".to_string()])]);
-        assert_eq!(store().caches().stored.artist_tags.0.len(), 1);
+        assert_eq!(store().caches().stored.artist_tags.entries.len(), 1);
         // A day goes by.
-        store().caches().stored.artist_tags.0.values_mut().for_each(|(expires, _, _)| *expires -= 1);
+        store().caches().stored.artist_tags.entries.values_mut().for_each(|(expires, _, _)| *expires -= 1);
         assert_eq!(tags("kept"), None);
         call(generation(), || fetch::artist("Mira Lane")).expect("a call that saves");
         assert!(app.saved().contains("mira lane") && !app.saved().contains("kept"), "{}", app.saved());
-        assert_eq!(store().caches().stored.artist_tags.0.len(), 0);
+        assert_eq!(store().caches().stored.artist_tags.entries.len(), 0);
     }
 
     #[test]
@@ -803,15 +917,15 @@ pub mod tests {
         insert(Field::Memory(|c| &mut c.decades), ("maya".into(), FIRST_VERSION_RANGE), vec![], 1);
         insert(Field::Stored(|c| &mut c.artist_tags), "saint ivory".into(), vec!["pop".into()], KEEP_DAYS);
         // A day goes by.
-        store().caches().stored.friend_charts.0.values_mut().for_each(|(expires, _, _)| *expires -= 1);
-        store().caches().stored.charts.0.values_mut().for_each(|(expires, _, _)| *expires -= 1);
-        store().caches().memory.decades.0.values_mut().for_each(|(expires, _, _)| *expires -= 1);
+        store().caches().stored.friend_charts.entries.values_mut().for_each(|(expires, _, _)| *expires -= 1);
+        store().caches().stored.charts.entries.values_mut().for_each(|(expires, _, _)| *expires -= 1);
+        store().caches().memory.decades.entries.values_mut().for_each(|(expires, _, _)| *expires -= 1);
 
         mainstream(generation(), "maya", LONG_AGO).expect("an unrelated stats call");
 
         assert_eq!(weak.strong_count(), 0, "expired chart owners");
-        assert_eq!(store().caches().stored.friend_charts.0.len(), 0);
-        assert_eq!(store().caches().memory.decades.0.len(), 0);
+        assert_eq!(store().caches().stored.friend_charts.entries.len(), 0);
+        assert_eq!(store().caches().memory.decades.entries.len(), 0);
         assert_eq!(get(&Field::Stored(|c| &mut c.artist_tags), &"saint ivory".into()), Some(vec!["pop".into()]));
         assert!(app.left().is_empty());
     }
@@ -824,7 +938,7 @@ pub mod tests {
         assert_eq!([played_before(3), played_before(40)], [false, false]);
         ALL_TIME.store(6, Relaxed);
         // A day goes by.
-        store().caches().stored.played_before.0.values_mut().for_each(|(expires, _, _)| *expires -= 1);
+        store().caches().stored.played_before.entries.values_mut().for_each(|(expires, _, _)| *expires -= 1);
         assert_eq!([played_before(3), played_before(40)], [true, false]);
     }
 
@@ -884,5 +998,88 @@ pub mod tests {
             })
             .expect("a call that saves");
         }
+    }
+
+    #[test]
+    fn a_retry_after_the_shared_fetch_failed_is_kept() {
+        let _app = App::new(|_, _| json!({}));
+        let key = "mira lane".to_string();
+        let leading = Barrier::new(2);
+        std::thread::scope(|s| {
+            let leader = s.spawn(|| {
+                get_or_try(Stored(|c| &mut c.artists), key.clone(), || {
+                    leading.wait();
+                    // The cache and this fetch hold the flight; a third holder is the waiting caller.
+                    while store().caches().stored.artists.in_flight.get(&key).map_or(0, Arc::strong_count) < 3 {
+                        std::thread::yield_now();
+                    }
+                    Err(CoreError::Other("offline".into()))
+                })
+            });
+            leading.wait();
+            get_or_try(Stored(|c| &mut c.artists), key.clone(), || Ok(None)).expect("the retry");
+            leader.join().expect("the leader").expect_err("the shared fetch");
+        });
+        assert!(get(&Stored(|c| &mut c.artists), &key).is_some());
+    }
+
+    #[test]
+    fn current_period_cards_share_one_chart_fetch_even_concurrently() {
+        let this_week_from = crate::lastfm_stats::period::range(THIS_WEEK, WEDNESDAY_NOON).expect("range").from.to_string();
+        let this_week_artist_calls = Arc::new(AtomicUsize::new(0));
+        let track_calls = Arc::new(AtomicUsize::new(0));
+        let a = Arc::clone(&this_week_artist_calls);
+        let t = Arc::clone(&track_calls);
+        let from_match = this_week_from.clone();
+        let from_match_track = this_week_from.clone();
+        let _app = App::new(move |method, params| match method {
+            "user.getWeeklyArtistChart" => {
+                if params.iter().any(|(k, v)| *k == "from" && v == &from_match) {
+                    a.fetch_add(1, Relaxed);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                json!({"weeklyartistchart": {"artist": [{"name": "Mira Lane", "playcount": "5"}]}})
+            }
+            "user.getWeeklyTrackChart" => {
+                if params.iter().any(|(k, v)| *k == "from" && v == &from_match_track) {
+                    t.fetch_add(1, Relaxed);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                json!({"weeklytrackchart": {"track": [{"name": "Low Tide", "artist": {"#text": "Mira Lane"}, "playcount": "5"}]}})
+            }
+            "user.getRecentTracks" => json!({"recenttracks": {"@attr": {"total": "5", "totalPages": "1"}}}),
+            "artist.getInfo" => artist_info(40),
+            "artist.getTopTags" => json!({"toptags": {"tag": [{"name": "dream pop"}]}}),
+            _ => json!({}),
+        });
+        NOW.store(WEDNESDAY_NOON, Relaxed);
+        let g = generation();
+        let barrier = Barrier::new(4);
+        std::thread::scope(|s| {
+            let h1 = s.spawn(|| {
+                barrier.wait();
+                overview(g, "maya", THIS_WEEK).expect("overview")
+            });
+            let h2 = s.spawn(|| {
+                barrier.wait();
+                mainstream(g, "maya", THIS_WEEK).expect("mainstream")
+            });
+            let h3 = s.spawn(|| {
+                barrier.wait();
+                crate::lastfm_stats::genres(g, "maya", THIS_WEEK).expect("genres")
+            });
+            let h4 = s.spawn(|| {
+                barrier.wait();
+                crate::lastfm_stats::listening(g, "maya", THIS_WEEK).expect("listening")
+            });
+            let _ = (h1.join().unwrap(), h2.join().unwrap(), h3.join().unwrap(), h4.join().unwrap());
+        });
+        assert_eq!(this_week_artist_calls.load(Relaxed), 1);
+        assert_eq!(track_calls.load(Relaxed), 1);
+
+        // Once LIVE_TTL_SECS elapses, THIS_WEEK refreshes again.
+        NOW.store(WEDNESDAY_NOON + LIVE_TTL_SECS + 1, Relaxed);
+        mainstream(g, "maya", THIS_WEEK).expect("mainstream after ttl");
+        assert_eq!(this_week_artist_calls.load(Relaxed), 2);
     }
 }

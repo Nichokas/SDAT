@@ -388,7 +388,7 @@ pub fn init() {
             let t = &ev.track;
             Meta {
                 id: t.id().to_string(),
-                art_url: t.cover(i32::MAX).static_,
+                art_url: t.cover(640).static_,
                 length_us: us(t.duration()),
                 album: t.album.as_ref().map(|a| a.title.clone()).unwrap_or_default(),
                 artists: t.artist_names(),

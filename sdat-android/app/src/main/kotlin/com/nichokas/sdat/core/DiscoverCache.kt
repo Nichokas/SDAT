@@ -11,6 +11,12 @@ class DiscoverCache(private val file: File) {
     /** Empty when there is no pool yet, or the file is unreadable or from another format. */
     fun load(): List<Track> = runCatching { decode(file.readText()) }.getOrDefault(emptyList())
 
+    /** True when a saved pool exists on disk and is newer than [maxAgeMs]. */
+    fun isFresh(maxAgeMs: Long, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val mtime = file.lastModified()
+        return mtime > 0L && file.isFile && nowMs - mtime in 0 until maxAgeMs
+    }
+
     /** Drops the pool when the cache was cleared after [epoch], so a pool fetched for one account never lands after its sign-out. */
     fun save(tracks: List<Track>, epoch: Long) {
         runCatching {

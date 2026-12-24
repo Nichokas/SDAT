@@ -51,15 +51,31 @@ suspend fun <T> pageThrough(loaded: Int, cap: Int, next: suspend () -> List<T>?,
 
 /** In-memory artist data so artist pages open instantly, from a cached overview or the row that was tapped. */
 object ArtistCache {
+    private const val OVERVIEW_TTL_MS = 5L * 60_000L
+
     data class Hint(val name: String, val picture: String?)
 
     val overviews = mutableMapOf<String, ArtistOverview>()
+    private val fetchedAt = mutableMapOf<String, Long>()
     val hints = mutableMapOf<String, Hint>()
+
+    fun overview(id: String): ArtistOverview? = overviews[id]
+
+    fun putOverview(id: String, overview: ArtistOverview, nowMs: Long = System.currentTimeMillis()) {
+        overviews[id] = overview
+        fetchedAt[id] = nowMs
+    }
+
+    fun isFresh(id: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val ts = fetchedAt[id] ?: return false
+        return id in overviews && nowMs - ts in 0 until OVERVIEW_TTL_MS
+    }
 
     fun hint(id: String, name: String, picture: String?) { hints[id] = Hint(name, picture) }
 
     fun clear() {
         overviews.clear()
+        fetchedAt.clear()
         hints.clear()
     }
 }

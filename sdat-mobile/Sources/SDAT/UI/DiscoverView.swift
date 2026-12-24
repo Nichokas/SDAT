@@ -69,12 +69,15 @@ struct DiscoverView: View {
     }
 
     private func load() async {
+        let epoch = DiscoverCache.epoch
         if tracks.isEmpty { tracks = DiscoverCache.load() }
         // A cached pool too small to fill the plane without repeats gives way to the fresh one.
         let hadCache = tracks.count >= Boot.targetCovers
+        let cacheFresh = hadCache && DiscoverCache.isFresh()
         do {
             mixes = try await homeMixes()
             player.resumeInfinite(mixes: mixes)
+            if cacheFresh { return }
             let source = Shuffle(mixes: mixes)
             var pool: [Track] = []
             var ids = Set<String>(), albums = Set<String>(), covers = Set<String>()
@@ -97,7 +100,7 @@ struct DiscoverView: View {
             // A refresh cut short by the network can end with few covers, and saving it would
             // open the next launch on a few covers repeated.
             if pool.count >= Boot.targetCovers {
-                DiscoverCache.save(pool)
+                DiscoverCache.save(pool, epoch: epoch)
                 upcoming = pool
             }
             // Keep the cached plane on screen this session; the fresh pool shows next launch,
@@ -139,7 +142,7 @@ final class PlaneScrollView: UIScrollView, UIScrollViewDelegate, UIContextMenuIn
             if bounds.origin == start, upcoming.map(\.id) == tracks.map(\.id) { return }
             let first = CGRect(origin: start, size: bounds.size)
             ImageStore.shared.warm(tiles(for: first).compactMap { cell in
-                Self.track(cell, in: upcoming)?.album?.coverUrl.map { CoverURL.sized($0, points: rowSize(cell.r)) }
+                Self.track(cell, in: upcoming)?.album?.coverUrl.map { coverURL(for: $0, row: cell.r) }
             })
         }
     }
@@ -274,6 +277,11 @@ final class PlaneScrollView: UIScrollView, UIScrollViewDelegate, UIContextMenuIn
 
     private func rowSize(_ r: Int) -> CGFloat { sizes[((r % sizes.count) + sizes.count) % sizes.count] }
 
+    private func coverURL(for raw: String, row: Int) -> String {
+        let px = min(Int(ceil(rowSize(row) * max(traitCollection.displayScale, 1))), 320)
+        return CoverURL.sized(raw, pixels: px)
+    }
+
     private func rowY(_ r: Int) -> CGFloat {
         let n = sizes.count
         let k = Int(floor(Double(r) / Double(n)))
@@ -325,7 +333,7 @@ final class PlaneScrollView: UIScrollView, UIScrollViewDelegate, UIContextMenuIn
             let v = pool.popLast() ?? makeTile()
             v.frame = frame(for: cell)
             if let small = track(cell)?.album?.coverUrl {
-                let url = CoverURL.sized(small, points: rowSize(cell.r))
+                let url = coverURL(for: small, row: cell.r)
                 if let img = ImageStore.shared.cached(url) { v.image = img } else {
                     v.image = nil
                     Task { @MainActor [weak self, weak v] in
@@ -343,7 +351,7 @@ final class PlaneScrollView: UIScrollView, UIScrollViewDelegate, UIContextMenuIn
         let ahead = bounds.offsetBy(dx: -v.x * 0.35, dy: -v.y * 0.35).union(bounds).insetBy(dx: -step * 2, dy: -step * 2)
         for cell in cells(in: ahead) where !prefetched.contains(cell) {
             prefetched.insert(cell)
-            if let url = track(cell)?.album?.coverUrl { ImageStore.shared.prefetch(CoverURL.sized(url, points: rowSize(cell.r))) }
+            if let url = track(cell)?.album?.coverUrl { ImageStore.shared.prefetch(coverURL(for: url, row: cell.r)) }
         }
         if prefetched.count > 4000 { prefetched.removeAll() }
     }
@@ -382,13 +390,22 @@ enum DiscoverCache {
         var bpm: Double?
         var coverVideo: String?
     }
+    @MainActor private(set) static var epoch = 0
     private static var url: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("discover.json")
     }
-    static func save(_ tracks: [Track]) {
+    @MainActor static func save(_ tracks: [Track], epoch: Int? = nil) {
+        if let epoch, epoch != self.epoch { return }
         try? JSONEncoder().encode(encode(tracks)).write(to: url, options: .atomic)
     }
-    static func clear() {
+    static func isFresh(maxAge: TimeInterval = 6 * 3600) -> Bool {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let modified = attrs[.modificationDate] as? Date else { return false }
+        let age = Date().timeIntervalSince(modified)
+        return age >= 0 && age < maxAge
+    }
+    @MainActor static func clear() {
+        epoch &+= 1
         try? FileManager.default.removeItem(at: url)
     }
     static func encode(_ tracks: [Track]) -> [T] {

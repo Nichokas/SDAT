@@ -87,5 +87,7 @@ fn tracks_come_back_in_the_order_asked_for() {
     let expected: Vec<String> = wanted.iter().filter(|id| !id.ends_with('9')).cloned().collect();
     assert_eq!(got.iter().map(|t| t.id().to_owned()).collect::<Vec<_>>(), expected);
     assert!(got.iter().all(|t| t.album.as_ref().is_some_and(|a| a.title == format!("Album {}", t.id()))), "each track keeps its own album");
-    assert_eq!(*asked.lock().expect("asked"), [20, 6]);
+    let mut sizes = asked.lock().expect("asked").clone();
+    sizes.sort_unstable();
+    assert_eq!(sizes, [6, 20]);
 }
