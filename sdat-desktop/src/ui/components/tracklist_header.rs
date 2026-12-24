@@ -11,7 +11,7 @@ use crate::signals::State;
 use crate::state;
 use crate::ui::components::add_to_playlist::{self, Access};
 use crate::ui::components::playlist_edit::{self, Change};
-use crate::ui::dsl::{W, on_signal, on_state, spacing, hstack, label, vstack};
+use crate::ui::dsl::{W, add_css, on_signal, on_state, spacing, hstack, label, vstack};
 use crate::{global_signal, imgutil, player};
 
 global_signal!(fn controls_available() -> State<bool> = {
@@ -38,9 +38,13 @@ fn controls(play: impl Fn() + 'static, shuffle: impl Fn() + 'static) -> gtk::Box
     spacing(hstack(&[play_button.upcast_ref(), shuffle_button.upcast_ref()]), 8).valign(gtk::Align::Center)
 }
 
+/// Side of the cover, and of the file to ask for: sharp on a 2x screen.
+const COVER: i32 = 176;
+const COVER_FILE: i32 = 320;
+
 fn cover_widget(cover: crate::model::Cover) -> gtk::AspectFrame {
     let img = gtk::Image::from_paintable(Some(&imgutil::missing_album()));
-    img.set_pixel_size(146);
+    img.set_pixel_size(COVER);
     img.connect_realize(move |i| {
         let w = i.downgrade();
         super::render_cover(cover.clone(), move |p| {
@@ -51,7 +55,7 @@ fn cover_widget(cover: crate::model::Cover) -> gtk::AspectFrame {
     });
     let f = gtk::AspectFrame::new(0.5, 0.5, 1.0, true);
     f.set_child(Some(&img));
-    f.corner_radius(10).overflow_hidden().class("cover")
+    f.corner_radius(12).overflow_hidden().class("cover")
 }
 
 fn secondary(url: String, popover: &gtk::PopoverMenu, buttons: Vec<gtk::Widget>) -> gtk::Box {
@@ -97,6 +101,7 @@ fn template(cover: crate::model::Cover, title: &gtk::Label, subtitle: &str, desc
     let actions = adw::WrapBox::builder().wrap_policy(adw::WrapPolicy::Natural).child_spacing(12).line_spacing(8).build();
     actions.append(controls);
     actions.append(secondary);
+    add_css(include_str!("headers.css"));
     title.set_xalign(0.0);
     let subtitle = label(subtitle).class("heading").class("dimmed").visible(!subtitle.is_empty()).mtop(4);
     subtitle.set_ellipsize(pango::EllipsizeMode::End);
@@ -253,7 +258,7 @@ pub fn album(a: &Album, play: impl Fn() + 'static, shuffle: impl Fn() + 'static)
     let artists = crate::model::artist_names(&a.artists).join(", ");
     let desc = trn("%d Track (%s)", "%d Tracks (%s)", a.count, &[&a.count, &format_duration(a.info.duration)]);
     template(
-        a.info.cover(154),
+        a.info.cover(COVER_FILE),
         &title_label(&a.info.title),
         &dated_credit(release, &artists),
         &desc,
@@ -271,7 +276,7 @@ pub fn artist(a: &Artist, play: impl Fn() + 'static, shuffle: impl Fn() + 'stati
 
 pub fn collection(src: &PlaybackSource, sort: &gtk::MenuButton, play: impl Fn() + 'static, shuffle: impl Fn() + 'static) -> gtk::Widget {
     let popover = queue_menu(&tr("Add My Tracks to Queue"), "my_collection/tracks");
-    template(src.cover(154), &title_label(&src.title()), &tr("My Collection"), "", &controls(play, shuffle), &secondary(src.url(), &popover, vec![sort.clone().upcast()]))
+    template(src.cover(COVER_FILE), &title_label(&src.title()), &tr("My Collection"), "", &controls(play, shuffle), &secondary(src.url(), &popover, vec![sort.clone().upcast()]))
 }
 
 pub fn playlist(
@@ -314,7 +319,7 @@ pub fn playlist(
         buttons.insert(0, sort.clone().upcast());
     }
     let header = template(
-        p.info.cover(154),
+        p.info.cover(COVER_FILE),
         &title,
         &dated_credit(release, creator),
         &desc,
