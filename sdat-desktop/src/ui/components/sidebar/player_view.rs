@@ -608,17 +608,23 @@ fn control_button(icon: &str) -> gtk::Button {
     gtk::Button::from_icon_name(icon).min_height(34).min_width(34).class("flat").valign(gtk::Align::Center)
 }
 
+fn show_toggle(b: &gtk::Button, on: bool) {
+    if on {
+        b.add_css_class("on");
+    } else {
+        b.remove_css_class("on");
+    }
+    b.update_state(&[gtk::accessible::State::Pressed(if on { gtk::AccessibleTristate::True } else { gtk::AccessibleTristate::False })]);
+}
+
 fn controls() -> gtk::Box {
-    let shuffle = control_button("playlist-shuffle-symbolic");
+    crate::ui::dsl::add_css(include_str!("../toggle_tile.css"));
+    let shuffle = control_button("playlist-shuffle-symbolic").class("toggle-tile");
+    shuffle.set_accessible_role(gtk::AccessibleRole::ToggleButton);
     shuffle.set_action_name(Some("win.player.shuffle"));
     on_state(player::shuffle_state_changed(), &shuffle, |b, on| {
-        if *on {
-            b.add_css_class("accent");
-            b.set_tooltip_text(Some(&tr("Disable Shuffle")));
-        } else {
-            b.remove_css_class("accent");
-            b.set_tooltip_text(Some(&tr("Enable Shuffle")));
-        }
+        show_toggle(b, *on);
+        b.set_tooltip_text(Some(&if *on { tr("Disable Shuffle") } else { tr("Enable Shuffle") }));
     });
     let prev = control_button("skip-backward-large-symbolic").tooltip(&tr("Previous"));
     prev.set_action_name(Some("win.player.previous"));
@@ -630,19 +636,16 @@ fn controls() -> gtk::Box {
         b.add_css_class("image-button");
         offline::dim_while_offline(b);
     }
-    let repeat = control_button("playlist-repeat-symbolic");
+    let repeat = control_button("playlist-repeat-symbolic").class("toggle-tile");
+    repeat.set_accessible_role(gtk::AccessibleRole::ToggleButton);
     repeat.set_action_name(Some("win.player.repeat"));
     on_state(player::repeat_mode_changed(), &repeat, |b, m| {
-        let (class, icon, tip) = match m {
+        let (on, icon, tip) = match m {
             RepeatMode::None => (false, "playlist-repeat-symbolic", tr("Repeat Queue")),
             RepeatMode::Queue => (true, "playlist-repeat-symbolic", tr("Repeat Track")),
             RepeatMode::Track => (true, "playlist-repeat-song-symbolic", tr("Disable Repeat")),
         };
-        if class {
-            b.add_css_class("accent");
-        } else {
-            b.remove_css_class("accent");
-        }
+        show_toggle(b, on);
         b.set_icon_name(icon);
         b.set_tooltip_text(Some(&tip));
     });
