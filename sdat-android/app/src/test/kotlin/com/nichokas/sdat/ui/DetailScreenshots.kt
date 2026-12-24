@@ -68,6 +68,7 @@ class DetailScreenshots : PlaybackScreenshots() {
     @Test fun albumLongTitle() = album("album-long-title-dark", dark = true, SampleArt.TEAL, "Every Harbour Light We Counted on the Way Back Home (Live at the Saltmarsh, 2025)", "Saltmarsh Radio")
     @Test fun albumLeaving() = album("album-scrolling-dark", dark = true, scroll = 290)
     @Test fun albumScrolled() = album("album-scrolled-light", dark = false, scroll = 420)
+    @Test fun albumEnd() = album("album-end-light", dark = false, scroll = 5000)
     @Test fun theBarTakesTheTitleOnceTheBigOneIsGone() {
         album("album-title-in-place-dark", dark = true)
         val titles = compose.onAllNodesWithText("When the Light Fades")

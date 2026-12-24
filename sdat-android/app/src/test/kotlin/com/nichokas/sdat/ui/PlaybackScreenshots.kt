@@ -79,7 +79,7 @@ abstract class PlaybackScreenshots : Screenshots() {
             SdatTheme(Accent.Blue, isDark = dark) {
                 CompositionLocalProvider(LocalTrackPlayer provides playback) {
                     Column(Modifier.fillMaxSize()) {
-                        Box(Modifier.weight(1f)) { content() }
+                        Box(Modifier.weight(1f).fadeIntoBar(SdatTheme.colors.sheet)) { content() }
                         BottomBar(playback, NavState(tab = AppTab.Collection))
                     }
                 }

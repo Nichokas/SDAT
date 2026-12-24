@@ -243,7 +243,7 @@ private fun CoverPage(
     val barPx = with(LocalDensity.current) { barHeight.toPx() }
     val titleGone by remember(listState, hero, barPx) { derivedStateOf { listState.isPast(hero.bottom - barPx) } }
     Box(Modifier.fillMaxSize().background(colors.sheet)) {
-        LazyColumn(Modifier.fillMaxSize().then(listModifier), state = listState, contentPadding = PaddingValues(bottom = 16.dp), content = content)
+        LazyColumn(Modifier.fillMaxSize().then(listModifier), state = listState, contentPadding = PaddingValues(bottom = BarFade), content = content)
         overlay(barHeight)
         CoverBar(
             // The filled bar covers rows, which must not take its taps.
@@ -286,7 +286,7 @@ private fun CoverBar(modifier: Modifier = Modifier, content: @Composable RowScop
 private fun heroHeight(width: Dp): Dp = min(width, LocalWindowInfo.current.containerDpSize.height * 0.55f)
 
 /** A vertical fade without the visible bands a straight one has where it starts and ends. */
-private fun easedFade(color: Color, from: Float, to: Float, endY: Float) = Brush.verticalGradient(
+internal fun easedFade(color: Color, from: Float, to: Float, endY: Float) = Brush.verticalGradient(
     List(9) {
         val t = it / 8f
         color.copy(alpha = from + (to - from) * t * t * (3 - 2 * t))

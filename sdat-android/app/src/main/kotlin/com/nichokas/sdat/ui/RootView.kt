@@ -88,7 +88,7 @@ fun RootView(session: Session, playback: Playback, prefs: Preferences, secrets: 
     }
     Box(Modifier.fillMaxSize().background(colors.frame)) {
         Column(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(1f)) {
+            Box(Modifier.weight(1f).then(if (nav.inSettings) Modifier else Modifier.fadeIntoBar(colors.sheet))) {
                 // As on iOS, Discover's header has Shuffle where the other tabs show download progress.
                 val rootActions: @Composable RowScope.() -> Unit = {
                     if (nav.tab == AppTab.Discover) ShuffleButton(mixes.isNotEmpty(), { playback.playInfinite(mixes) })
