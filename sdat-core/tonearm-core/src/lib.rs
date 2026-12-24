@@ -26,6 +26,7 @@ pub mod lastfm_stats;
 pub mod library_transfer;
 pub mod link;
 pub mod live;
+pub mod lyrics;
 pub mod model;
 pub mod playlists;
 pub mod playqueue;
