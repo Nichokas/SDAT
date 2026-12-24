@@ -99,9 +99,6 @@ pub trait W: IsA<gtk::Widget> + Sized {
     fn pend(self, p: i32) -> Self {
         self.css_with(|n| format!("{n} {{ padding-right: {p}px; }}"))
     }
-    fn ptop(self, p: i32) -> Self {
-        self.css_with(|n| format!("{n} {{ padding-top: {p}px; }}"))
-    }
     fn pbottom(self, p: i32) -> Self {
         self.css_with(|n| format!("{n} {{ padding-bottom: {p}px; }}"))
     }
