@@ -8,13 +8,16 @@ import android.media.MediaRouter2
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -49,6 +52,7 @@ import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -65,6 +69,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,6 +85,7 @@ import com.nichokas.sdat.core.Playback
 import com.nichokas.sdat.core.Route
 import com.nichokas.sdat.core.artistLine
 import com.nichokas.sdat.core.badgeText
+import com.nichokas.sdat.core.coverUrl
 import com.nichokas.sdat.core.coverUrlLarge
 import com.nichokas.sdat.core.displayTitle
 import com.nichokas.sdat.ui.kit.BottomSheet
@@ -111,8 +117,9 @@ fun PlayerSheet(playback: Playback, onDismiss: () -> Unit) = CoverTheme(playback
 }
 
 @Composable
-internal fun NowPlayingPage(playback: Playback, track: Track, onDismiss: () -> Unit, showQueue: () -> Unit) {
+internal fun NowPlayingPage(playback: Playback, track: Track, onDismiss: () -> Unit, showQueue: () -> Unit, lyrics: LyricsCache = LyricsCache.shared) {
     val colors = SdatTheme.colors
+    var showLyrics by rememberSaveable { mutableStateOf(false) }
     var forward by remember { mutableStateOf(true) }
     val view = LocalView.current
     val scope = rememberCoroutineScope()
@@ -143,19 +150,28 @@ internal fun NowPlayingPage(playback: Playback, track: Track, onDismiss: () -> U
             contentAlignment = Alignment.Center,
         ) {
             val side = minOf(maxWidth, maxHeight)
-            AnimatedContent(track, transitionSpec = { slide() }, contentKey = { it.id }, label = "cover") { t ->
-                val scale by animateFloatAsState(if (playback.playing) 1f else 0.95f, spring(dampingRatio = 0.6f, stiffness = 300f), label = "cover scale")
-                Cover(
-                    t.coverUrlLarge,
-                    side,
-                    Modifier.graphicsLayer { scaleX = scale; scaleY = scale },
-                    radius = 28.dp,
-                    video = t.album?.coverVideoUrl,
-                )
+            val slot = Modifier.size(maxWidth, side)
+            Crossfade(showLyrics, label = "lyrics") { lyricsShown ->
+                if (lyricsShown) {
+                    LyricsPane(playback, track.id, slot, lyrics)
+                    return@Crossfade
+                }
+                Box(slot, contentAlignment = Alignment.Center) {
+                    AnimatedContent(track, transitionSpec = { slide() }, contentKey = { it.id }, label = "cover") { t ->
+                        val scale by animateFloatAsState(if (playback.playing) 1f else 0.95f, spring(dampingRatio = 0.6f, stiffness = 300f), label = "cover scale")
+                        Cover(
+                            t.coverUrlLarge,
+                            side,
+                            Modifier.graphicsLayer { scaleX = scale; scaleY = scale },
+                            radius = 28.dp,
+                            video = t.album?.coverVideoUrl,
+                        )
+                    }
+                }
             }
         }
         Column(Modifier.padding(top = if (short) 8.dp else 16.dp)) {
-            TitleRow(playback, track, slide)
+            TitleRow(playback, track, slide, showCover = showLyrics)
             Scrubber(playback, Modifier.padding(top = 6.dp))
         }
         // Out of reach of the peer: the controls are struck through in red instead of dimmed.
@@ -217,6 +233,13 @@ internal fun NowPlayingPage(playback: Playback, track: Track, onDismiss: () -> U
         ) {
             val context = LocalContext.current
             val action = Modifier.weight(1f)
+            IconTap(
+                "quote.bubble",
+                "Lyrics",
+                24.dp,
+                action.semantics { selected = showLyrics }.then(if (showLyrics) Modifier.clip(capsule).background(colors.accent) else Modifier),
+                tint = if (showLyrics) colors.onAccent else colors.secondaryContent,
+            ) { showLyrics = !showLyrics }
             IconTap("airplayaudio", "Audio output", 24.dp, action, tint = colors.secondaryContent) {
                 if (!showOutputSwitcher(context)) Chrome.flash("Couldn't open the audio output picker")
             }
@@ -340,11 +363,14 @@ private fun Header(playback: Playback, track: Track, onDismiss: () -> Unit, modi
 }
 
 @Composable
-private fun TitleRow(playback: Playback, track: Track, slide: () -> ContentTransform, modifier: Modifier = Modifier) {
+private fun TitleRow(playback: Playback, track: Track, slide: () -> ContentTransform, showCover: Boolean, modifier: Modifier = Modifier) {
     val colors = SdatTheme.colors
     val fav = Favs.known(track.id) ?: false
-    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        AnimatedContent(track, Modifier.weight(1f), transitionSpec = { slide() }, contentKey = { it.id }, label = "title") { t ->
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        AnimatedVisibility(showCover, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
+            Cover(track.coverUrl, 52.dp, Modifier.padding(end = 12.dp), radius = 12.dp)
+        }
+        AnimatedContent(track, Modifier.weight(1f).padding(end = 12.dp), transitionSpec = { slide() }, contentKey = { it.id }, label = "title") { t ->
             Column(Modifier.fillMaxWidth()) {
                 val album = t.album
                 val artist = t.artists.firstOrNull()

@@ -56,6 +56,7 @@ val symbols: Map<String, String> = mapOf(
     "qrcode.viewfinder" to "qr_code_scanner",
     "repeat" to "repeat",
     "repeat.1" to "repeat_one",
+    "quote.bubble" to "lyrics",
     "safari" to "explore",
     "safari.fill" to "explore",
     "shuffle" to "shuffle",
