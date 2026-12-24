@@ -107,7 +107,7 @@ internal fun ArtistPage(name: String, picture: String?, state: PageLoad<ArtistOv
                     Button(onRetry, Modifier.padding(top = 12.dp), size = ButtonSize.Medium) { Text("Retry") }
                 }
             }
-            PageLoad.Loading -> items(6) { Box(Modifier.padding(horizontal = ListGutter)) { RowSkeleton() } }
+            PageLoad.Loading -> items(6) { Box(Modifier.padding(horizontal = ListGutter, vertical = 6.dp)) { RowSkeleton() } }
         }
     }
 }

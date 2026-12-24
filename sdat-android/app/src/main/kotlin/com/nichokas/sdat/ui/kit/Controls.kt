@@ -54,7 +54,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.nichokas.sdat.ui.SdatIcon
 
-enum class ButtonSize(val height: Dp, val padding: Dp) { Small(28.dp, 12.dp), Medium(34.dp, 14.dp), Large(50.dp, 20.dp) }
+enum class ButtonSize(val height: Dp, val padding: Dp) { Small(36.dp, 14.dp), Medium(40.dp, 16.dp), Large(50.dp, 20.dp) }
 
 enum class Emphasis { Regular, Prominent }
 
