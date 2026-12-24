@@ -497,8 +497,8 @@ final class Live {
     }
 
     /// Seeks here, or for everyone through the host while following one with control.
-    func seekPlayback(to secs: Double) {
-        if !userSeek(secs) { player.seek(to: secs) }
+    func seekPlayback(to secs: Double, exact: Bool = false) {
+        if !userSeek(secs) { player.seek(to: secs, exact: exact) }
     }
 
     /// Seeking. Guests with control ask the host, which moves everyone at

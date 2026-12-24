@@ -183,7 +183,7 @@ private struct SyncedLyrics: View {
         return Button {
             guard !Live.shared.playbackLocked else { return }
             browsing.on = false
-            Live.shared.seekPlayback(to: lines[i].startSecs)
+            Live.shared.seekPlayback(to: lines[i].startSecs, exact: true)
         } label: {
             Text(text.isEmpty ? "♪" : text)
                 .font(.title.bold())
