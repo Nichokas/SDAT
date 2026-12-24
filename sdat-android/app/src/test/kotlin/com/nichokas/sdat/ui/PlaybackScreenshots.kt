@@ -72,11 +72,6 @@ abstract class PlaybackScreenshots : Screenshots() {
         }
     }
 
-    /** LyricsScreenshots still passes the `showQueue` the page took before it had the queue itself. */
-    @Composable
-    internal fun NowPlayingPage(playback: Playback, track: Track, onDismiss: () -> Unit, @Suppress("unused") showQueue: () -> Unit, lyrics: LyricsCache) =
-        NowPlayingPage(playback, track, onDismiss, lyrics)
-
     /** A pushed page or a tab's root as the app shows it, above the bottom bar. */
     protected fun appPage(name: String, dark: Boolean, playing: Track = SampleArt.queue[1], act: () -> Unit = {}, content: @Composable () -> Unit) {
         val playback = restore(playing)

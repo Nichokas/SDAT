@@ -33,7 +33,7 @@ class LyricsScreenshots : PlaybackScreenshots() {
     private fun lyrics(name: String, dark: Boolean, track: Track = SampleArt.alpenglow, fetch: suspend (String) -> Lyrics? = { SampleArt.lyrics }) =
         restore(track).let {
             val cache = LyricsCache(fetch)
-            playerPage(name, dark, it, act = { compose.onNodeWithContentDescription("Lyrics").performClick() }) { NowPlayingPage(it, it.track!!, {}, {}, cache) }
+            playerPage(name, dark, it, act = { compose.onNodeWithContentDescription("Lyrics").performClick() }) { NowPlayingPage(it, it.track!!, {}, cache) }
         }
 
     @Test fun lyricsDark() = lyrics("lyrics-dark", dark = true)

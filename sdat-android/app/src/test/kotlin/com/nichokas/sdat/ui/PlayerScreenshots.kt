@@ -13,7 +13,7 @@ class PlayerScreenshots : PlaybackScreenshots() {
         restore(track).let { playerPage(name, dark, it, act) { NowPlayingPage(it, it.track!!, {}, LyricsCache { SampleArt.lyrics }) } }
 
     private fun queue(name: String, dark: Boolean, shuffle: Boolean = false, repeat: Repeat = Repeat.Off) =
-        restore(SampleArt.alpenglow, shuffle, repeat).let { playerPage(name, dark, it, { tap("Queue") }) { NowPlayingPage(it, it.track!!, {}) } }
+        restore(SampleArt.alpenglow, shuffle, repeat).let { playerPage(name, dark, it, { tap("Queue") }) { NowPlayingPage(it, it.track!!, {}, LyricsCache { SampleArt.lyrics }) } }
 
     private fun tap(label: String) {
         compose.onNodeWithContentDescription(label).performClick()

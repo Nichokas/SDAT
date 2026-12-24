@@ -113,10 +113,10 @@ import uniffi.tonearm_ffi.Track
 
 /** The full player, in a theme seeded from the playing cover. */
 @Composable
-fun PlayerSheet(playback: Playback, onDismiss: () -> Unit) = CoverTheme(playback.track?.album?.coverUrl) {
+internal fun PlayerSheet(playback: Playback, lyrics: LyricsCache = LyricsCache.shared, onDismiss: () -> Unit) = CoverTheme(playback.track?.album?.coverUrl) {
     BottomSheet(onDismissRequest = onDismiss, title = "Now Playing") {
         val track = playback.track ?: return@BottomSheet
-        Box(Modifier.fillMaxSize().navigationBarsPadding()) { NowPlayingPage(playback, track, onDismiss) }
+        Box(Modifier.fillMaxSize().navigationBarsPadding()) { NowPlayingPage(playback, track, onDismiss, lyrics) }
     }
 }
 
@@ -131,7 +131,7 @@ private val SmallCover = 52.dp
  * rests, small, beside the title.
  */
 @Composable
-internal fun NowPlayingPage(playback: Playback, track: Track, onDismiss: () -> Unit, lyrics: LyricsCache = LyricsCache.shared) {
+internal fun NowPlayingPage(playback: Playback, track: Track, onDismiss: () -> Unit, lyrics: LyricsCache) {
     var pane by rememberSaveable { mutableStateOf<StagePane?>(null) }
     BackHandler(pane != null) { pane = null }
     // The default threshold of 0.01 would end a trip across the page with a visible jump.
@@ -142,6 +142,7 @@ internal fun NowPlayingPage(playback: Playback, track: Track, onDismiss: () -> U
         forward = true
         Favs.check(track.id)
     }
+    LaunchedEffect(track.id) { lyrics.preload(track.id) }
     val slide: () -> ContentTransform = {
         val sign = if (forward) 1 else -1
         (slideInHorizontally { sign * it } + fadeIn()) togetherWith (slideOutHorizontally { -sign * it } + fadeOut())

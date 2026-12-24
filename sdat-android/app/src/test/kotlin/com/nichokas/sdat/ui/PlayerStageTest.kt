@@ -38,7 +38,7 @@ class PlayerStageTest : PlaybackScreenshots() {
     private fun page() = restore(SampleArt.alpenglow).also {
         compose.setContent {
             SdatTheme(Accent.Blue, isDark = true) {
-                CompositionLocalProvider(LocalTrackPlayer provides it) { NowPlayingPage(it, it.track!!, { dismissed++ }) }
+                CompositionLocalProvider(LocalTrackPlayer provides it) { NowPlayingPage(it, it.track!!, { dismissed++ }, LyricsCache { SampleArt.lyrics }) }
             }
         }
     }
@@ -93,7 +93,7 @@ class PlayerStageTest : PlaybackScreenshots() {
         val playback = restore(SampleArt.alpenglow)
         compose.setContent {
             SdatTheme(Accent.Blue, isDark = true) {
-                CompositionLocalProvider(LocalTrackPlayer provides playback) { PlayerSheet(playback) { dismissed++ } }
+                CompositionLocalProvider(LocalTrackPlayer provides playback) { PlayerSheet(playback, LyricsCache { SampleArt.lyrics }) { dismissed++ } }
             }
         }
         button("Queue").performClick()
