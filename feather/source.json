@@ -18,6 +18,15 @@
       "category": "entertainment",
       "versions": [
         {
+          "version": "3.7.1",
+          "buildVersion": "36",
+          "date": "2026-12-24T20:58:41Z",
+          "localizedDescription": "## What's Changed\n* perf: cut core network waits and non-audio data by about 30% by @Nichokas in https://github.com/Nichokas/SDAT/pull/389\n\n\n**Full Changelog**: https://github.com/Nichokas/SDAT/compare/v3.7.0...v3.7.1",
+          "downloadURL": "https://github.com/Nichokas/SDAT/releases/download/v3.7.1/SDAT-v3.7.1-unsigned.ipa",
+          "size": 13893481,
+          "minOSVersion": "26.0"
+        },
+        {
           "version": "3.7.0",
           "buildVersion": "35",
           "date": "2026-12-24T12:37:53Z",
@@ -306,11 +315,11 @@
           "minOSVersion": "26.0"
         }
       ],
-      "version": "3.7.0",
-      "versionDate": "2026-12-24T12:37:53Z",
-      "versionDescription": "## What's Changed\n* fix(ios): stop labelling the queue Listen Together after the session by @Nichokas in https://github.com/Nichokas/SDAT/pull/378\n* fix(ios): Dolby Atmos in the quality menu with its logo, hidden while bit-perfect by @Nichokas in https://github.com/Nichokas/SDAT/pull/382\n* feat(desktop): simplify playback controls and match the iOS quality picker by @Nichokas in https://github.com/Nichokas/SDAT/pull/381\n* feat(ios, android): play animated album covers by @Nichokas in https://github.com/Nichokas/SDAT/pull/383\n* ci(desktop): attach the Windows zip to desktop releases by @Nichokas in https://github.com/Nichokas/SDAT/pull/384\n* fix(ci): use the local merge base for Macroscope reviews by @Nichokas in https://github.com/Nichokas/SDAT/pull/386\n* feat(desktop): colour the player, album and artist pages from the cover by @Nichokas in https://github.com/Nichokas/SDAT/pull/388\n* feat(ios, android): redesign the player, lyrics, queue and library pages by @Nichokas in https://github.com/Nichokas/SDAT/pull/387\n\n\n**Full Changelog**: https://github.com/Nichokas/SDAT/compare/v3.6.0...v3.7.0",
-      "downloadURL": "https://github.com/Nichokas/SDAT/releases/download/v3.7.0/SDAT-v3.7.0-unsigned.ipa",
-      "size": 13645091
+      "version": "3.7.1",
+      "versionDate": "2026-12-24T20:58:41Z",
+      "versionDescription": "## What's Changed\n* perf: cut core network waits and non-audio data by about 30% by @Nichokas in https://github.com/Nichokas/SDAT/pull/389\n\n\n**Full Changelog**: https://github.com/Nichokas/SDAT/compare/v3.7.0...v3.7.1",
+      "downloadURL": "https://github.com/Nichokas/SDAT/releases/download/v3.7.1/SDAT-v3.7.1-unsigned.ipa",
+      "size": 13893481
     }
   ],
   "news": []
