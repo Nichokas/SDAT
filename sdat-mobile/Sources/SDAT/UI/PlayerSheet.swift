@@ -473,7 +473,7 @@ private struct QueuePanel: View {
     var body: some View {
         VStack(spacing: 4) {
             HStack(spacing: 6) {
-                Text("Up Next").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                Text("Queue").font(.title3.bold()).accessibilityAddTraits(.isHeader)
                 Spacer()
                 IconToggle(symbol: "shuffle", label: "Shuffle", on: player.shuffle) { player.setShuffle(!player.shuffle) }
                 IconToggle(symbol: player.repeatMode == .one ? "repeat.1" : "repeat", label: "Repeat",
