@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// First-sign-in loader: the miniplayer's ring filling with real warm-up
+/// First-sign-in loader: the miniplayer's dashed ring filling with real warm-up
 /// progress, and three sharp squares lighting up in sequence inside (none, 1, 1-2, 1-2-3).
 /// Reduce Motion: the squares fade gently together instead of stepping.
 struct BootLoaderView: View {

@@ -242,7 +242,7 @@ private struct PlayRing: View {
     }
 }
 
-/// Blue arc from 12 o'clock clockwise over a faint track; a quarter of it runs around while `spinning`.
+/// Blue arc from 12 o'clock clockwise; the rest of the circle is dashed, and spins while `spinning`.
 struct ProgressRing: View {
     let progress: Double
     var spinning = false
@@ -250,15 +250,34 @@ struct ProgressRing: View {
     var color: Color = .blue
 
     var body: some View {
-        // 4 Hz ticks are interpolated linearly.
-        let q = spinning ? 0.25 : min(max(progress, 0), 1)
-        ZStack {
-            Circle().stroke(Color.primary.opacity(0.18), lineWidth: lineWidth)
-            Circle().trim(from: 0, to: q)
-                .stroke(color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-                .opacity(q > 0 ? 1 : 0)
+        GeometryReader { g in
+            // Dash period fitted so the circle holds a whole number of dashes starting at
+            // 12 o'clock (the path start), so the pattern never shifts as progress moves
+            let d = min(g.size.width, g.size.height)
+            let circ = Double.pi * Double(max(d, 1))
+            let n = max(Int((circ / 5.5).rounded()), 8)
+            let period = circ / Double(n)
+            // Gray dashed ring is static (pattern starts at 12 o'clock, the path start) and
+            // independent of progress. Over it, a SOLID blue arc grows continuously from that
+            // same start point (butt cap = flush with the first dash); 4 Hz ticks are
+            // interpolated linearly. Hidden at 0% and while loading (ring spins instead).
+            let q = spinning ? 0 : min(max(progress, 0), 1)
+            ZStack {
+                Circle().stroke(Color.primary.opacity(0.4),
+                                style: StrokeStyle(lineWidth: lineWidth * 0.8, lineCap: .butt,
+                                                   dash: [period * 2.5 / 5.5, period * 3 / 5.5]))
+                    // Dashes are removed under the played part (pattern itself never moves),
+                    // so nothing can show through or over the blue arc.
+                    .mask { Circle().trim(from: q, to: 1).stroke(lineWidth: lineWidth * 3) }
+                    .zIndex(0)
+                Circle().trim(from: 0, to: q)
+                    .stroke(color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .butt))
+                    .opacity(q > 0 ? 1 : 0)
+                    .zIndex(1)
+            }
+            .frame(width: d, height: d)
+            .animation(.linear(duration: 0.25), value: q)
         }
-        .animation(.linear(duration: 0.25), value: q)
         .rotationEffect(.degrees(-90))
         // Time-derived rotation (1 turn/s) while loading: no repeating animation that could
         // get stuck; when loading ends the TimelineView is gone and the ring is at 12 o'clock.
