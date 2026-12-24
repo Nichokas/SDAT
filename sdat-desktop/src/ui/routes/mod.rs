@@ -886,10 +886,6 @@ async fn artist(id: String) -> Response {
         Err(e) => return Response::from_error(tr("Artist"), e),
     };
     let a = model::artist_page_from_v2(&page);
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 25).mtop(20).pbottom(20);
-    for item in &page.items {
-        body.append(&comp::for_page_item(item));
-    }
     let (i1, i2) = (id.clone(), id);
     let header = tracklist_header::artist(
         &a,
@@ -901,10 +897,12 @@ async fn artist(id: String) -> Response {
             let i = i2.clone();
             play(async move { player::play_artist_top_songs(&i, player::ListStart::Shuffle).await }, tr("An error occurred while playing the top tracks"), "An error occurred while playing the top tracks");
         },
-    )
-    .hmargin(40);
-    let sw = scrolled(&comp::main_content(&body)).vexp(true).mtop(20);
-    Response::new(tr("Artist"), vstack(&[&comp::main_content(&header), sw.upcast_ref()]))
+    );
+    let body = spacing(vstack(&[&header]), 25).pbottom(20);
+    for item in &page.items {
+        body.append(&comp::for_page_item(item));
+    }
+    Response::new(tr("Artist"), scrolled(&comp::main_content(&body)))
 }
 
 // ------------------------------------------------------------------ feed
