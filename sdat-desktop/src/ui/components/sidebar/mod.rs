@@ -14,7 +14,7 @@ use gtk::pango;
 use crate::i18n::tr;
 use crate::player::{self, PlaybackStatus};
 use crate::ui::components::offline;
-use crate::ui::dsl::{W, label, on_state, spacing, vstack, hstack, spacer};
+use crate::ui::dsl::{W, label, on_state, spacing, vstack, hstack};
 use crate::imgutil;
 
 /// Port of `MiniPlayer`.
@@ -89,7 +89,7 @@ pub fn mini_player() -> adw::Bin {
             });
         }
     });
-    let texts = spacing(vstack(&[title.upcast_ref(), album.upcast_ref()]), 3).valign(gtk::Align::Center).halign(gtk::Align::Start).hexp(true);
+    let texts = spacing(vstack(&[title.upcast_ref(), album.upcast_ref()]), 3).valign(gtk::Align::Center).hexp(true);
     let spinner = adw::Spinner::new();
     // Image buttons by class: their custom child (for the offline slash) drops it.
     let pp = gtk::Button::new().tooltip(&tr("Play / Pause")).class("flat").class("image-button");
@@ -114,7 +114,7 @@ pub fn mini_player() -> adw::Bin {
     lock_for_guests(&pp);
     lock_for_guests(&next);
     let buttons = spacing(hstack(&[pp.upcast_ref(), next.upcast_ref()]), 7).halign(gtk::Align::End).valign(gtk::Align::Center);
-    let row = spacing(hstack(&[frame.upcast_ref(), texts.upcast_ref(), spacer().vexp(false).upcast_ref(), buttons.upcast_ref()]), 16)
+    let row = spacing(hstack(&[frame.upcast_ref(), texts.upcast_ref(), buttons.upcast_ref()]), 16)
         .padding(10)
         .margin(2)
         .background("alpha(var(--view-fg-color), 0.1)")
