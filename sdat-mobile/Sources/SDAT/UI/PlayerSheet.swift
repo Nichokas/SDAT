@@ -37,6 +37,7 @@ struct PlayerSheet: View {
 private struct NowPlayingPage: View {
     @Environment(Player.self) private var player
     @Environment(Preferences.self) private var prefs
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let showQueue: () -> Void
     @State private var forward = true
     @State private var nextTap = 0
@@ -50,11 +51,13 @@ private struct NowPlayingPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            source
+            source.opacity(bleeds ? 0 : 1)
             Spacer(minLength: 16)
             ZStack {
                 if showLyrics, let id = player.current?.id {
                     LyricsView(id: id).id(id).transition(.opacity)
+                } else if bleeds {
+                    Color.clear
                 } else {
                     cover.transition(.opacity.combined(with: .scale(scale: 0.9)))
                 }
@@ -71,10 +74,30 @@ private struct NowPlayingPage: View {
         .padding(.horizontal, 24)
         .padding(.top, 22)
         .padding(.bottom, 8)
+        .background(alignment: .top) {
+            if bleeds { animatedCover.transition(.opacity) }
+        }
+        .animation(.smooth(duration: 0.5), value: bleeds)
         .onChange(of: player.current?.id) { forward = true }
         .task(id: player.current?.id) {
             if let id = player.current?.id { await Favs.shared.check(id) }
         }
+    }
+
+    /// An animated cover fills the top of the player instead of sitting in a frame.
+    private var bleeds: Bool { !showLyrics && !reduceMotion && player.current?.album?.coverVideoUrl != nil }
+
+    private var animatedCover: some View {
+        let album = player.current?.album
+        return Cover(url: album?.coverUrlLarge ?? album?.coverUrl, video: album?.coverVideoUrl, radius: 0)
+            .scaleEffect(1.16, anchor: .top)
+            .mask(alignment: .top) {
+                LinearGradient(stops: [.init(color: .black, location: 0.72), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom)
+                    .scaleEffect(1.16, anchor: .top)
+            }
+            .id(album?.id)
+            .transition(.opacity)
+            .accessibilityHidden(true)
     }
 
     private var source: some View {
