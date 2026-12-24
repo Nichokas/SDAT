@@ -401,6 +401,7 @@ fn build_sidebar_layout(app: &adw::Application, window: &adw::ApplicationWindow)
     tv.add_top_bar(&build_sidebar_header(app, window));
     tv.add_top_bar(&crate::ui::components::sidebar::handoff::banner());
     let stack = adw::ViewStack::new();
+    stack.set_enable_transitions(true);
     stack.add_titled_with_icon(&player_view::new_player(), Some("player"), &tr("Player"), "music-note-outline-symbolic");
     stack.add_titled_with_icon(&lyrics::new_lyrics_panel(), Some("lyrics"), &tr("Lyrics"), "chat-bubble-text-symbolic");
     stack.add_titled_with_icon(&queue::new_queue(), Some("queue"), &tr("Queue"), "music-queue-symbolic");
