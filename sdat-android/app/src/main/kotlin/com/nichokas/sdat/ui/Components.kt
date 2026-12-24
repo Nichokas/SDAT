@@ -246,6 +246,12 @@ fun TrackRow(track: Track, modifier: Modifier = Modifier, showCover: Boolean = t
     }
 }
 
+/** Opens [route] on the page under the player. */
+internal fun leavePlayerFor(route: Route) {
+    Chrome.showPlayer = false
+    Chrome.push(route)
+}
+
 /** Long-press menu items shared by every track row. */
 @Composable
 fun trackMenuItems(
@@ -297,10 +303,10 @@ fun trackMenuItems(
             }
         }))
         track.album?.let { a ->
-            add(MenuAction("Go to Album", "square.stack", onClick = { Chrome.showPlayer = false; Chrome.push(Route.Album(a.id)) }))
+            add(MenuAction("Go to Album", "square.stack", onClick = { leavePlayerFor(Route.Album(a.id)) }))
         }
         track.artists.firstOrNull()?.let { ar ->
-            add(MenuAction("Go to Artist", "music.microphone", onClick = { Chrome.showPlayer = false; Chrome.push(Route.Artist(ar.id)) }))
+            add(MenuAction("Go to Artist", "music.microphone", onClick = { leavePlayerFor(Route.Artist(ar.id)) }))
         }
     }
 }

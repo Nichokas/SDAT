@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -78,7 +77,7 @@ import com.nichokas.sdat.core.Fmt
 import com.nichokas.sdat.core.Live
 import com.nichokas.sdat.core.Origin
 import com.nichokas.sdat.core.Playback
-import com.nichokas.sdat.core.Sound
+import com.nichokas.sdat.core.Route
 import com.nichokas.sdat.core.artistLine
 import com.nichokas.sdat.core.badgeText
 import com.nichokas.sdat.core.coverUrlLarge
@@ -89,6 +88,7 @@ import com.nichokas.sdat.ui.kit.PopupMenu
 import com.nichokas.sdat.ui.kit.SdatTheme
 import com.nichokas.sdat.ui.kit.SdatType
 import com.nichokas.sdat.ui.kit.Slider
+import com.nichokas.sdat.ui.kit.capsule
 import com.nichokas.sdat.ui.kit.menuAnchor
 import kotlinx.coroutines.launch
 import uniffi.tonearm_ffi.Track
@@ -129,16 +129,22 @@ internal fun NowPlayingPage(playback: Playback, track: Track, onDismiss: () -> U
     // A short window (landscape, split screen) can't fit the controls below a weighted cover, so it scrolls instead.
     BoxWithConstraints(Modifier.fillMaxSize()) {
     val compact = maxHeight < 560.dp
+    val short = maxHeight < 680.dp
     Column(
         Modifier.fillMaxSize().then(if (compact) Modifier.verticalScroll(rememberScrollState()) else Modifier)
-            .padding(horizontal = 24.dp).padding(bottom = 12.dp),
+            .padding(horizontal = 24.dp).padding(bottom = 16.dp),
+        // The cover takes the width it can; what a tall screen has left goes between the parts, not around the cover.
+        verticalArrangement = Arrangement.SpaceBetween,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Header(playback, track, onDismiss, Modifier.padding(bottom = 20.dp))
-        BoxWithConstraints(if (compact) Modifier.fillMaxWidth().height(200.dp) else Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Header(playback, track, onDismiss)
+        BoxWithConstraints(
+            Modifier.padding(top = if (short) 8.dp else 16.dp).fillMaxWidth().then(if (compact) Modifier.height(200.dp) else Modifier.weight(1f, fill = false)),
+            contentAlignment = Alignment.Center,
+        ) {
             val side = minOf(maxWidth, maxHeight)
             AnimatedContent(track, transitionSpec = { slide() }, contentKey = { it.id }, label = "cover") { t ->
-                val scale by animateFloatAsState(if (playback.playing) 1f else 0.88f, spring(dampingRatio = 0.6f, stiffness = 300f), label = "cover scale")
+                val scale by animateFloatAsState(if (playback.playing) 1f else 0.95f, spring(dampingRatio = 0.6f, stiffness = 300f), label = "cover scale")
                 Cover(
                     t.coverUrlLarge,
                     side,
@@ -148,14 +154,15 @@ internal fun NowPlayingPage(playback: Playback, track: Track, onDismiss: () -> U
                 )
             }
         }
-        TitleRow(playback, track, slide, Modifier.padding(top = 24.dp))
-        Scrubber(playback, Modifier.padding(top = 14.dp))
-        QualityBadge(playback, Modifier.padding(top = 2.dp))
+        Column(Modifier.padding(top = if (short) 8.dp else 16.dp)) {
+            TitleRow(playback, track, slide)
+            Scrubber(playback, Modifier.padding(top = 6.dp))
+        }
         // Out of reach of the peer: the controls are struck through in red instead of dimmed.
         val offline = Live.peerOffline
         val slash = colors.destructive.takeIf { offline }
         val transportTint = if (offline) colors.tertiaryContent else colors.content
-        Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.CenterVertically) {
             IconTap("backward.fill", "Previous", 36.dp, Modifier.size(64.dp).graphicsLayer {
                 alpha = if (Live.isGuest && !offline) 0.4f else 1f
                 rotationZ = previousWiggle.value
@@ -174,7 +181,7 @@ internal fun NowPlayingPage(playback: Playback, track: Track, onDismiss: () -> U
             }
             val toggleTint = if (offline) colors.tertiaryContent else colors.sheet
             Box(
-                Modifier.size(84.dp).alpha(if (Live.playbackLocked && !offline) 0.4f else 1f)
+                Modifier.size(if (short) 72.dp else 84.dp).alpha(if (Live.playbackLocked && !offline) 0.4f else 1f)
                     .clip(RoundedCornerShape(28.dp))
                     .background(if (offline) colors.fill else colors.content)
                     .semantics { contentDescription = if (playback.playing) "Pause" else "Play" }
@@ -204,13 +211,17 @@ internal fun NowPlayingPage(playback: Playback, track: Track, onDismiss: () -> U
                 Live.userNext()
             }
         }
-        Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(
+            Modifier.padding(top = if (short) 12.dp else 16.dp).fillMaxWidth().height(56.dp).clip(capsule).background(colors.fill).padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             val context = LocalContext.current
-            IconTap("airplayaudio", "Audio output", 24.dp, tint = colors.secondaryContent) {
+            val action = Modifier.weight(1f)
+            IconTap("airplayaudio", "Audio output", 24.dp, action, tint = colors.secondaryContent) {
                 if (!showOutputSwitcher(context)) Chrome.flash("Couldn't open the audio output picker")
             }
-            LiveButton(24.dp, if (Live.active) colors.accent else colors.secondaryContent)
-            IconTap("list.bullet", "Queue", 24.dp, tint = colors.secondaryContent, onClick = showQueue)
+            LiveButton(24.dp, if (Live.active) colors.accent else colors.secondaryContent, action)
+            IconTap("list.bullet", "Queue", 24.dp, action, tint = colors.secondaryContent, onClick = showQueue)
         }
     }
     }
@@ -261,7 +272,8 @@ private fun Scrubber(playback: Playback, modifier: Modifier = Modifier) {
         }
         val end = dragEnd ?: maxOf(playback.duration, 1.0)
         val displayed = if (locked) shown else scrub ?: shown
-        Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        // The quality's touch target reaches under the slider's, so its text can sit close to the bar.
+        Column(modifier, verticalArrangement = Arrangement.spacedBy((-6).dp)) {
             Slider(
                 value = displayed.coerceIn(0.0, end).toFloat(),
                 onValueChange = {
@@ -283,12 +295,12 @@ private fun Scrubber(playback: Playback, modifier: Modifier = Modifier) {
                     dragEnd = null
                 },
             )
-            Row(Modifier.fillMaxWidth()) {
+            Box(Modifier.fillMaxWidth()) {
                 val digits = SdatType.caption1.copy(fontFeatureSettings = "tnum")
                 val secondary = SdatTheme.colors.secondaryContent
-                Text(Fmt.time(displayed), style = digits, color = secondary)
-                Spacer(Modifier.weight(1f))
-                Text("-" + Fmt.time(maxOf(0.0, playback.duration - displayed)), style = digits, color = secondary)
+                Text(Fmt.time(displayed), Modifier.align(Alignment.CenterStart), style = digits, color = secondary)
+                QualityBadge(playback, Modifier.align(Alignment.Center))
+                Text("-" + Fmt.time(maxOf(0.0, playback.duration - displayed)), Modifier.align(Alignment.CenterEnd), style = digits, color = secondary)
             }
         }
     }
@@ -333,9 +345,22 @@ private fun TitleRow(playback: Playback, track: Track, slide: () -> ContentTrans
     val fav = Favs.known(track.id) ?: false
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         AnimatedContent(track, Modifier.weight(1f), transitionSpec = { slide() }, contentKey = { it.id }, label = "title") { t ->
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(t.displayTitle, style = SdatType.title3.copy(fontSize = 24.sp, lineHeight = 30.sp), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.fillMaxWidth()) {
+                val album = t.album
+                val artist = t.artists.firstOrNull()
+                Text(
+                    t.displayTitle,
+                    (if (album == null) Modifier else Modifier.clickable(onClickLabel = "Go to Album") { leavePlayerFor(Route.Album(album.id)) }).padding(vertical = 4.dp),
+                    style = SdatType.title3.copy(fontSize = 24.sp, lineHeight = 30.sp),
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    (if (artist == null) Modifier else Modifier.clickable(onClickLabel = "Go to Artist") { leavePlayerFor(Route.Artist(artist.id)) }).padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     if (playback.origin == Origin.DOWNLOADED && playback.track?.id == t.id) SdatIcon("arrow.down.circle.fill", "Playing downloaded copy", size = 15.dp, tint = colors.secondaryContent)
                     Text(t.artistLine, style = SdatType.body.copy(fontSize = 16.sp), color = colors.secondaryContent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -359,16 +384,17 @@ private fun showOutputSwitcher(context: Context): Boolean {
 /** The quality playing now; tapping it picks the streaming quality, which applies at once. */
 @Composable
 private fun QualityBadge(playback: Playback, modifier: Modifier = Modifier) {
-    val sound = playback.badge
-    QualityMenu(playback.streamingQuality, playback::setStreamingQuality) { toggle ->
-        Row(
-            modifier.clickable(onClickLabel = "Maximum quality", role = Role.Button, onClick = toggle).heightIn(min = 44.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (sound is Sound.Stereo) QualityLogo(sound.quality, 16.dp)
-            Text(sound.badgeText, style = SdatType.caption1, fontWeight = FontWeight.SemiBold, color = SdatTheme.colors.secondaryContent, maxLines = 1)
-            SdatIcon("chevron.up.chevron.down", null, size = 11.dp, tint = SdatTheme.colors.tertiaryContent)
+    Box(modifier) {
+        QualityMenu(playback.streamingQuality, playback::setStreamingQuality) { toggle ->
+            Row(
+                Modifier.clip(capsule).clickable(onClickLabel = "Maximum quality", role = Role.Button, onClick = toggle)
+                    .heightIn(min = 44.dp).padding(horizontal = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(playback.badge.badgeText, style = SdatType.caption1, fontWeight = FontWeight.SemiBold, color = SdatTheme.colors.secondaryContent, maxLines = 1)
+                SdatIcon("chevron.up.chevron.down", null, size = 12.dp, tint = SdatTheme.colors.secondaryContent)
+            }
         }
     }
 }
