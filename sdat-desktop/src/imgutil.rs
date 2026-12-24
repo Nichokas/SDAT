@@ -17,10 +17,10 @@ const TTL: Duration = Duration::from_mins(30);
 const MAX_COST: u64 = 96 * 1024 * 1024;
 const MAX_IMAGE_DISK_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_VIDEO_DISK_BYTES: u64 = 64 * 1024 * 1024;
+/// For images, which are small. A video can take a large share of its limit, so each one prunes.
 const PRUNE_EVERY_WRITES: u64 = 32;
 
 static IMAGE_WRITES: AtomicU64 = AtomicU64::new(0);
-static VIDEO_WRITES: AtomicU64 = AtomicU64::new(0);
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Default)]
@@ -88,19 +88,15 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = path.with_extension(format!("tmp.{}.{seq}", std::process::id()));
-    std::fs::write(&tmp, bytes)?;
-    match std::fs::rename(&tmp, path) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            #[cfg(windows)]
-            if path.is_file() {
-                let _ = std::fs::remove_file(&tmp);
-                return Ok(());
-            }
-            let _ = std::fs::remove_file(&tmp);
-            Err(e)
+    let written = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        // Windows does not replace a file that is open, and the one there has the same bytes.
+        if cfg!(windows) && path.is_file() {
+            return Ok(());
         }
     }
+    written
 }
 
 fn prune_dir(dir: &Path, max_bytes: u64) {
@@ -215,9 +211,7 @@ pub async fn fetch_video_file(url: &str) -> Option<PathBuf> {
         let bytes = fetch_bytes_network(&u)?;
         anyhow::ensure!(bytes.len() as u64 <= MAX_VIDEO_DISK_BYTES, "the video is larger than its cache");
         write_atomic(&p, &bytes)?;
-        if VIDEO_WRITES.fetch_add(1, Ordering::Relaxed).is_multiple_of(PRUNE_EVERY_WRITES) {
-            prune_dir(&videos_dir(), MAX_VIDEO_DISK_BYTES);
-        }
+        prune_dir(&videos_dir(), MAX_VIDEO_DISK_BYTES);
         Ok(p)
     })
     .await

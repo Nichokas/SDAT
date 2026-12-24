@@ -27,7 +27,7 @@ pub fn strip_nulls(v: &mut Value) {
 
 pub fn from_value_lenient<T: DeserializeOwned>(mut v: Value) -> serde_json::Result<T> {
     strip_nulls(&mut v);
-    merge_duplicate_included(&mut v);
+    merge_repeated_included(&mut v);
     serde_json::from_value(v)
 }
 
@@ -185,9 +185,27 @@ fn merge_json(a: &mut Value, b: Value) {
     }
 }
 
-/// Merges the included objects that share a type and id, mirroring the Go implementation (`jsons.Merge`).
-fn merge_duplicate_included(document: &mut Value) {
-    let Some(Value::Array(included)) = document.get_mut("included") else { return };
+/// Merges the included objects that share a type and id, mirroring the Go implementation (`jsons.Merge`), in `document`
+/// and in the relationships of its objects, which are documents too.
+fn merge_repeated_included(document: &mut Value) {
+    if let Some(Value::Array(included)) = document.get_mut("included") {
+        merge_repeated(included);
+    }
+    for key in ["data", "included"] {
+        let objects = match document.get_mut(key) {
+            Some(Value::Array(objects)) => objects.as_mut_slice(),
+            Some(object) => std::slice::from_mut(object),
+            None => continue,
+        };
+        objects.iter_mut().filter_map(|object| object.get_mut("relationships")).for_each(merge_repeated_in_relationships);
+    }
+}
+
+fn merge_repeated_in_relationships(relationships: &mut Value) {
+    relationships.as_object_mut().into_iter().flat_map(serde_json::Map::values_mut).for_each(merge_repeated_included);
+}
+
+fn merge_repeated(included: &mut Vec<Value>) {
     let mut at: HashMap<(String, String), usize> = HashMap::with_capacity(included.len());
     let mut merged: Vec<Value> = Vec::with_capacity(included.len());
     for object in std::mem::take(included) {
@@ -220,6 +238,13 @@ fn is_known_type(t: &str) -> bool {
             | OBJECT_TYPE_LYRICS
             | OBJECT_TYPE_PLAYLISTS
     )
+}
+
+fn decode_relationships<T: DeserializeOwned + Default>(mut v: Option<Value>) -> T {
+    if let Some(relationships) = &mut v {
+        merge_repeated_in_relationships(relationships);
+    }
+    decode_val_or_default(v)
 }
 
 fn decode_val_or_default<T: DeserializeOwned + Default>(v: Option<Value>) -> T {
@@ -331,19 +356,19 @@ impl<'de> Deserialize<'de> for ParsedIncluded {
                         id: id.clone(),
                         type_: type_.clone(),
                         attributes: track_attrs.unwrap_or_else(|| decode_val_or_default(raw_attrs)),
-                        relationships: track_rels.unwrap_or_else(|| decode_val_or_default(raw_rels)),
+                        relationships: track_rels.unwrap_or_else(|| decode_relationships(raw_rels)),
                     })),
                     OBJECT_TYPE_ALBUMS => IncludedBody::Album(Box::new(AlbumData {
                         id: id.clone(),
                         type_: type_.clone(),
                         attributes: album_attrs.unwrap_or_else(|| decode_val_or_default(raw_attrs)),
-                        relationships: album_rels.unwrap_or_else(|| decode_val_or_default(raw_rels)),
+                        relationships: album_rels.unwrap_or_else(|| decode_relationships(raw_rels)),
                     })),
                     OBJECT_TYPE_ARTISTS => IncludedBody::Artist(Box::new(ArtistData {
                         id: id.clone(),
                         type_: type_.clone(),
                         attributes: artist_attrs.unwrap_or_else(|| decode_val_or_default(raw_attrs)),
-                        relationships: artist_rels.unwrap_or_else(|| decode_val_or_default(raw_rels)),
+                        relationships: artist_rels.unwrap_or_else(|| decode_relationships(raw_rels)),
                     })),
                     OBJECT_TYPE_ARTWORKS => IncludedBody::Artwork(ArtworkData {
                         id: id.clone(),
@@ -362,7 +387,7 @@ impl<'de> Deserialize<'de> for ParsedIncluded {
                         id: id.clone(),
                         type_: type_.clone(),
                         attributes: playlist_attrs.unwrap_or_else(|| decode_val_or_default(raw_attrs)),
-                        relationships: playlist_rels.unwrap_or_else(|| decode_val_or_default(raw_rels)),
+                        relationships: playlist_rels.unwrap_or_else(|| decode_relationships(raw_rels)),
                     })),
                     _ => {
                         let mut m = extra.unwrap_or_default();
@@ -1244,6 +1269,19 @@ mod tests {
         assert!((track.attributes.popularity - 0.8).abs() < f64::EPSILON);
         let items = &r.included.albums(&rel("2", "albums"))[0].data.relationships.items;
         assert_eq!(items.links.meta.as_ref().and_then(|m| m.next_cursor.as_deref()), Some("20"));
+    }
+
+    #[test]
+    fn repeated_objects_in_a_relationship_are_merged() {
+        let albums = r#""relationships":{"albums":{"data":[{"id":"9","type":"albums"}],"included":[
+            {"id":"9","type":"albums","attributes":{"title":"Album"}},{"id":"9","type":"albums","attributes":{"popularity":0.5}}]}}"#;
+        // The type decides how the relationships are decoded, so it matters which comes first.
+        for track in [format!(r#"{{"id":"1","type":"tracks",{albums}}}"#), format!(r#"{{{albums},"id":"1","type":"tracks"}}"#)] {
+            let json = format!(r#"{{"data":[{{"id":"1","type":"tracks"}}],"included":[{track}]}}"#);
+            let r: Relationships = from_slice_lenient(json.as_bytes()).expect("decode");
+            let albums = &r.included.tracks(&r.data)[0].data.relationships.albums;
+            assert_eq!(albums.included.albums(&albums.data)[0].data.attributes.title, "Album", "{track}");
+        }
     }
 
     #[test]

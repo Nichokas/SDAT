@@ -475,6 +475,26 @@ fn placeholders_are_taken_over_by_loaded_tracks() {
     });
 }
 
+#[test]
+#[ignore = "needs a display (gtk::init)"]
+fn a_page_that_arrives_during_a_drag_undoes_the_drag() {
+    run_gtk_test(|| {
+        let tk = |id: &str| {
+            let mut t = Track::default();
+            t.info.id = id.into();
+            t
+        };
+        let list = TrackList::new(vec![Col::duration()]);
+        list.add_tracks([tk("a"), tk("b")]);
+        *list.0.drag.borrow_mut() = Some(DragState { source: 0, target: 0, track: tk("a"), over_valid_row: true });
+        assert!(move_drag(&list.0, 1));
+        list.add_tracks([tk("c")]);
+        let ids: Vec<String> = list.0.tracks.borrow().iter().map(|t| t.id().to_string()).collect();
+        assert_eq!(ids, ["a", "b", "c"]);
+        assert_eq!(list.0.store.n_items(), 3);
+    });
+}
+
 /// Renders a track list with real-length texts to a PNG (`PROBE_PNG` path).
 #[test]
 #[ignore = "visual probe, needs a display"]

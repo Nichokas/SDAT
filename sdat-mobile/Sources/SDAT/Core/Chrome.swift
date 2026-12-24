@@ -325,7 +325,6 @@ final class CoverVideoStore: @unchecked Sendable {
     private static let maxBytes: Int64 = 64 << 20
     private let lock = NSLock()
     private var tasks: [String: Task<URL?, Never>] = [:]
-    private var writes = 0
     private let session: URLSession = {
         let c = URLSessionConfiguration.default
         c.urlCache = nil
@@ -376,13 +375,8 @@ final class CoverVideoStore: @unchecked Sendable {
             return t
         }
         let saved = await task.value
-        let shouldPrune: Bool = lock.withLock {
-            tasks[key] = nil
-            guard saved != nil else { return false }
-            writes += 1
-            return writes % 16 == 1
-        }
-        if shouldPrune {
+        lock.withLock { tasks[key] = nil }
+        if saved != nil {
             let cacheDir = dir
             Task.detached(priority: .background) { Self.prune(dir: cacheDir) }
         }

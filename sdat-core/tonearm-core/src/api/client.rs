@@ -1546,7 +1546,7 @@ pub fn artist_page(id: &str) -> Result<legacy::ArtistPage> {
 
 const HOME_FEED_TTL: Duration = Duration::from_secs(60);
 
-type HomeFeedFlight = (u64, String, String, Arc<InFlight<Result<legacy::Page2>>>);
+type HomeFeedFlight = (String, String, Arc<InFlight<Result<legacy::Page2>>>);
 
 #[derive(Default)]
 struct HomeFeedCache {
@@ -1573,7 +1573,7 @@ pub fn home_feed_static() -> Result<legacy::Page2> {
         fn drop(&mut self) {
             if !self.finished {
                 let mut g = HOME_FEED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                if g.in_flight.as_ref().is_some_and(|(_, _, _, f)| Arc::ptr_eq(f, &self.flight)) {
+                if g.in_flight.as_ref().is_some_and(|(_, _, f)| Arc::ptr_eq(f, &self.flight)) {
                     g.in_flight = None;
                 }
                 drop(g);
@@ -1582,9 +1582,11 @@ pub fn home_feed_static() -> Result<legacy::Page2> {
         }
     }
 
+    // Before the user is read: an account switch from here on bumps it, so the new account's feed is not kept as this one's.
+    let epoch = HOME_FEED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).epoch;
     let user = crate::auth::tokens().user_id();
     let country = country_code();
-    let (flight, epoch) = {
+    let flight = {
         let mut g = HOME_FEED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((u, c, at, page)) = &g.cached
             && *u == user
@@ -1593,7 +1595,7 @@ pub fn home_feed_static() -> Result<legacy::Page2> {
         {
             return Ok(page.clone());
         }
-        if let Some((_, u, c, running)) = &g.in_flight
+        if let Some((u, c, running)) = &g.in_flight
             && *u == user
             && *c == country
         {
@@ -1602,14 +1604,14 @@ pub fn home_feed_static() -> Result<legacy::Page2> {
             return running.wait();
         }
         let flight = InFlight::new();
-        g.in_flight = Some((g.epoch, user.clone(), country.clone(), Arc::clone(&flight)));
-        (flight, g.epoch)
+        g.in_flight = Some((user.clone(), country.clone(), Arc::clone(&flight)));
+        flight
     };
     let mut guard = FlightGuard { flight: Arc::clone(&flight), finished: false };
     let res: Result<legacy::Page2> = get_json("/v2/home/feed/static", &[]);
     {
         let mut g = HOME_FEED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if g.in_flight.as_ref().is_some_and(|(_, _, _, f)| Arc::ptr_eq(f, &flight)) {
+        if g.in_flight.as_ref().is_some_and(|(_, _, f)| Arc::ptr_eq(f, &flight)) {
             g.in_flight = None;
         }
         if let Ok(page) = &res

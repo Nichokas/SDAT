@@ -431,16 +431,15 @@ impl TrackList {
 
     pub fn add_tracks(&self, tracks: impl IntoIterator<Item = Track>) {
         let i = &self.0;
-        let mut store_tracks = i.tracks.borrow_mut();
-        let before = store_tracks.len();
-        store_tracks.extend(tracks);
-        let added = store_tracks.len() - before;
-        drop(store_tracks);
-        if added == 0 {
+        let tracks: Vec<Track> = tracks.into_iter().collect();
+        if tracks.is_empty() {
             return;
         }
+        // Before `tracks` grows: a drag is only undone while the rows match it.
         cancel_drag(i);
-        let items: Vec<glib::Object> = (0..added).map(|_| empty()).collect();
+        let items: Vec<glib::Object> = tracks.iter().map(|_| empty()).collect();
+        let before = i.tracks.borrow().len();
+        i.tracks.borrow_mut().extend(tracks);
         i.store.splice(before as u32, 0, &items);
     }
 
