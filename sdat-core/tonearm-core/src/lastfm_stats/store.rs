@@ -430,6 +430,14 @@ fn get_or_try_ttl<K: Ord + Clone, V: Clone>(memo: &Field<K, V>, key: K, days: Op
         }
     }
 
+    let fetch_and_keep = |key: K| -> CoreResult<V> {
+        let val = fetch()?;
+        match days {
+            Some(keep) => insert_ref(memo, key, val.clone(), keep),
+            None => insert_live(memo, key, val.clone()),
+        }
+        Ok(val)
+    };
     let waiter = {
         let mut guard = store();
         let cache = memo.select(guard.caches());
@@ -447,11 +455,7 @@ fn get_or_try_ttl<K: Ord + Clone, V: Clone>(memo: &Field<K, V>, key: K, days: Op
             cache.in_flight.insert(key.clone(), Arc::clone(&flight));
             drop(guard);
             let mut flight_guard = FlightGuard { memo, key: key.clone(), flight, result: None };
-            let val = fetch()?;
-            match days {
-                Some(keep) => insert_ref(memo, key, val.clone(), keep),
-                None => insert_live(memo, key, val.clone()),
-            }
+            let val = fetch_and_keep(key)?;
             flight_guard.result = Some(val.clone());
             return Ok(val);
         }
@@ -462,7 +466,7 @@ fn get_or_try_ttl<K: Ord + Clone, V: Clone>(memo: &Field<K, V>, key: K, days: Op
         return Ok(val);
     }
     // The leader failed or panicked; retry ourselves.
-    fetch()
+    fetch_and_keep(key)
 }
 
 pub fn get_or_try<K: Ord + Clone, V: Clone>(memo: Field<K, V>, k: K, f: impl FnOnce() -> CoreResult<V>) -> CoreResult<V> {
@@ -994,6 +998,29 @@ pub mod tests {
             })
             .expect("a call that saves");
         }
+    }
+
+    #[test]
+    fn a_retry_after_the_shared_fetch_failed_is_kept() {
+        let _app = App::new(|_, _| json!({}));
+        let key = "mira lane".to_string();
+        let leading = Barrier::new(2);
+        std::thread::scope(|s| {
+            let leader = s.spawn(|| {
+                get_or_try(Stored(|c| &mut c.artists), key.clone(), || {
+                    leading.wait();
+                    // The cache and this fetch hold the flight; a third holder is the waiting caller.
+                    while store().caches().stored.artists.in_flight.get(&key).map_or(0, Arc::strong_count) < 3 {
+                        std::thread::yield_now();
+                    }
+                    Err(CoreError::Other("offline".into()))
+                })
+            });
+            leading.wait();
+            get_or_try(Stored(|c| &mut c.artists), key.clone(), || Ok(None)).expect("the retry");
+            leader.join().expect("the leader").expect_err("the shared fetch");
+        });
+        assert!(get(&Stored(|c| &mut c.artists), &key).is_some());
     }
 
     #[test]

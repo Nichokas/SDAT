@@ -363,7 +363,7 @@ final class CoverVideoStore: @unchecked Sendable {
             let t = Task.detached(priority: .utility) { [session] in
                 guard let (data, response) = try? await session.data(from: url),
                       (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? false,
-                      !data.isEmpty else { return nil as URL? }
+                      !data.isEmpty, Int64(data.count) <= Self.maxBytes else { return nil as URL? }
                 do {
                     try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
                     try data.write(to: dst, options: .atomic)

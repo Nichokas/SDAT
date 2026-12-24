@@ -213,6 +213,7 @@ pub async fn fetch_video_file(url: &str) -> Option<PathBuf> {
             return Ok::<_, anyhow::Error>(p);
         }
         let bytes = fetch_bytes_network(&u)?;
+        anyhow::ensure!(bytes.len() as u64 <= MAX_VIDEO_DISK_BYTES, "the video is larger than its cache");
         write_atomic(&p, &bytes)?;
         if VIDEO_WRITES.fetch_add(1, Ordering::Relaxed).is_multiple_of(PRUNE_EVERY_WRITES) {
             prune_dir(&videos_dir(), MAX_VIDEO_DISK_BYTES);

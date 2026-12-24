@@ -27,7 +27,6 @@ object Discover {
     private val scope = MainScope()
     private var job: Job? = null
     private var loaded = false
-    private var forceRefresh = false
 
     var tracks by mutableStateOf(emptyList<Track>())
         private set
@@ -47,14 +46,13 @@ object Discover {
         error = null
         if (tracks.isEmpty()) tracks = withContext(Dispatchers.IO) { cache.load() }
         val hadCache = tracks.isNotEmpty()
-        val cacheFresh = !forceRefresh && tracks.size >= MIN_FRESH_COVERS && withContext(Dispatchers.IO) { cache.isFresh(POOL_TTL_MS) }
-        forceRefresh = false
+        val cacheFresh = tracks.size >= MIN_FRESH_COVERS && withContext(Dispatchers.IO) { cache.isFresh(POOL_TTL_MS) }
         val pool = CoverPool()
         var cutShort = false
         try {
             mixes = homeMixes()
             if (cacheFresh) {
-                loaded = true
+                loaded = epoch == DiscoverCache.epoch
                 return
             }
             Shuffle(mixes).use { source ->
@@ -77,7 +75,7 @@ object Discover {
             }
             // A refresh cut short by the network shows what arrived, but keeps the saved pool and is retried on the
             // next load.
-            loaded = pool.tracks.isNotEmpty() && !cutShort
+            loaded = pool.tracks.isNotEmpty() && !cutShort && epoch == DiscoverCache.epoch
             if (loaded) pool.tracks.toList().let { withContext(Dispatchers.IO) { cache.save(it, epoch) } }
             if (pool.tracks.isEmpty() && !hadCache) error = "Your home mixes have no covers yet."
         } catch (e: CancellationException) {
@@ -89,10 +87,10 @@ object Discover {
         if (!hadCache) tracks = pool.tracks.toList()
     }
 
-    /** Marks the cached pool stale so the next Discover load fetches for the new region. */
-    fun invalidateFreshness() {
+    /** Drops the saved pool, so every load fetches for the new region until one succeeds. */
+    fun regionChanged(cache: DiscoverCache) {
+        cache.clear()
         loaded = false
-        forceRefresh = true
     }
 
     /** The next account starts from its own pool. */

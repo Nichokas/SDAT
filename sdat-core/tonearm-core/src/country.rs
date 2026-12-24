@@ -46,8 +46,10 @@ pub fn preferred() -> Option<String> {
             return value.clone();
         }
     }
+    // Locked before the read, so a choice saved meanwhile is not replaced by the file's old one.
+    let mut cached = PREFERRED.write().unwrap_or_else(PoisonError::into_inner);
     let value = p.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| parse(&s));
-    *PREFERRED.write().unwrap_or_else(PoisonError::into_inner) = Some((p, value.clone()));
+    *cached = Some((p, value.clone()));
     value
 }
 
@@ -55,6 +57,7 @@ pub fn preferred() -> Option<String> {
 /// lists, so the next request uses whatever the file now holds.
 pub fn set_preferred(code: Option<&str>) {
     let p = path();
+    let mut cached = PREFERRED.write().unwrap_or_else(PoisonError::into_inner);
     if let Some(p) = &p {
         let r = match code {
             Some(c) => p.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(p, c)),
@@ -67,7 +70,8 @@ pub fn set_preferred(code: Option<&str>) {
             log::warn!("saving country preference failed error={e}");
         }
     }
-    *PREFERRED.write().unwrap_or_else(PoisonError::into_inner) = Some((p, code.and_then(parse)));
+    *cached = Some((p, code.and_then(parse)));
+    drop(cached);
     crate::api::reset_country_code();
     crate::cache::clear();
 }

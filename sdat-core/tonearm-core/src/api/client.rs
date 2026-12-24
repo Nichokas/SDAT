@@ -673,24 +673,12 @@ fn get_json<T: DeserializeOwned>(path: &str, query: &[(&str, String)]) -> Result
     decode_json(send(request(Method::GET, path, query)?)?, path)
 }
 
-fn get_openapi_json<T: DeserializeOwned>(path: &str, query: &[(&str, String)]) -> Result<T> {
-    decode_openapi_json(send(request(Method::GET, path, query)?)?, path)
-}
-
 fn decode_json<T: DeserializeOwned>(resp: Response, context: &str) -> Result<T> {
     if resp.status() != StatusCode::OK {
         return Err(read_http_error(resp));
     }
     let bytes = resp.bytes()?;
     openapi::from_slice_lenient(&bytes).with_context(|| format!("decoding {context}"))
-}
-
-fn decode_openapi_json<T: DeserializeOwned>(resp: Response, context: &str) -> Result<T> {
-    if resp.status() != StatusCode::OK {
-        return Err(read_http_error(resp));
-    }
-    let bytes = resp.bytes()?;
-    serde_json::from_slice(&bytes).with_context(|| format!("decoding {context}"))
 }
 
 fn read_http_error(resp: Response) -> CoreError {
@@ -860,16 +848,16 @@ fn openapi(path: &str) -> String {
 // ---------------- OpenAPI v2 ----------------
 
 pub fn album(id: &str, include: &[&str]) -> Result<openapi::Album> {
-    get_openapi_json(&openapi(&format!("/v2/albums/{id}")), &include_q(include))
+    get_json(&openapi(&format!("/v2/albums/{id}")), &include_q(include))
 }
 pub fn artist(id: &str, include: &[&str]) -> Result<openapi::Artist> {
-    get_openapi_json(&openapi(&format!("/v2/artists/{id}")), &include_q(include))
+    get_json(&openapi(&format!("/v2/artists/{id}")), &include_q(include))
 }
 pub fn playlist(id: &str, include: &[&str]) -> Result<openapi::Playlist> {
-    get_openapi_json(&openapi(&format!("/v2/playlists/{id}")), &include_q(include))
+    get_json(&openapi(&format!("/v2/playlists/{id}")), &include_q(include))
 }
 pub fn track(id: &str, include: &[&str]) -> Result<openapi::Track> {
-    get_openapi_json(&openapi(&format!("/v2/tracks/{id}")), &include_q(include))
+    get_json(&openapi(&format!("/v2/tracks/{id}")), &include_q(include))
 }
 
 /// Most ids TIDAL takes in one [`tracks`] request.
@@ -880,12 +868,12 @@ pub const TRACKS_PER_REQUEST: usize = 20;
 pub fn tracks(ids: &[String], include: &[&str]) -> Result<openapi::Response<Vec<openapi::TrackData>>> {
     let mut q = vec![("filter[id]", ids.join(","))];
     q.extend(include_q(include));
-    get_openapi_json(&openapi("/v2/tracks"), &q)
+    get_json(&openapi("/v2/tracks"), &q)
 }
 
 /// GET of a paginated relationship (`.../relationships/<x>`).
 pub fn relationship(path: &str, cursor: &str, include: &[&str]) -> Result<openapi::Relationships> {
-    get_openapi_json(&openapi(path), &relationship_q(cursor, include))
+    get_json(&openapi(path), &relationship_q(cursor, include))
 }
 
 fn relationship_q(cursor: &str, include: &[&str]) -> Vec<(&'static str, String)> {
@@ -904,7 +892,7 @@ pub fn album_items(id: &str, cursor: &str, include: &[&str]) -> Result<openapi::
 pub fn playlist_items(id: &str, order: Option<Order<TrackSort>>, cursor: &str, include: &[&str]) -> Result<openapi::Relationships> {
     let mut q = relationship_q(cursor, include);
     q.extend(order.map(|o| ("sort", o.to_string())));
-    get_openapi_json(&openapi(&format!("/v2/playlists/{id}/relationships/items")), &q)
+    get_json(&openapi(&format!("/v2/playlists/{id}/relationships/items")), &q)
 }
 pub fn track_radio(id: &str, cursor: &str, include: &[&str]) -> Result<openapi::Relationships> {
     relationship(&format!("/v2/tracks/{id}/relationships/radio"), cursor, include)
@@ -913,7 +901,7 @@ pub fn track_radio(id: &str, cursor: &str, include: &[&str]) -> Result<openapi::
 pub fn user_collection_items<K: CollectionKey>(user_id: &str, order: Order<K>, cursor: &str, include: &[&str]) -> Result<openapi::Relationships> {
     let mut q = vec![("sort", order.to_string())];
     q.extend(relationship_q(cursor, include));
-    get_openapi_json(&openapi(&format!("/v2/userCollection{}/{user_id}/relationships/items", K::COLLECTION)), &q)
+    get_json(&openapi(&format!("/v2/userCollection{}/{user_id}/relationships/items", K::COLLECTION)), &q)
 }
 
 fn search_json<T: DeserializeOwned>(path: &str, query: &[(&str, String)], operation: &str) -> Result<T> {
@@ -921,7 +909,7 @@ fn search_json<T: DeserializeOwned>(path: &str, query: &[(&str, String)], operat
     if resp.status() == StatusCode::BAD_REQUEST {
         log::error!("TIDAL search {operation} failed: HTTP 400");
     }
-    decode_openapi_json(resp, operation)
+    decode_json(resp, operation)
 }
 
 pub fn search(query: &str, include: &[&str]) -> Result<openapi::SearchResultSingle> {
@@ -951,13 +939,13 @@ pub fn manifest_query(formats: &[&str], manifest_type: &str) -> Vec<(&'static st
 
 /// MPEG-DASH manifest (desktop, `GStreamer`).
 pub fn track_manifest(id: &str, formats: &[&str]) -> Result<openapi::TrackManifest> {
-    get_openapi_json(&openapi(&format!("/v2/trackManifests/{id}")), &manifest_query(formats, openapi::MANIFEST_TYPE_MPEG_DASH))
+    get_json(&openapi(&format!("/v2/trackManifests/{id}")), &manifest_query(formats, openapi::MANIFEST_TYPE_MPEG_DASH))
 }
 
 /// HLS manifest: `attributes.uri` is a master playlist with unencrypted fMP4
 /// segments, playable by `AVPlayer` for AAC, FLAC, `FLAC_HIRES` and Dolby Atmos (`EAC3_JOC`).
 pub fn track_manifest_hls(id: &str, formats: &[&str]) -> Result<openapi::TrackManifest> {
-    get_openapi_json(&openapi(&format!("/v2/trackManifests/{id}")), &manifest_query(formats, openapi::MANIFEST_TYPE_HLS))
+    get_json(&openapi(&format!("/v2/trackManifests/{id}")), &manifest_query(formats, openapi::MANIFEST_TYPE_HLS))
 }
 
 // ---------------- v1 ----------------
@@ -1204,7 +1192,7 @@ fn next_cursor<D>(r: &openapi::Response<D>) -> Option<String> {
 
 /// Turns a `GET /v2/playlists?filter[owners.id]=me` page into playlists plus the next cursor.
 pub fn parse_own_playlists(bytes: &[u8]) -> Result<CursorPage<openapi::PlaylistData>> {
-    let r: openapi::Response<Vec<openapi::PlaylistData>> = serde_json::from_slice(bytes).context("decoding playlists")?;
+    let r: openapi::Response<Vec<openapi::PlaylistData>> = openapi::from_slice_lenient(bytes).context("decoding playlists")?;
     let next = next_cursor(&r);
     Ok((r.data.into_iter().filter(|p| p.type_ == "playlists" && !p.id.is_empty()).collect(), next))
 }
@@ -1252,7 +1240,7 @@ pub fn own_playlists() -> Result<Vec<OwnPlaylist>> {
 
 /// One page of the IDs of the tracks in a playlist, in playlist order; videos are left out.
 pub fn playlist_track_ids_page(account: &Account, playlist_id: &str, cursor: Option<String>) -> Result<CursorPage<String>> {
-    let r: openapi::Relationships = account.get_openapi_json(&openapi(&format!("/v2/playlists/{playlist_id}/relationships/items")), &cursor_query(cursor))?;
+    let r: openapi::Relationships = account.get_json(&openapi(&format!("/v2/playlists/{playlist_id}/relationships/items")), &cursor_query(cursor))?;
     let next = next_cursor(&r);
     Ok((r.data.into_iter().filter(|item| item.type_ == "tracks").map(|item| item.id).collect(), next))
 }
@@ -1360,10 +1348,6 @@ impl Account {
         decode_json(self.send(&Method::GET, path, query, |rb| rb)?, path)
     }
 
-    fn get_openapi_json<T: DeserializeOwned>(&self, path: &str, query: &[(&str, String)]) -> Result<T> {
-        decode_openapi_json(self.send(&Method::GET, path, query, |rb| rb)?, path)
-    }
-
     /// Like [`openapi_call`], for this account in its country.
     pub(crate) fn openapi_call(&self, method: &Method, path: &str, body: Option<&serde_json::Value>) -> Result<serde_json::Value> {
         self.with_token(|token| openapi_call_in(token, &self.country, method.clone(), path, body))
@@ -1451,7 +1435,7 @@ pub fn tracks_by_isrc(isrcs: &[&str]) -> Result<Vec<openapi::TrackData>> {
         if !cursor.is_empty() {
             q.push(("page[cursor]", cursor));
         }
-        let page: openapi::Response<Vec<openapi::TrackData>> = get_openapi_json(&openapi("/v2/tracks"), &q)?;
+        let page: openapi::Response<Vec<openapi::TrackData>> = get_json(&openapi("/v2/tracks"), &q)?;
         out.extend(page.data);
         match page.links.meta.and_then(|m| m.next_cursor).filter(|c| !c.is_empty()) {
             Some(next) => cursor = next,

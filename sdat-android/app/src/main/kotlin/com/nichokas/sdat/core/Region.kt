@@ -25,11 +25,11 @@ object Region {
 
     val label: String get() = preferred?.let { code -> all.firstOrNull { it.code == code }?.name } ?: automaticLabel
 
-    fun select(code: String?) {
+    fun select(code: String?, discover: DiscoverCache) {
         setPreferredCountry(code)
         preferred = preferredCountry()
         ArtistCache.clear()
-        Discover.invalidateFreshness()
+        Discover.regionChanged(discover)
     }
 
     suspend fun loadAutomatic() {

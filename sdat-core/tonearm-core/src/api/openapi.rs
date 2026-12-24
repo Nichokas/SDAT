@@ -4,6 +4,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,9 +27,12 @@ pub fn strip_nulls(v: &mut Value) {
 
 pub fn from_value_lenient<T: DeserializeOwned>(mut v: Value) -> serde_json::Result<T> {
     strip_nulls(&mut v);
+    merge_duplicate_included(&mut v);
     serde_json::from_value(v)
 }
 
+/// Decodes straight into `T`; a document that repeats an included object or has unexpected nulls takes the slower way
+/// through a [`Value`].
 pub fn from_slice_lenient<T: DeserializeOwned>(b: &[u8]) -> serde_json::Result<T> {
     serde_json::from_slice(b).or_else(|_| from_value_lenient(serde_json::from_slice(b)?))
 }
@@ -154,10 +158,9 @@ struct IncludedIndex {
     by_type: HashMap<String, HashMap<String, usize>>,
 }
 
-/// Included objects, de-duplicated by `(type, id)` with their fields merged.
+/// Included objects by `(type, id)`. Decoding fails on a repeated one, which [`from_value_lenient`] merges first.
 ///
-/// Mirrors the Go implementation (`jsons.Merge`) and is shared via `Arc` because
-/// every object read out of a response carries all of its included objects.
+/// Shared via `Arc` because every object read out of a response carries all of its included objects.
 #[derive(Debug, Clone, Default)]
 pub struct IncludedObjects(Arc<IncludedIndex>);
 
@@ -182,98 +185,28 @@ fn merge_json(a: &mut Value, b: Value) {
     }
 }
 
-fn merge_rels(dst: &mut Relationships, src: Relationships) {
-    if !src.data.is_empty() {
-        dst.data.extend(src.data);
+/// Merges the included objects that share a type and id, mirroring the Go implementation (`jsons.Merge`).
+fn merge_duplicate_included(document: &mut Value) {
+    let Some(Value::Array(included)) = document.get_mut("included") else { return };
+    let mut at: HashMap<(String, String), usize> = HashMap::with_capacity(included.len());
+    let mut merged: Vec<Value> = Vec::with_capacity(included.len());
+    for object in std::mem::take(included) {
+        let text = |key| object.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+        match at.entry((text("type"), text("id"))) {
+            Entry::Occupied(first) => merge_json(&mut merged[*first.get()], object),
+            Entry::Vacant(new) => {
+                new.insert(merged.len());
+                merged.push(object);
+            }
+        }
     }
-    if src.links.next.is_some() {
-        dst.links.next = src.links.next;
-    }
-    if src.links.meta.is_some() {
-        dst.links.meta = src.links.meta;
-    }
-    if !src.links.self_.is_empty() {
-        dst.links.self_ = src.links.self_;
-    }
+    *included = merged;
 }
 
 struct ParsedIncluded {
     id: String,
     type_: String,
     body: IncludedBody,
-    has_attrs: bool,
-    has_rels: bool,
-}
-
-impl ParsedIncluded {
-    fn merge_into(self, dst: &mut IncludedObject) {
-        match (&mut dst.body, self.body) {
-            (IncludedBody::Track(a), IncludedBody::Track(b)) => {
-                if self.has_attrs {
-                    a.attributes = b.attributes;
-                }
-                if self.has_rels {
-                    merge_rels(&mut a.relationships.albums, b.relationships.albums);
-                    merge_rels(&mut a.relationships.artists, b.relationships.artists);
-                    merge_rels(&mut a.relationships.genres, b.relationships.genres);
-                    merge_rels(&mut a.relationships.lyrics, b.relationships.lyrics);
-                    merge_rels(&mut a.relationships.radio, b.relationships.radio);
-                    merge_rels(&mut a.relationships.similar_tracks, b.relationships.similar_tracks);
-                }
-            }
-            (IncludedBody::Album(a), IncludedBody::Album(b)) => {
-                if self.has_attrs {
-                    a.attributes = b.attributes;
-                }
-                if self.has_rels {
-                    merge_rels(&mut a.relationships.artists, b.relationships.artists);
-                    merge_rels(&mut a.relationships.cover_art, b.relationships.cover_art);
-                    merge_rels(&mut a.relationships.genres, b.relationships.genres);
-                    merge_rels(&mut a.relationships.items, b.relationships.items);
-                }
-            }
-            (IncludedBody::Artist(a), IncludedBody::Artist(b)) => {
-                if self.has_attrs {
-                    a.attributes = b.attributes;
-                }
-                if self.has_rels {
-                    merge_rels(&mut a.relationships.albums, b.relationships.albums);
-                    merge_rels(&mut a.relationships.profile_art, b.relationships.profile_art);
-                    merge_rels(&mut a.relationships.radio, b.relationships.radio);
-                    merge_rels(&mut a.relationships.similar_artists, b.relationships.similar_artists);
-                    merge_rels(&mut a.relationships.tracks, b.relationships.tracks);
-                }
-            }
-            (IncludedBody::Playlist(a), IncludedBody::Playlist(b)) => {
-                if self.has_attrs {
-                    a.attributes = b.attributes;
-                }
-                if self.has_rels {
-                    merge_rels(&mut a.relationships.cover_art, b.relationships.cover_art);
-                    merge_rels(&mut a.relationships.items, b.relationships.items);
-                    merge_rels(&mut a.relationships.owner_profiles, b.relationships.owner_profiles);
-                    merge_rels(&mut a.relationships.owners, b.relationships.owners);
-                }
-            }
-            (IncludedBody::Artwork(a), IncludedBody::Artwork(b)) => {
-                if self.has_attrs {
-                    a.attributes = b.attributes;
-                }
-            }
-            (IncludedBody::Genre(a), IncludedBody::Genre(b)) => {
-                if self.has_attrs {
-                    a.attributes = b.attributes;
-                }
-            }
-            (IncludedBody::Lyrics(a), IncludedBody::Lyrics(b)) => {
-                if self.has_attrs {
-                    a.attributes = b.attributes;
-                }
-            }
-            (IncludedBody::Raw(a), IncludedBody::Raw(b)) => merge_json(a, b),
-            _ => {}
-        }
-    }
 }
 
 fn is_known_type(t: &str) -> bool {
@@ -324,8 +257,6 @@ impl<'de> Deserialize<'de> for ParsedIncluded {
                 let mut raw_attrs: Option<Value> = None;
                 let mut raw_rels: Option<Value> = None;
                 let mut extra: Option<serde_json::Map<String, Value>> = None;
-                let mut has_attrs = false;
-                let mut has_rels = false;
 
                 while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
                     match key.as_ref() {
@@ -341,62 +272,47 @@ impl<'de> Deserialize<'de> for ParsedIncluded {
                         "attributes" => match type_.as_str() {
                             OBJECT_TYPE_TRACKS => {
                                 track_attrs = map.next_value::<Option<TrackAttributes>>()?;
-                                has_attrs = track_attrs.is_some();
                             }
                             OBJECT_TYPE_ALBUMS => {
                                 album_attrs = map.next_value::<Option<AlbumAttributes>>()?;
-                                has_attrs = album_attrs.is_some();
                             }
                             OBJECT_TYPE_ARTISTS => {
                                 artist_attrs = map.next_value::<Option<ArtistAttributes>>()?;
-                                has_attrs = artist_attrs.is_some();
                             }
                             OBJECT_TYPE_ARTWORKS => {
                                 artwork_attrs = map.next_value::<Option<ArtworkAttributes>>()?;
-                                has_attrs = artwork_attrs.is_some();
                             }
                             OBJECT_TYPE_GENRES => {
                                 genre_attrs = map.next_value::<Option<GenreAttributes>>()?;
-                                has_attrs = genre_attrs.is_some();
                             }
                             OBJECT_TYPE_LYRICS => {
                                 lyrics_attrs = map.next_value::<Option<LyricsAttributes>>()?;
-                                has_attrs = lyrics_attrs.is_some();
                             }
                             OBJECT_TYPE_PLAYLISTS => {
                                 playlist_attrs = map.next_value::<Option<PlaylistAttributes>>()?;
-                                has_attrs = playlist_attrs.is_some();
                             }
                             _ => {
-                                let v = map.next_value::<Value>()?;
-                                has_attrs = !v.is_null();
-                                raw_attrs = Some(v);
+                                raw_attrs = Some(map.next_value::<Value>()?);
                             }
                         },
                         "relationships" => match type_.as_str() {
                             OBJECT_TYPE_TRACKS => {
                                 track_rels = map.next_value::<Option<TrackRelationships>>()?;
-                                has_rels = track_rels.is_some();
                             }
                             OBJECT_TYPE_ALBUMS => {
                                 album_rels = map.next_value::<Option<AlbumRelationships>>()?;
-                                has_rels = album_rels.is_some();
                             }
                             OBJECT_TYPE_ARTISTS => {
                                 artist_rels = map.next_value::<Option<ArtistRelationships>>()?;
-                                has_rels = artist_rels.is_some();
                             }
                             OBJECT_TYPE_PLAYLISTS => {
                                 playlist_rels = map.next_value::<Option<PlaylistRelationships>>()?;
-                                has_rels = playlist_rels.is_some();
                             }
                             OBJECT_TYPE_ARTWORKS | OBJECT_TYPE_GENRES | OBJECT_TYPE_LYRICS => {
                                 let _ = map.next_value::<IgnoredAny>()?;
                             }
                             _ => {
-                                let v = map.next_value::<Value>()?;
-                                has_rels = !v.is_null();
-                                raw_rels = Some(v);
+                                raw_rels = Some(map.next_value::<Value>()?);
                             }
                         },
                         _ => {
@@ -462,7 +378,7 @@ impl<'de> Deserialize<'de> for ParsedIncluded {
                     }
                 };
 
-                Ok(ParsedIncluded { id, type_, body, has_attrs, has_rels })
+                Ok(ParsedIncluded { id, type_, body })
             }
         }
 
@@ -503,13 +419,10 @@ impl<'de> Deserialize<'de> for IncludedObjects {
                     } else {
                         by_type.entry(item.type_.clone()).or_default()
                     };
-                    if let Some(&idx) = bucket.get(&item.id) {
-                        item.merge_into(&mut objects[idx]);
-                    } else {
-                        let idx = objects.len();
-                        bucket.insert(item.id.clone(), idx);
-                        objects.push(IncludedObject { id: item.id, type_: item.type_, body: item.body });
+                    if bucket.insert(item.id.clone(), objects.len()).is_some() {
+                        return Err(serde::de::Error::custom("an included object is repeated"));
                     }
+                    objects.push(IncludedObject { id: item.id, type_: item.type_, body: item.body });
                 }
                 Ok(IncludedObjects(Arc::new(IncludedIndex { objects, by_type })))
             }
@@ -1293,7 +1206,7 @@ mod tests {
             {"id":"1","type":"tracks","attributes":{"title":"a"}},
             {"id":"1","type":"tracks","relationships":{"albums":{"data":[{"id":"9","type":"albums"}]}}}
         ]}"#;
-        let r: Relationships = serde_json::from_str(json).unwrap();
+        let r: Relationships = from_slice_lenient(json.as_bytes()).unwrap();
         assert_eq!(r.included.len(), 1);
         let t = r.included.tracks(&[Relationship { id: "1".into(), meta: None, type_: "tracks".into() }]);
         assert_eq!(t[0].data.attributes.title, "a");
@@ -1306,11 +1219,31 @@ mod tests {
             {"id":"1","type":"tracks","attributes":{"title":"Keep Me"}},
             {"id":"1","type":"tracks","attributes":null,"relationships":{"albums":{"data":[{"id":"9","type":"albums"}]}}}
         ]}"#;
-        let r: Relationships = serde_json::from_str(json).expect("decode");
+        let r: Relationships = from_slice_lenient(json.as_bytes()).expect("decode");
         assert_eq!(r.included.len(), 1);
         let t = r.included.tracks(&[Relationship { id: "1".into(), meta: None, type_: "tracks".into() }]);
         assert_eq!(t[0].data.attributes.title, "Keep Me");
         assert_eq!(t[0].data.relationships.albums.data[0].id, "9");
+    }
+
+    #[test]
+    fn included_merge_keeps_fields_the_repeated_object_leaves_out() {
+        let json = r#"{"data":[],"included":[
+            {"id":"1","type":"tracks","attributes":{"title":"Song","duration":"PT3M"}},
+            {"id":"2","type":"albums","relationships":{"items":{"links":{"meta":{"nextCursor":"20"}}}}},
+            {"id":"1","type":"tracks","attributes":{"popularity":0.8}},
+            {"id":"1","type":"tracks","attributes":{}},
+            {"id":"2","type":"albums","relationships":{"items":{"links":{"meta":{"nextCursor":null}}}}}
+        ]}"#;
+        let r: Relationships = from_slice_lenient(json.as_bytes()).expect("decode");
+        assert_eq!(r.included.len(), 2);
+        let rel = |id: &str, t: &str| [Relationship { id: id.into(), meta: None, type_: t.into() }];
+        let track = &r.included.tracks(&rel("1", "tracks"))[0].data;
+        assert_eq!(track.attributes.title, "Song");
+        assert_eq!(track.attributes.duration.as_secs(), 180);
+        assert!((track.attributes.popularity - 0.8).abs() < f64::EPSILON);
+        let items = &r.included.albums(&rel("2", "albums"))[0].data.relationships.items;
+        assert_eq!(items.links.meta.as_ref().and_then(|m| m.next_cursor.as_deref()), Some("20"));
     }
 
     #[test]

@@ -312,12 +312,12 @@ object Downloads {
         val tmp = File(dir, partName(t.id))
         var out: BufferedOutputStream? = null
         try {
+            // `out` is set inside the block: a cancelled `save` drops what it returns, and the stream would stay open.
             val streamOut = save {
                 dir.mkdirs()
                 tmp.delete()
-                BufferedOutputStream(FileOutputStream(tmp), 64 * 1024)
+                BufferedOutputStream(FileOutputStream(tmp), 64 * 1024).also { out = it }
             }
-            out = streamOut
             for ((i, uri) in parts.withIndex()) {
                 val data = get(uri)
                 if (i == 0) spec = Hls.audioSpec(data)
