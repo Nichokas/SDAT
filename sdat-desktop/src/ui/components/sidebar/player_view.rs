@@ -508,22 +508,19 @@ fn quality_picker() -> gtk::MenuButton {
     });
     popover.set_child(Some(&entries));
 
-    let logo = gtk::Image::new();
-    logo.set_pixel_size(20);
     let text = label("").class("caption-heading");
     text.set_ellipsize(pango::EllipsizeMode::End);
     let mb = gtk::MenuButton::new().class("quality-selector").class("flat").tooltip(&tr("Maximum quality"));
     mb.set_direction(gtk::ArrowType::Up);
-    mb.set_child(Some(&spacing(hstack(&[logo.upcast_ref(), text.upcast_ref()]), 8)));
+    mb.set_child(Some(&text));
     mb.set_always_show_arrow(true);
     let details = Rc::new(Cell::new(false));
     let refresh = {
-        let (logo, text, details) = (logo.downgrade(), text.downgrade(), Rc::clone(&details));
+        let (text, details) = (text.downgrade(), Rc::clone(&details));
         move || {
-            let (Some(logo), Some(text)) = (logo.upgrade(), text.upgrade()) else { return };
+            let Some(text) = text.upgrade() else { return };
             let loaded = is_track_loaded().get();
             let tier = quality_tier(if loaded { player::playback_quality_changed().get() } else { settings::audio_quality() });
-            set_quality_logo(&logo, &tier);
             if loaded && details.get() {
                 let stream = player::audio_stream_quality().get();
                 text.set_text(&match stream.codec.0.as_str() {
