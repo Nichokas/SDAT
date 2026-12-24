@@ -5,15 +5,19 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -26,12 +30,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.min
+import androidx.compose.ui.unit.sp
 import com.nichokas.sdat.core.ArtistCache
 import com.nichokas.sdat.core.Chrome
 import com.nichokas.sdat.core.Fav
@@ -83,31 +92,68 @@ fun ArtistView(id: String) {
     val hint = ArtistCache.hints[id]
     val name = overview?.artist?.name ?: hint?.name.orEmpty()
     val picture = listOf(overview?.artist?.pictureUrl, hint?.picture).firstOrNull { !it.isNullOrEmpty() }
-    SdatPage(name, onBack = Chrome::pop) {
-        item(key = "header") {
-            Column(
-                Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Cover(picture, 180.dp, circle = true)
-                if (name.isEmpty()) {
-                    Skeleton(width = 160.dp, height = 28.dp)
-                } else {
-                    Text(name, style = SdatType.title1, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-                }
-                FollowButton(id)
-            }
-        }
+    ArtistPage(name, picture, state, more, onRetry = { state = PageLoad.Loading; attempt++ }) { FollowButton(id) }
+}
+
+@Composable
+internal fun ArtistPage(name: String, picture: String?, state: PageLoad<ArtistOverview>, more: MoreTopTracks, onRetry: () -> Unit, follow: @Composable () -> Unit) {
+    SdatPage(name, onBack = Chrome::pop, topPadding = if (picture == null) 8.dp else 0.dp) {
+        item(key = "header") { if (picture == null) PlainHeader(name, follow) else PhotoHeader(name, picture, follow) }
         when (val s = state) {
             is PageLoad.Ready -> sections(s.value, more)
             is PageLoad.Failed -> item(key = "error") {
                 Column(Modifier.fillMaxWidth().padding(horizontal = ListGutter, vertical = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     ErrorBanner(s.message)
-                    Button({ state = PageLoad.Loading; attempt++ }, Modifier.padding(top = 12.dp), size = ButtonSize.Medium) { Text("Retry") }
+                    Button(onRetry, Modifier.padding(top = 12.dp), size = ButtonSize.Medium) { Text("Retry") }
                 }
             }
             PageLoad.Loading -> items(6) { Box(Modifier.padding(horizontal = ListGutter)) { RowSkeleton() } }
+        }
+    }
+}
+
+@Composable
+private fun PlainHeader(name: String, follow: @Composable () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Cover(null, 180.dp, circle = true)
+        if (name.isEmpty()) {
+            Skeleton(width = 160.dp, height = 28.dp)
+        } else {
+            Text(name, style = SdatType.title1, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+        }
+        follow()
+    }
+}
+
+/** The artist's photo across the sheet, fading into it under the name. */
+@Composable
+private fun PhotoHeader(name: String, picture: String, follow: @Composable () -> Unit) {
+    val sheet = SdatTheme.colors.sheet
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val width = maxWidth
+        Box(Modifier.fillMaxWidth().height(min(width * 0.95f, 440.dp)).clipToBounds()) {
+            // The square photo is taller than the header; faces sit in its upper half.
+            Cover(picture, width, Modifier.wrapContentHeight(Alignment.Top, unbounded = true), radius = 0.dp, kind = CoverUrl.Kind.Artist)
+            Box(Modifier.matchParentSize().background(Brush.verticalGradient(0.4f to sheet.copy(alpha = 0f), 0.8f to sheet.copy(alpha = 0.85f), 1f to sheet)))
+            Row(
+                Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = ListGutter, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                Text(
+                    name,
+                    Modifier.weight(1f),
+                    style = SdatType.largeTitle.copy(lineHeight = 1.15.em),
+                    autoSize = TextAutoSize.StepBased(minFontSize = 22.sp, maxFontSize = SdatType.largeTitle.fontSize, stepSize = 2.sp),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Box(Modifier.padding(bottom = 4.dp)) { follow() }
+            }
         }
     }
 }
@@ -253,13 +299,17 @@ fun FollowButton(artistId: String) {
     var checked by remember(fav) { mutableStateOf(false) }
     LaunchedEffect(fav) { Favs.check(fav); checked = true }
     val following = Favs.known(fav)
-    val on = following == true
+    FollowButton(following == true, enabled = following != null || checked) { on ->
+        if (on) Favs.set(fav, true) { view.performHapticFeedback(HapticFeedbackConstants.CONFIRM) }
+        else Favs.set(fav, false)
+    }
+}
+
+@Composable
+internal fun FollowButton(on: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
     Button(
-        onClick = {
-            if (on) Favs.set(fav, false)
-            else Favs.set(fav, true) { view.performHapticFeedback(HapticFeedbackConstants.CONFIRM) }
-        },
-        enabled = following != null || checked,
+        onClick = { onChange(!on) },
+        enabled = enabled,
         emphasis = if (on) Emphasis.Prominent else Emphasis.Regular,
         size = ButtonSize.Medium,
     ) {

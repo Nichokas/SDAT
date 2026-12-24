@@ -133,9 +133,8 @@ object CoverUrl {
 
 /** Square cover sized for its frame. */
 @Composable
-fun Cover(url: String?, size: Dp, modifier: Modifier = Modifier, radius: Dp = 8.dp, circle: Boolean = false, video: String? = null) {
+fun Cover(url: String?, size: Dp, modifier: Modifier = Modifier, radius: Dp = 8.dp, circle: Boolean = false, video: String? = null, kind: CoverUrl.Kind = if (circle) CoverUrl.Kind.Artist else CoverUrl.Kind.Album) {
     val px = with(LocalDensity.current) { size.roundToPx() }
-    val kind = if (circle) CoverUrl.Kind.Artist else CoverUrl.Kind.Album
     Box(
         modifier.size(size).clip(if (circle) CircleShape else RoundedCornerShape(radius)).background(SdatTheme.colors.fill),
         contentAlignment = Alignment.Center,
