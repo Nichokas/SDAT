@@ -29,6 +29,7 @@ data class NavState(
 ) {
     val stack: List<Destination> get() = stacks[tab].orEmpty()
     val top: Route? get() = stack.lastOrNull()?.route
+    val topPage: PageKey get() = stack.lastOrNull()?.let { PageKey.Pushed(it.id) } ?: PageKey.Root(tab)
     val inDetail: Boolean get() = stack.isNotEmpty()
     /** Settings and the pages it opens: the floating chrome stays away from them. */
     val inSettings: Boolean get() = top == Route.Settings || top == Route.Diagnostics || top == Route.Country

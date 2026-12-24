@@ -128,6 +128,7 @@ fun DetailPage(
     listState: LazyListState = rememberLazyListState(),
     sortButton: @Composable () -> Unit = {},
 ) = CoverTheme(cover) {
+    TintBar()
     val player = LocalTrackPlayer.current
     val fav = favourite?.let { (kind, id) -> Fav(kind, id) }
     LaunchedEffect(fav) { fav?.let { Favs.check(it) } }

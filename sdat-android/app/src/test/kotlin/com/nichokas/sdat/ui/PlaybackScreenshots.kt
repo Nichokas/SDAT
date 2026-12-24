@@ -78,9 +78,9 @@ abstract class PlaybackScreenshots : Screenshots() {
         snap(name, act) {
             SdatTheme(Accent.Blue, isDark = dark) {
                 CompositionLocalProvider(LocalTrackPlayer provides playback) {
-                    Column(Modifier.fillMaxSize()) {
-                        Box(Modifier.weight(1f).fadeIntoBar(SdatTheme.colors.sheet)) { content() }
-                        BottomBar(playback, NavState(tab = AppTab.Collection))
+                    val nav = NavState(tab = AppTab.Collection)
+                    PageOverBar(nav.topPage, bar = { BottomBar(playback, nav) }) {
+                        CompositionLocalProvider(LocalPage provides nav.topPage, content = content)
                     }
                 }
             }

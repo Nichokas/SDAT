@@ -17,26 +17,10 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.nichokas.sdat.ui.kit.SdatTheme
 import com.nichokas.sdat.ui.kit.SheetPage
-
-/** How far above the bottom bar a page starts to turn into it. A list ends with this much room, so its last row stays clear. */
-internal val BarFade = 48.dp
-
-/** Turns the bottom of the page into [bar], the colour of the bar under it: a page tinted by its cover would end in a hard line. */
-internal fun Modifier.fadeIntoBar(bar: Color) = drawWithCache {
-    val height = BarFade.toPx()
-    val fade = easedFade(bar, from = 0f, to = 1f, endY = height)
-    onDrawWithContent {
-        drawContent()
-        translate(top = size.height - height) { drawRect(fade, size = size.copy(height = height)) }
-    }
-}
 
 /**
  * A list on the page's sheet. [onBack] shows a back button; pass `Chrome::pop` on pushed pages.
