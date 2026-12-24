@@ -10,8 +10,9 @@ use crate::model::{format_duration, Album, Artist, PlaybackSource, Playlist};
 use crate::signals::State;
 use crate::state;
 use crate::ui::components::add_to_playlist::{self, Access};
+use crate::ui::components::fade::{Edges, Fade};
 use crate::ui::components::playlist_edit::{self, Change};
-use crate::ui::dsl::{W, on_signal, on_state, spacing, hstack, label, vstack};
+use crate::ui::dsl::{W, add_css, on_signal, on_state, spacing, hstack, label, vstack};
 use crate::{global_signal, imgutil, player};
 
 global_signal!(fn controls_available() -> State<bool> = {
@@ -38,9 +39,13 @@ fn controls(play: impl Fn() + 'static, shuffle: impl Fn() + 'static) -> gtk::Box
     spacing(hstack(&[play_button.upcast_ref(), shuffle_button.upcast_ref()]), 8).valign(gtk::Align::Center)
 }
 
+/// Side of the cover, and of the file to ask for: sharp on a 2x screen.
+const COVER: i32 = 176;
+const COVER_FILE: i32 = 320;
+
 fn cover_widget(cover: crate::model::Cover) -> gtk::AspectFrame {
     let img = gtk::Image::from_paintable(Some(&imgutil::missing_album()));
-    img.set_pixel_size(146);
+    img.set_pixel_size(COVER);
     img.connect_realize(move |i| {
         let w = i.downgrade();
         super::render_cover(cover.clone(), move |p| {
@@ -51,7 +56,7 @@ fn cover_widget(cover: crate::model::Cover) -> gtk::AspectFrame {
     });
     let f = gtk::AspectFrame::new(0.5, 0.5, 1.0, true);
     f.set_child(Some(&img));
-    f.corner_radius(10).overflow_hidden().class("cover")
+    f.corner_radius(12).overflow_hidden().class("cover")
 }
 
 fn secondary(url: String, popover: &gtk::PopoverMenu, buttons: Vec<gtk::Widget>) -> gtk::Box {
@@ -97,6 +102,7 @@ fn template(cover: crate::model::Cover, title: &gtk::Label, subtitle: &str, desc
     let actions = adw::WrapBox::builder().wrap_policy(adw::WrapPolicy::Natural).child_spacing(12).line_spacing(8).build();
     actions.append(controls);
     actions.append(secondary);
+    add_css(include_str!("headers.css"));
     title.set_xalign(0.0);
     let subtitle = label(subtitle).class("heading").class("dimmed").visible(!subtitle.is_empty()).mtop(4);
     subtitle.set_ellipsize(pango::EllipsizeMode::End);
@@ -110,6 +116,7 @@ fn template(cover: crate::model::Cover, title: &gtk::Label, subtitle: &str, desc
     .valign(gtk::Align::Center)
     .hexp(true);
     let header = adw::WrapBox::builder().wrap_policy(adw::WrapPolicy::Minimum).child_spacing(24).line_spacing(16).align(0.5).build();
+    super::cover_tint::tint_page(&header, cover.clone());
     header.append(&cover_widget(cover).valign(gtk::Align::Center));
     header.append(&details);
     header.mtop(12).class("tracklist_header").upcast()
@@ -252,7 +259,7 @@ pub fn album(a: &Album, play: impl Fn() + 'static, shuffle: impl Fn() + 'static)
     let artists = crate::model::artist_names(&a.artists).join(", ");
     let desc = trn("%d Track (%s)", "%d Tracks (%s)", a.count, &[&a.count, &format_duration(a.info.duration)]);
     template(
-        a.info.cover(154),
+        a.info.cover(COVER_FILE),
         &title_label(&a.info.title),
         &dated_credit(release, &artists),
         &desc,
@@ -261,16 +268,53 @@ pub fn album(a: &Album, play: impl Fn() + 'static, shuffle: impl Fn() + 'static)
     )
 }
 
+/// The artist's photo in the largest size TIDAL has. Their page only names the small one.
+fn artist_photo(small: String) -> gtk::Widget {
+    let photo = gtk::Picture::builder().content_fit(gtk::ContentFit::Cover).can_shrink(true).vexpand(true).build().class("artist-photo");
+    let weak = photo.downgrade();
+    glib::spawn_future_local(async move {
+        let texture = match imgutil::fetch(&small.replace("/160x160.jpg", "/750x750.jpg")).await {
+            Some(texture) => Some(texture),
+            None => imgutil::fetch(&small).await,
+        };
+        if let (Some(texture), Some(photo)) = (texture, weak.upgrade()) {
+            photo.set_paintable(Some(&texture));
+            photo.add_css_class("loaded");
+        }
+    });
+    let faded = Fade::new(&photo, Edges { start: 0.65, top: 0.3, bottom: 0.6 });
+    crate::ui::dsl::clamp(680, &faded).halign(gtk::Align::End).upcast()
+}
+
+/// The photo behind the name, fading into the page.
 pub fn artist(a: &Artist, play: impl Fn() + 'static, shuffle: impl Fn() + 'static) -> gtk::Widget {
+    crate::ui::dsl::add_css(include_str!("artist_hero.css"));
     let fav = super::favourite_button::favourite_button(&state::ARTISTS, &a.info.id).class("circular");
-    let fans = trn("%d Fan", "%d Fans", a.follower_count, &[&a.follower_count]);
     let popover = queue_menu(&tr("Add Top Tracks to Queue"), &format!("artist/{}", a.info.id));
-    template(a.info.cover(154), &title_label(a.info.title()), &fans, &a.description, &controls(play, shuffle), &secondary(a.info.url(), &popover, vec![fav.upcast()]))
+    let name = title_label(a.info.title()).class("artist-name").halign(gtk::Align::Start);
+    name.set_xalign(0.0);
+    let fans = label(&trn("%d Fan", "%d Fans", a.follower_count, &[&a.follower_count])).class("heading").class("dimmed").halign(gtk::Align::Start);
+    let about = desc_label(&a.description).halign(gtk::Align::Start);
+    about.set_xalign(0.0);
+    about.set_max_width_chars(72);
+    let actions = adw::WrapBox::builder().child_spacing(12).line_spacing(8).build().mtop(16);
+    actions.append(&controls(play, shuffle));
+    actions.append(&secondary(a.info.url(), &popover, vec![fav.upcast()]));
+    let details = vstack(&[name.upcast_ref(), fans.upcast_ref(), about.upcast_ref(), actions.upcast_ref()]).valign(gtk::Align::End).hmargin(50).mtop(20);
+    let hero = gtk::Overlay::new().class("artist-hero").class("tracklist_header");
+    let cover = a.info.cover(320);
+    if cover.has_static() {
+        hero.set_child(Some(&artist_photo(cover.static_.clone())));
+    }
+    hero.add_overlay(&details);
+    hero.set_measure_overlay(&details, true);
+    super::cover_tint::tint_page(&hero, cover);
+    hero.upcast()
 }
 
 pub fn collection(src: &PlaybackSource, sort: &gtk::MenuButton, play: impl Fn() + 'static, shuffle: impl Fn() + 'static) -> gtk::Widget {
     let popover = queue_menu(&tr("Add My Tracks to Queue"), "my_collection/tracks");
-    template(src.cover(154), &title_label(&src.title()), &tr("My Collection"), "", &controls(play, shuffle), &secondary(src.url(), &popover, vec![sort.clone().upcast()]))
+    template(src.cover(COVER_FILE), &title_label(&src.title()), &tr("My Collection"), "", &controls(play, shuffle), &secondary(src.url(), &popover, vec![sort.clone().upcast()]))
 }
 
 pub fn playlist(
@@ -313,7 +357,7 @@ pub fn playlist(
         buttons.insert(0, sort.clone().upcast());
     }
     let header = template(
-        p.info.cover(154),
+        p.info.cover(COVER_FILE),
         &title,
         &dated_credit(release, creator),
         &desc,

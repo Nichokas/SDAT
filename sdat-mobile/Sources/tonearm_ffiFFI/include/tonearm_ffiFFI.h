@@ -2882,7 +2882,7 @@ uint16_t uniffi_tonearm_ffi_checksum_method_livehost_set_queue_entries(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEHOST_START_HELD_PLAYBACK
 #define UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEHOST_START_HELD_PLAYBACK
 uint16_t uniffi_tonearm_ffi_checksum_method_livehost_start_held_playback(void
-
+    
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_TONEARM_FFI_CHECKSUM_METHOD_LIVEOBSERVER_ON_UPDATE

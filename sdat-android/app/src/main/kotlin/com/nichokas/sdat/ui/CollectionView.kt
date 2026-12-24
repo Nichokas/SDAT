@@ -1,5 +1,6 @@
 package com.nichokas.sdat.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -9,9 +10,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -23,6 +23,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -136,19 +137,25 @@ fun CollectionView() {
     val scope = rememberCoroutineScope()
     LaunchedEffect(remote) { remote.load() }
     val tiles = recentTiles(remote.items, Recents.items, OwnPlaylists.changes)
+    CollectionPage(tiles, remote.error, remote.refreshing) { scope.launch { remote.load(manual = true) } }
+}
+
+@Composable
+internal fun CollectionPage(tiles: List<ShelfItem>, error: String?, refreshing: Boolean, onRefresh: () -> Unit) {
     SdatPage(
         "My Collection",
-        isRefreshing = remote.refreshing,
-        onRefresh = { scope.launch { remote.load(manual = true) } },
+        isRefreshing = refreshing,
+        onRefresh = onRefresh,
         actions = {
             IconButton({ Live.showScanner = true }) { SdatIcon("qrcode.viewfinder", "Scan an invitation", size = 20.dp) }
         },
     ) {
         item(key = "sections") {
-            Column(Modifier.padding(horizontal = ListGutter)) {
-                sections.forEachIndexed { i, (title, symbol, route) ->
-                    if (i > 0) HorizontalDivider(Modifier.padding(start = 52.dp), color = SdatTheme.colors.separator)
-                    SectionRow(title, symbol) { Chrome.push(route) }
+            Column(Modifier.padding(horizontal = ListGutter, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                sections.chunked(2).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        row.forEach { (title, symbol, route) -> SectionTile(title, symbol, Modifier.weight(1f)) { Chrome.push(route) } }
+                    }
                 }
             }
         }
@@ -157,10 +164,9 @@ fun CollectionView() {
                 "Recent activity",
                 style = SdatType.title2,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(start = ListGutter, end = ListGutter, top = 28.dp, bottom = 12.dp),
+                modifier = Modifier.padding(start = ListGutter, end = ListGutter, top = 20.dp, bottom = 12.dp),
             )
         }
-        val error = remote.error
         if (error != null && tiles.isEmpty()) item(key = "recents-error") { ErrorBanner(error, Modifier.padding(horizontal = ListGutter)) }
         itemsIndexed(tiles.chunked(2), key = { i, _ -> "recents#$i" }) { _, pair ->
             Row(
@@ -175,17 +181,15 @@ fun CollectionView() {
 }
 
 @Composable
-private fun SectionRow(title: String, symbol: String, onClick: () -> Unit) {
+private fun SectionTile(title: String, symbol: String, modifier: Modifier, onClick: () -> Unit) {
+    val colors = SdatTheme.colors
     Row(
-        Modifier.fillMaxWidth().height(52.dp).clickable(role = Role.Button, onClick = onClick),
+        modifier.height(60.dp).clip(RoundedCornerShape(16.dp)).background(colors.fill).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Column(Modifier.width(36.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            SdatIcon(symbol, null, size = 24.dp, tint = SdatTheme.colors.accent)
-        }
-        Text(title, style = SdatType.title3, modifier = Modifier.weight(1f))
-        SdatIcon("chevron.right", null, size = 16.dp, tint = SdatTheme.colors.tertiaryContent)
+        SdatIcon(symbol, null, size = 24.dp, tint = colors.accent)
+        Text(title, style = SdatType.headline, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

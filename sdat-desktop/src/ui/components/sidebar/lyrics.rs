@@ -9,6 +9,7 @@ use adw::prelude::*;
 use crate::i18n::tr;
 use crate::player::{self, PlaybackStatus};
 use crate::signals::{Subscription, State};
+use crate::ui::components::fade::{Edges, Fade};
 use crate::ui::dsl::{W, on_state, label, spacing, vstack};
 use crate::{api, global_signal};
 
@@ -136,7 +137,7 @@ impl View {
         });
         scrolled.add_controller(kc);
         let overlay = gtk::Overlay::new();
-        overlay.set_child(Some(&scrolled));
+        overlay.set_child(Some(&Fade::new(&scrolled, Edges { top: 0.08, bottom: 0.14, ..Edges::default() })));
         let sync = gtk::Button::new().halign(gtk::Align::End).valign(gtk::Align::End).margin(7).tooltip(&tr("Sync with Track"));
         sync.set_child(Some(&gtk::Image::from_icon_name("arrow-circular-top-right-symbolic")));
         on_state(manually_scrolled(), &sync, |b, v| b.set_visible(*v));
@@ -210,10 +211,10 @@ fn set_active(b: Option<&gtk::Button>) {
 }
 
 fn line_button(text: &str, timing: Option<(Duration, Duration)>, track_id: &str) -> gtk::Button {
-    let l = label(text).halign(gtk::Align::Center).valign(gtk::Align::Center).class("title-2");
+    let l = label(text).halign(gtk::Align::Start);
     l.set_wrap(true);
-    l.set_justify(gtk::Justification::Center);
-    let b = gtk::Button::new().class("lyric").hexp(true).ptop(24).pbottom(24).pstart(16).pend(16).corner_radius(12);
+    l.set_xalign(0.0);
+    let b = gtk::Button::new().class("flat").class("lyric").hexp(true);
     b.set_child(Some(&l));
     if let Some((start, _)) = timing {
         let track_id = track_id.to_owned();
@@ -238,12 +239,12 @@ fn line_button(text: &str, timing: Option<(Duration, Duration)>, track_id: &str)
 fn set_lines(lines: Vec<Line>, timed: bool, track_id: &str) {
     let v = view();
     v.scrolled.set_policy(gtk::PolicyType::Never, if timed { gtk::PolicyType::External } else { gtk::PolicyType::Automatic });
-    let vbox = gtk::Box::new(gtk::Orientation::Vertical, 12).hexp(true).vexp(true);
+    let vbox = gtk::Box::new(gtk::Orientation::Vertical, 4).hexp(true).vexp(true).vmargin(28);
     let mut timings = Vec::new();
     let mut buttons = Vec::new();
     for l in lines {
         match l {
-            Line::Blank => vbox.append(&gtk::Box::new(gtk::Orientation::Vertical, 0)),
+            Line::Blank => vbox.append(&gtk::Box::new(gtk::Orientation::Vertical, 0).size(-1, 16)),
             Line::Silent(start, end) => timings.push(Timing { start, end, button: None }),
             Line::Text(t, tm) => {
                 let b = line_button(&t, tm, track_id);

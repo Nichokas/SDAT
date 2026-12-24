@@ -11,7 +11,7 @@ use gtk::{cairo, gdk};
 use tonearm_core::diag::{ServiceHealth, service_health, set_service_health_listener};
 
 use crate::i18n::{tr, trf};
-use crate::ui::dsl::on_state;
+use crate::ui::dsl::{add_css, on_state};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Service {
@@ -60,22 +60,11 @@ fn current() -> Vec<Service> {
     })
 }
 
-fn load_style() {
-    thread_local!(static LOADED: Cell<bool> = const { Cell::new(false) });
-    let Some(display) = gdk::Display::default() else { return };
-    if LOADED.replace(true) {
-        return;
-    }
-    let provider = gtk::CssProvider::new();
-    provider.load_from_string(include_str!("offline.css"));
-    gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-}
-
 /// The pill, hidden while everything is reachable. Updates immediately on
 /// network changes, Listen Together peer changes, service-health transitions
 /// and scrobbler setting changes.
 pub fn pill() -> gtk::Revealer {
-    load_style();
+    add_css(include_str!("offline.css"));
     let column = gtk::Box::new(gtk::Orientation::Vertical, 12);
     let glyphs: Vec<(Service, gtk::DrawingArea)> = SERVICES.into_iter().map(|s| (s, glyph(s))).collect();
     for (_, g) in &glyphs {
@@ -151,7 +140,7 @@ fn glyph(service: Service) -> gtk::DrawingArea {
 
 /// `child` with a red slash over it while the Listen Together peer is out of reach.
 pub fn slashed(child: &impl IsA<gtk::Widget>) -> gtk::Overlay {
-    load_style();
+    add_css(include_str!("offline.css"));
     let slash = gtk::DrawingArea::new();
     slash.add_css_class("offline-slash");
     slash.set_can_target(false);
@@ -165,7 +154,7 @@ pub fn slashed(child: &impl IsA<gtk::Widget>) -> gtk::Overlay {
 
 /// Dims `w` while the Listen Together peer is out of reach.
 pub fn dim_while_offline(w: &impl IsA<gtk::Widget>) {
-    load_style();
+    add_css(include_str!("offline.css"));
     on_state(crate::live::peer_offline(), w.upcast_ref::<gtk::Widget>(), |w, off| {
         if *off {
             w.add_css_class("peer-offline");

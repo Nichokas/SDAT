@@ -1,9 +1,9 @@
 //! Small helpers replacing schwifty's fluent widget modifiers.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use gtk::prelude::*;
+use adw::prelude::*;
 
 thread_local! {
     static CSS_PROVIDERS: RefCell<HashMap<String, gtk::CssProvider>> = RefCell::new(HashMap::new());
@@ -115,9 +115,6 @@ pub trait W: IsA<gtk::Widget> + Sized {
     fn pend(self, p: i32) -> Self {
         self.css_with(|n| format!("{n} {{ padding-right: {p}px; }}"))
     }
-    fn ptop(self, p: i32) -> Self {
-        self.css_with(|n| format!("{n} {{ padding-top: {p}px; }}"))
-    }
     fn pbottom(self, p: i32) -> Self {
         self.css_with(|n| format!("{n} {{ padding-bottom: {p}px; }}"))
     }
@@ -139,6 +136,29 @@ pub trait W: IsA<gtk::Widget> + Sized {
 }
 
 impl<T: IsA<gtk::Widget>> W for T {}
+
+/// Adds a component's style sheet to the display, once. Its media queries follow the app's colour scheme and contrast.
+pub fn add_css(css: &'static str) {
+    thread_local!(static ADDED: RefCell<HashSet<&'static str>> = RefCell::default());
+    let Some(display) = gtk::gdk::Display::default() else { return };
+    if !ADDED.with_borrow_mut(|added| added.insert(css)) {
+        return;
+    }
+    let provider = gtk::CssProvider::new();
+    let style = adw::StyleManager::for_display(&display);
+    style
+        .bind_property("dark", &provider, "prefers-color-scheme")
+        .transform_to(|_, dark: bool| Some(if dark { gtk::InterfaceColorScheme::Dark } else { gtk::InterfaceColorScheme::Light }))
+        .sync_create()
+        .build();
+    style
+        .bind_property("high-contrast", &provider, "prefers-contrast")
+        .transform_to(|_, high: bool| Some(if high { gtk::InterfaceContrast::More } else { gtk::InterfaceContrast::NoPreference }))
+        .sync_create()
+        .build();
+    provider.load_from_string(css);
+    gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+}
 
 pub fn hstack(children: &[&gtk::Widget]) -> gtk::Box {
     let b = gtk::Box::new(gtk::Orientation::Horizontal, 0);

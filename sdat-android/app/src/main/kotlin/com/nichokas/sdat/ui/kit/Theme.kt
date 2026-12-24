@@ -52,7 +52,7 @@ data class Palette(
     val chart: List<Color>,
 )
 
-private fun ColorScheme.palette(isDark: Boolean) = Palette(
+internal fun ColorScheme.palette(isDark: Boolean) = Palette(
     isDark = isDark,
     accent = primary,
     onAccent = onPrimary,

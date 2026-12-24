@@ -11,18 +11,18 @@ struct CollectionView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                VStack(spacing: 0) {
-                    row("Playlists", "music.note.list", .collectionPlaylists)
-                    Divider().padding(.leading, 52)
-                    row("Albums", "square.stack", .collectionAlbums)
-                    Divider().padding(.leading, 52)
-                    row("Tracks", "music.note", .collectionTracks)
-                    Divider().padding(.leading, 52)
-                    row("Artists", "music.microphone", .collectionArtists)
-                    Divider().padding(.leading, 52)
-                    row("Downloads", "arrow.down.circle", .downloads)
+                Grid(horizontalSpacing: 10, verticalSpacing: 10) {
+                    GridRow {
+                        tile("Playlists", "music.note.list", .collectionPlaylists)
+                        tile("Albums", "square.stack", .collectionAlbums)
+                    }
+                    GridRow {
+                        tile("Tracks", "music.note", .collectionTracks)
+                        tile("Artists", "music.microphone", .collectionArtists)
+                    }
+                    GridRow { tile("Downloads", "arrow.down.circle", .downloads).gridCellColumns(2) }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 16).padding(.top, 8)
 
                 Text("Recent activity").font(.title2.bold())
                     .padding(.horizontal, 16).padding(.top, 28).padding(.bottom, 12)
@@ -87,16 +87,17 @@ struct CollectionView: View {
         do { recents = try await SDAT.recents(); recentsError = nil } catch { recentsError = friendlyMessage(error) }
     }
 
-    private func row(_ title: String, _ icon: String, _ r: Route) -> some View {
+    private func tile(_ title: String, _ icon: String, _ r: Route) -> some View {
         Button { Chrome.shared.push(r) } label: {
-            HStack(spacing: 16) {
-                Image(systemName: icon).font(.title3).foregroundStyle(.blue).frame(width: 36)
-                Text(title).font(.title3)
-                Spacer()
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+            HStack(spacing: 12) {
+                Image(systemName: icon).font(.title3.weight(.medium)).foregroundStyle(.blue).frame(width: 28)
+                Text(title).font(.headline)
+                Spacer(minLength: 0)
             }
-            .frame(height: 52)
-            .contentShape(.rect)
+            .padding(.horizontal, 14)
+            .frame(maxWidth: .infinity, minHeight: 60)
+            .background(Color.primary.opacity(0.08), in: .rect(cornerRadius: 16))
+            .contentShape(.rect(cornerRadius: 16))
         }
         .buttonStyle(.plain)
     }
@@ -350,7 +351,7 @@ struct PagedPlaylists: View {
     }
 }
 
-/// Play (prominent blue glass) + Shuffle (glass), as in the design.
+/// Play (prominent, in the text colour so that it goes with any cover's tint) + Shuffle (glass).
 struct PlayShuffleButtons: View {
     let play: () -> Void
     let shuffle: () -> Void
@@ -360,12 +361,12 @@ struct PlayShuffleButtons: View {
         GlassEffectContainer(spacing: 12) {
             HStack(spacing: 12) {
                 Button(action: play) {
-                    HStack(spacing: 6) { Image(systemName: "play.fill"); Text("Play") }.font(compact ? .subheadline.weight(.semibold) : .headline).foregroundStyle(.white).frame(maxWidth: .infinity, minHeight: compact ? 28 : 34)
+                    HStack(spacing: 6) { Image(systemName: "play.fill"); Text("Play") }.font(compact ? .subheadline.weight(.semibold) : .headline).foregroundStyle(Color(.systemBackground)).frame(maxWidth: .infinity, minHeight: compact ? 28 : 34)
                 }
                 .buttonStyle(.glassProminent)
-                .tint(.blue)
+                .tint(.primary)
                 Button(action: shuffle) {
-                    HStack(spacing: 6) { Image(systemName: "shuffle"); Text("Shuffle") }.font(compact ? .subheadline.weight(.semibold) : .headline).foregroundStyle(.primary).frame(maxWidth: .infinity, minHeight: compact ? 28 : 34)
+                    HStack(spacing: 6) { Image(systemName: "shuffle"); Text("Shuffle") }.font(compact ? .subheadline.weight(.semibold) : .headline).foregroundStyle(Color.primary).frame(maxWidth: .infinity, minHeight: compact ? 28 : 34)
                 }
                 .buttonStyle(.glass)
             }

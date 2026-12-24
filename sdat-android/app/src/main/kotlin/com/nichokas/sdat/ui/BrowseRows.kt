@@ -33,6 +33,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.nichokas.sdat.core.ArtistCache
 import com.nichokas.sdat.core.Chrome
@@ -71,9 +72,10 @@ private fun RouteRow(route: Route, onOpen: () -> Unit = {}, content: @Composable
     }
 }
 
+/** A line under a row's text, which starts [inset] into the gutter: past a 44 dp cover unless the row has another. */
 @Composable
-internal fun BrowseRowDivider() {
-    HorizontalDivider(Modifier.padding(start = ListGutter + 54.dp, end = ListGutter), color = SdatTheme.colors.separator)
+internal fun BrowseRowDivider(inset: Dp = 56.dp) {
+    HorizontalDivider(Modifier.padding(start = ListGutter + inset, end = ListGutter), color = SdatTheme.colors.separator)
 }
 
 @Composable
@@ -203,7 +205,7 @@ fun LazyListScope.trackItems(
     onRemoved: ((String) -> Unit)? = null,
 ) {
     itemsIndexed(tracks.take(limit), key = { i, t -> trackKey(keyPrefix, i, t, ownPlaylistId != null) }) { i, _ ->
-        if (i > 0) BrowseRowDivider()
+        if (i > 0) BrowseRowDivider(if (numbered) 36.dp else 56.dp)
         TrackItem(tracks, i, source, showCover, numbered, ownPlaylistId, onRemoved)
     }
 }

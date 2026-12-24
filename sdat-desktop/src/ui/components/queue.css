@@ -1,0 +1,16 @@
+/* The buttons stay quiet until the pointer or the focus is on their row. */
+.queue-remove {
+  opacity: 0.45;
+  transition: opacity 150ms ease;
+}
+
+row:hover .queue-remove,
+row:focus-within .queue-remove {
+  opacity: 1;
+}
+
+@media (prefers-contrast: more) {
+  .queue-remove {
+    opacity: 1;
+  }
+}

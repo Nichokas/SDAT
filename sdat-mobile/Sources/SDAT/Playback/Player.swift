@@ -426,7 +426,8 @@ final class Player: LivePlaybackPort {
         if position > 3 || i == 0 { seek(to: 0) } else { load(i - 1) }
     }
 
-    func seek(to secs: Double) {
+    /// Lands on the nearest point the player reaches fast, unless `exact`.
+    func seek(to secs: Double, exact: Bool = false) {
         guard secs.isFinite else { return }
         let secs = heldSeekPosition(secs, item: playbackItem)
         if loading {
@@ -453,7 +454,7 @@ final class Player: LivePlaybackPort {
             let generation = seekGeneration
             seeking = true
             Live.shared.notifyHostChange()
-            let tolerance: CMTime = Live.shared.playbackHeld ? .zero : .positiveInfinity
+            let tolerance: CMTime = exact || Live.shared.playbackHeld ? .zero : .positiveInfinity
             avPlayer.seek(to: CMTime(seconds: secs, preferredTimescale: 600),
                           toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] _ in
                 Task { @MainActor in

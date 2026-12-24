@@ -1,0 +1,66 @@
+/* The cover's colours come as --cover-primary and --cover-secondary; everything else is mixed from the theme's own. */
+/* The text keeps its contrast on any cover: a dark one is lifted under dark text, a bright one held down under light text. */
+.cover-tint {
+  --tint-primary: oklch(from var(--cover-primary) max(l, 0.64) c h);
+  --tint-secondary: oklch(from var(--cover-secondary) max(l, 0.64) c h);
+  transition: background 600ms ease;
+}
+
+@media (prefers-color-scheme: dark) {
+  .cover-tint {
+    --tint-primary: oklch(from var(--cover-primary) min(l, 0.52) c h);
+    --tint-secondary: oklch(from var(--cover-secondary) min(l, 0.52) c h);
+  }
+}
+
+.player-sidebar.cover-tint {
+  background-color: color-mix(in srgb, var(--tint-primary) 12%, var(--sidebar-bg-color));
+  background-image:
+    radial-gradient(ellipse farthest-side at 100% 22%, alpha(var(--tint-secondary), 0.24), transparent),
+    radial-gradient(ellipse farthest-side at 10% 0%, alpha(var(--tint-primary), 0.3), transparent);
+}
+
+.page-surroundings.cover-tint {
+  background-image: linear-gradient(to bottom, alpha(var(--tint-primary), 0.28), alpha(var(--tint-primary), 0.1) 300px, transparent 620px);
+}
+
+@media (prefers-color-scheme: dark) {
+  .player-sidebar.cover-tint {
+    background-color: color-mix(in srgb, var(--tint-primary) 26%, var(--sidebar-bg-color));
+    background-image:
+      radial-gradient(ellipse farthest-side at 100% 22%, alpha(var(--tint-secondary), 0.42), transparent),
+      radial-gradient(ellipse farthest-side at 10% 0%, alpha(var(--tint-primary), 0.55), transparent);
+  }
+
+  .page-surroundings.cover-tint {
+    background-image: linear-gradient(to bottom, alpha(var(--tint-primary), 0.5), alpha(var(--tint-primary), 0.16) 300px, transparent 620px);
+  }
+}
+
+.player-sidebar.cover-tint .dimmed,
+.page-surroundings.cover-tint .tracklist_header .dimmed {
+  opacity: 0.8;
+}
+
+/* The accent would clash with the cover's colours. */
+.page-surroundings.cover-tint .tracklist_header button.suggested-action {
+  background-color: var(--window-fg-color);
+  color: var(--window-bg-color);
+}
+
+.page-surroundings.cover-tint .tracklist_header button.accent {
+  color: inherit;
+}
+
+@media (prefers-contrast: more) {
+  .player-sidebar.cover-tint,
+  .page-surroundings.cover-tint {
+    background-image: none;
+    background-color: transparent;
+  }
+
+  .player-sidebar.cover-tint .dimmed,
+  .page-surroundings.cover-tint .tracklist_header .dimmed {
+    opacity: 0.9;
+  }
+}

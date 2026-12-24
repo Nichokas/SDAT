@@ -2977,7 +2977,7 @@ public protocol LiveGuestProtocol: AnyObject, Sendable {
     /**
      * Reports the paused target the player has prepared, or `None` while loading.
      */
-    func setReadyTarget(target: LiveTarget?, suspended: Bool)
+    func setReadyTarget(target: LiveTarget?, suspended: Bool) 
     
     /**
      * No effect any more: the drift policy never changes the rate. Kept for
@@ -3404,7 +3404,7 @@ public protocol LiveHostProtocol: AnyObject, Sendable {
      * Call on play, pause, seek and track change. `host_ready` is false
      * when the host is still preparing the position of a held track.
      */
-    func setPlayback(itemId: String?, trackId: String?, positionMs: Int64, playing: Bool, hostReady: Bool)
+    func setPlayback(itemId: String?, trackId: String?, positionMs: Int64, playing: Bool, hostReady: Bool) 
     
     /**
      * Replaces the shared queue (max 500); returns one entry id per track.
@@ -3427,8 +3427,8 @@ public protocol LiveHostProtocol: AnyObject, Sendable {
     /**
      * Starts a held track when the host explicitly presses Play.
      */
-    func startHeldPlayback()
-
+    func startHeldPlayback() 
+    
 }
 /**
  * A session this device hosts.
@@ -3711,7 +3711,7 @@ open func startHeldPlayback()  {try! rustCall() {
     )
 }
 }
-
+    
 
     
 }
@@ -8423,7 +8423,7 @@ public struct FfiConverterTypeLiveTarget: FfiConverterRustBuffer {
                 itemId: FfiConverterOptionString.read(from: &buf), 
                 trackId: FfiConverterOptionString.read(from: &buf), 
                 positionMs: FfiConverterInt64.read(from: &buf), 
-                playing: FfiConverterBool.read(from: &buf),
+                playing: FfiConverterBool.read(from: &buf), 
                 preparationRevision: FfiConverterOptionUInt64.read(from: &buf)
         )
     }
@@ -8564,21 +8564,18 @@ public func FfiConverterTypeLoginTokens_lower(_ value: LoginTokens) -> RustBuffe
 }
 
 
-public struct Lyrics: Equatable, Hashable {
+/**
+ * A line and when it starts. Empty text is an instrumental break.
+ */
+public struct LyricLine: Equatable, Hashable {
+    public var startSecs: Double
     public var text: String
-    /**
-     * `text` is LRC (`[mm:ss.xx] line`).
-     */
-    public var synced: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(text: String, 
-        /**
-         * `text` is LRC (`[mm:ss.xx] line`).
-         */synced: Bool) {
+    public init(startSecs: Double, text: String) {
+        self.startSecs = startSecs
         self.text = text
-        self.synced = synced
     }
 
     
@@ -8587,24 +8584,24 @@ public struct Lyrics: Equatable, Hashable {
 }
 
 #if compiler(>=6)
-extension Lyrics: Sendable {}
+extension LyricLine: Sendable {}
 #endif
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public struct FfiConverterTypeLyrics: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Lyrics {
+public struct FfiConverterTypeLyricLine: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LyricLine {
         return
-            try Lyrics(
-                text: FfiConverterString.read(from: &buf), 
-                synced: FfiConverterBool.read(from: &buf)
+            try LyricLine(
+                startSecs: FfiConverterDouble.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf)
         )
     }
 
-    public static func write(_ value: Lyrics, into buf: inout [UInt8]) {
+    public static func write(_ value: LyricLine, into buf: inout [UInt8]) {
+        FfiConverterDouble.write(value.startSecs, into: &buf)
         FfiConverterString.write(value.text, into: &buf)
-        FfiConverterBool.write(value.synced, into: &buf)
     }
 }
 
@@ -8612,15 +8609,15 @@ public struct FfiConverterTypeLyrics: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeLyrics_lift(_ buf: RustBuffer) throws -> Lyrics {
-    return try FfiConverterTypeLyrics.lift(buf)
+public func FfiConverterTypeLyricLine_lift(_ buf: RustBuffer) throws -> LyricLine {
+    return try FfiConverterTypeLyricLine.lift(buf)
 }
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-public func FfiConverterTypeLyrics_lower(_ value: Lyrics) -> RustBuffer {
-    return FfiConverterTypeLyrics.lower(value)
+public func FfiConverterTypeLyricLine_lower(_ value: LyricLine) -> RustBuffer {
+    return FfiConverterTypeLyricLine.lower(value)
 }
 
 
@@ -12381,6 +12378,81 @@ public func FfiConverterTypeLiveUpdate_lower(_ value: LiveUpdate) -> RustBuffer 
 
 
 
+public enum Lyrics: Equatable, Hashable {
+    
+    /**
+     * In playing order, never empty.
+     */
+    case synced(lines: [LyricLine]
+    )
+    case plain(text: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension Lyrics: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLyrics: FfiConverterRustBuffer {
+    typealias SwiftType = Lyrics
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Lyrics {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .synced(lines: try FfiConverterSequenceTypeLyricLine.read(from: &buf)
+        )
+        
+        case 2: return .plain(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: Lyrics, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .synced(lines):
+            writeInt(&buf, Int32(1))
+            FfiConverterSequenceTypeLyricLine.write(lines, into: &buf)
+            
+        
+        case let .plain(text):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(text, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLyrics_lift(_ buf: RustBuffer) throws -> Lyrics {
+    return try FfiConverterTypeLyrics.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLyrics_lower(_ value: Lyrics) -> RustBuffer {
+    return FfiConverterTypeLyrics.lower(value)
+}
+
+
+
+
 public enum MatchKind: Equatable, Hashable {
     
     case topArtist
@@ -13872,30 +13944,6 @@ fileprivate struct FfiConverterOptionTypeLoginTokens: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionTypeLyrics: FfiConverterRustBuffer {
-    typealias SwiftType = Lyrics?
-
-    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
-        guard let value = value else {
-            writeInt(&buf, Int8(0))
-            return
-        }
-        writeInt(&buf, Int8(1))
-        FfiConverterTypeLyrics.write(value, into: &buf)
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
-        switch try readInt(&buf) as Int8 {
-        case 0: return nil
-        case 1: return try FfiConverterTypeLyrics.read(from: &buf)
-        default: throw UniffiInternalError.unexpectedOptionalTag
-        }
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
 fileprivate struct FfiConverterOptionTypePlaylistOrder: FfiConverterRustBuffer {
     typealias SwiftType = PlaylistOrder?
 
@@ -13960,6 +14008,30 @@ fileprivate struct FfiConverterOptionTypeTrackOrder: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeTrackOrder.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeLyrics: FfiConverterRustBuffer {
+    typealias SwiftType = Lyrics?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLyrics.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLyrics.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -14631,6 +14703,31 @@ fileprivate struct FfiConverterSequenceTypeLiveTrackDuration: FfiConverterRustBu
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeLiveTrackDuration.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeLyricLine: FfiConverterRustBuffer {
+    typealias SwiftType = [LyricLine]
+
+    public static func write(_ value: [LyricLine], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLyricLine.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LyricLine] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LyricLine]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLyricLine.read(from: &buf))
         }
         return seq
     }
@@ -15897,6 +15994,9 @@ public func liveIsInvite(text: String) -> Bool  {
     )
 })
 }
+/**
+ * `None` if TIDAL has no lyrics for the track.
+ */
 public func lyrics(trackId: String)async throws  -> Lyrics?  {
     return
         try  await uniffiRustCallAsync(
@@ -16469,7 +16569,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_tonearm_ffi_checksum_func_live_is_invite() != 42431) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_tonearm_ffi_checksum_func_lyrics() != 64374) {
+    if (uniffi_tonearm_ffi_checksum_func_lyrics() != 50938) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_tonearm_ffi_checksum_func_normalized_volume() != 7035) {
