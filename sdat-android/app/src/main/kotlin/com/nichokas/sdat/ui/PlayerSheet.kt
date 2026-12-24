@@ -499,29 +499,32 @@ private fun Header(playback: Playback, track: Track, onDismiss: () -> Unit, modi
     val context = LocalContext.current
     var menuBounds by remember { mutableStateOf<Rect?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
-    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        CircleTap("chevron.down", "Close player", onClick = onDismiss)
-        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            val source = playback.source
-            if (source != null) {
-                Text("Playing from", style = SdatType.caption1, color = colors.secondaryContent, maxLines = 1)
-                Text(source, style = SdatType.footnote, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    // One node: an open menu adds its own beside the row, which the page would lay out as another part.
+    Box(modifier) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            CircleTap("chevron.down", "Close player", onClick = onDismiss)
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                val source = playback.source
+                if (source != null) {
+                    Text("Playing from", style = SdatType.caption1, color = colors.secondaryContent, maxLines = 1)
+                    Text(source, style = SdatType.footnote, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
+            CircleTap("ellipsis", "More", Modifier.onGloballyPositioned { menuBounds = it.boundsInRoot() }.menuAnchor(menuOpen)) { menuOpen = true }
         }
-        CircleTap("ellipsis", "More", Modifier.onGloballyPositioned { menuBounds = it.boundsInRoot() }.menuAnchor(menuOpen)) { menuOpen = true }
-    }
-    if (menuOpen) {
-        val share = MenuAction("Share", "square.and.arrow.up", onClick = {
-            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "https://tidal.com/track/${track.id}")
-            context.startActivity(Intent.createChooser(send, null))
-        })
-        val items = trackMenuItems(track)
-        PopupMenu(
-            anchorBounds = menuBounds,
-            actions = listOf(share) + items.mapIndexed { i, item -> if (i == 0) item.copy(separatorBefore = true) else item } + sendToMenuItems(),
-            title = track.displayTitle,
-            onDismiss = { menuOpen = false },
-        )
+        if (menuOpen) {
+            val share = MenuAction("Share", "square.and.arrow.up", onClick = {
+                val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "https://tidal.com/track/${track.id}")
+                context.startActivity(Intent.createChooser(send, null))
+            })
+            val items = trackMenuItems(track)
+            PopupMenu(
+                anchorBounds = menuBounds,
+                actions = listOf(share) + items.mapIndexed { i, item -> if (i == 0) item.copy(separatorBefore = true) else item } + sendToMenuItems(),
+                title = track.displayTitle,
+                onDismiss = { menuOpen = false },
+            )
+        }
     }
 }
 

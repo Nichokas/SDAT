@@ -73,6 +73,21 @@ class PlayerStageTest : PlaybackScreenshots() {
         assertEquals(before, tops())
     }
 
+    @Test fun theMoreMenuOpensOverThePlayer() {
+        page()
+        button("More").performClick()
+        compose.onNodeWithText("Share").assertIsDisplayed()
+    }
+
+    @Test @Config(qualifiers = "w800dp-h400dp-land-xhdpi") fun theMoreMenuLeavesALandscapePlayerInPlace() {
+        page()
+        fun top() = button("Play").getUnclippedBoundsInRoot().top
+        val before = top()
+        button("More").performClick()
+        compose.onNodeWithText("Share").assertIsDisplayed()
+        assertEquals(before, top())
+    }
+
     @Test fun shuffleAndRepeatReadAsSwitchesWithTheirState() {
         // The queue asks the audio cache what to load next, and an app that is not running has not opened it.
         AudioCache::class.java.getDeclaredField("prefs").apply { isAccessible = true }
