@@ -191,7 +191,8 @@ fn unix_ms(s: &str) -> Option<i64> {
 }
 
 fn included_objects(v: &Value) -> openapi::IncludedObjects {
-    v.get("included").and_then(|i| serde::Deserialize::deserialize(i).ok()).unwrap_or_default()
+    let document = json!({ "included": v.get("included") });
+    openapi::from_value_lenient::<openapi::Response<serde::de::IgnoredAny>>(document).map_or_default(|r| r.included)
 }
 
 fn track(included: &openapi::IncludedObjects, rel: &Value) -> Option<Track> {
@@ -478,6 +479,15 @@ mod tests {
         assert_eq!(t.album.map(|a| a.title).as_deref(), Some("Album"));
         assert_eq!(t.artists.first().map(|a| a.name.as_str()), Some("Artist"));
         assert_eq!(h.stream.as_deref(), Some("https://pulsar.tidal.com/playQueues/q1"));
+    }
+
+    #[test]
+    fn a_track_repeated_in_the_head_is_merged() {
+        let mut head: Value = serde_json::from_str(HEAD).expect("json");
+        let repeated = json!({ "id": "40475829", "type": "tracks", "attributes": { "popularity": 0.5 } });
+        head["included"].as_array_mut().expect("included").push(repeated);
+        let t = parse_head(&head).track.expect("track");
+        assert_eq!((t.title(), t.duration().as_secs()), ("Song", 195));
     }
 
     #[test]

@@ -42,6 +42,7 @@ pub fn from_slice_lenient<T: DeserializeOwned>(b: &[u8]) -> serde_json::Result<T
 pub struct Response<D> {
     #[serde(deserialize_with = "de_null_default")]
     pub data: D,
+    #[serde(deserialize_with = "decode_included")]
     pub included: IncludedObjects,
     #[serde(deserialize_with = "de_null_default")]
     pub links: Links,
@@ -411,50 +412,49 @@ impl<'de> Deserialize<'de> for ParsedIncluded {
     }
 }
 
-impl<'de> Deserialize<'de> for IncludedObjects {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        use serde::de::{SeqAccess, Visitor};
+/// Not a `Deserialize` impl, so included objects are only read as part of a [`Response`], where repeats can be merged.
+fn decode_included<'de, D: Deserializer<'de>>(deserializer: D) -> Result<IncludedObjects, D::Error> {
+    use serde::de::{SeqAccess, Visitor};
 
-        struct SeqVisitor;
-        impl<'de> Visitor<'de> for SeqVisitor {
-            type Value = IncludedObjects;
+    struct SeqVisitor;
+    impl<'de> Visitor<'de> for SeqVisitor {
+        type Value = IncludedObjects;
 
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("an optional array of included objects")
-            }
-
-            fn visit_none<E>(self) -> Result<Self::Value, E> {
-                Ok(IncludedObjects::default())
-            }
-
-            fn visit_unit<E>(self) -> Result<Self::Value, E> {
-                Ok(IncludedObjects::default())
-            }
-
-            fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-                deserializer.deserialize_seq(self)
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let mut objects: Vec<IncludedObject> = Vec::with_capacity(seq.size_hint().unwrap_or(0));
-                let mut by_type: HashMap<String, HashMap<String, usize>> = HashMap::new();
-                while let Some(item) = seq.next_element::<ParsedIncluded>()? {
-                    let bucket = if let Some(b) = by_type.get_mut(&item.type_) {
-                        b
-                    } else {
-                        by_type.entry(item.type_.clone()).or_default()
-                    };
-                    if bucket.insert(item.id.clone(), objects.len()).is_some() {
-                        return Err(serde::de::Error::custom("an included object is repeated"));
-                    }
-                    objects.push(IncludedObject { id: item.id, type_: item.type_, body: item.body });
-                }
-                Ok(IncludedObjects(Arc::new(IncludedIndex { objects, by_type })))
-            }
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("an optional array of included objects")
         }
 
-        deserializer.deserialize_option(SeqVisitor)
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(IncludedObjects::default())
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(IncludedObjects::default())
+        }
+
+        fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+            deserializer.deserialize_seq(self)
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut objects: Vec<IncludedObject> = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+            let mut by_type: HashMap<String, HashMap<String, usize>> = HashMap::new();
+            while let Some(item) = seq.next_element::<ParsedIncluded>()? {
+                let bucket = if let Some(b) = by_type.get_mut(&item.type_) {
+                    b
+                } else {
+                    by_type.entry(item.type_.clone()).or_default()
+                };
+                if bucket.insert(item.id.clone(), objects.len()).is_some() {
+                    return Err(serde::de::Error::custom("an included object is repeated"));
+                }
+                objects.push(IncludedObject { id: item.id, type_: item.type_, body: item.body });
+            }
+            Ok(IncludedObjects(Arc::new(IncludedIndex { objects, by_type })))
+        }
     }
+
+    deserializer.deserialize_option(SeqVisitor)
 }
 
 pub const OBJECT_TYPE_ALBUMS: &str = "albums";
