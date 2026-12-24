@@ -102,13 +102,13 @@ private const val OUTER = 124f
 
 /** Scrobbles per hour as wedges round a 24-hour dial, midnight at the top; the busiest hour in [peakColor]. */
 @Composable
-fun ClockFace(hours: List<UInt>, color: Color, peakColor: Color, modifier: Modifier = Modifier, rings: List<Float> = listOf(85f, OUTER)) {
+fun ClockFace(hours: List<UInt>, color: Color, peakColor: Color, modifier: Modifier = Modifier) {
     val ringColor = SdatTheme.colors.separator
     val empty = SdatTheme.colors.fill
     Canvas(modifier) {
         val scale = size.minDimension / FACE
         val dash = PathEffect.dashPathEffect(floatArrayOf(2 * scale, 4 * scale))
-        for (r in rings) drawCircle(ringColor, r * scale, center, style = Stroke(1.5f * scale, pathEffect = dash))
+        for (r in listOf(85f, OUTER)) drawCircle(ringColor, r * scale, center, style = Stroke(1.5f * scale, pathEffect = dash))
         val max = hours.maxOrNull() ?: 0u
         val peak = if (max > 0u) hours.indexOf(max) else -1
         hours.forEachIndexed { h, v ->

@@ -35,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nichokas.sdat.core.Chrome
 import com.nichokas.sdat.core.Load
+import com.nichokas.sdat.core.Preferences
 import com.nichokas.sdat.core.RankBy
 import com.nichokas.sdat.core.RankedFriend
 import com.nichokas.sdat.core.Secrets
@@ -44,7 +45,7 @@ import com.nichokas.sdat.core.StatsFmt
 import com.nichokas.sdat.core.StatsSelection
 import com.nichokas.sdat.core.ranking
 import com.nichokas.sdat.core.standing
-import com.nichokas.sdat.core.statsUser
+import com.nichokas.sdat.core.statsSource
 import com.nichokas.sdat.ui.kit.IconButton
 import com.nichokas.sdat.ui.kit.Menu
 import com.nichokas.sdat.ui.kit.MenuAction
@@ -55,17 +56,19 @@ import com.nichokas.sdat.ui.kit.capsule
 import java.time.LocalDate
 import kotlin.math.abs
 import uniffi.tonearm_ffi.Leaderboard
+import uniffi.tonearm_ffi.StatsSource
 
 /** The friends leaderboard for the Stats tab's selected period, pushed from its header and friends card. */
 @Composable
-fun LeaderboardView(secrets: Secrets) {
-    val user = statsUser(secrets.lastFmUser)
-    if (user == null) {
+fun LeaderboardView(prefs: Preferences, secrets: Secrets) {
+    val source = statsSource(prefs.statsFromLastFm, secrets.lastFmUser) as? StatsSource.LastFm
+    if (source == null) {
         LaunchedEffect(Unit) { Chrome.pop() }
         return
     }
+    val user = source.user
     val context = LocalContext.current
-    val stats = Stats.period(user)
+    val stats = Stats.period(source)
     LaunchedEffect(stats) { stats.load() }
     var rankBy by rememberSaveable { mutableStateOf(RankBy.Scrobbles) }
     LeaderboardPage(

@@ -10,6 +10,7 @@ import uniffi.tonearm_ffi.FingerprintKind
 import uniffi.tonearm_ffi.FriendStats
 import uniffi.tonearm_ffi.StatsPeriodKind
 import uniffi.tonearm_ffi.StatsRange
+import uniffi.tonearm_ffi.StatsSource
 
 class StatsFormatTest {
     private val utc: ZoneId = ZoneOffset.UTC
@@ -104,11 +105,12 @@ class StatsFormatTest {
         assertNull(StatsFmt.scoreChange(44f, null, StatsPeriodKind.YEAR, 0u))
     }
 
-    @Test fun anUnknownLastFmNameAsksToConnect() {
-        assertEquals("rj", statsUser("rj"))
-        assertNull(statsUser("Last.fm"))
-        assertNull(statsUser(null))
-        assertNull(statsUser(""))
+    @Test fun statsComeFromLastFmOnlyWhenAskedForAndConnected() {
+        assertEquals(StatsSource.LastFm("rj"), statsSource(true, "rj"))
+        assertEquals(StatsSource.Device, statsSource(false, "rj"))
+        assertEquals(StatsSource.Device, statsSource(true, "Last.fm"))
+        assertEquals(StatsSource.Device, statsSource(true, null))
+        assertEquals(StatsSource.Device, statsSource(true, ""))
     }
 }
 

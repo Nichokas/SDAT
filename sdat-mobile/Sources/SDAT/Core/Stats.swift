@@ -15,7 +15,7 @@ struct StatsSelection: Hashable {
     var offset: UInt32 = 0
 }
 
-/// Everything shown for one user and period.
+/// Everything shown for one source and period.
 struct StatsPage {
     var overview: Load<StatsOverview> = .loading
     var listening: Load<StatsListening> = .loading
@@ -30,7 +30,7 @@ struct StatsPage {
 /// In page order, which is the order they load in.
 enum StatsSection: CaseIterable { case overview, listening, genres, discovery, decades, mainstream, leaderboard }
 
-/// Stats per user and period, kept in memory while the app runs. Pull to refresh loads one again.
+/// Stats per source and period, kept in memory while the app runs. Pull to refresh loads one again.
 @MainActor @Observable
 final class StatsStore {
     static let shared = StatsStore()
@@ -47,13 +47,19 @@ final class StatsStore {
     /// `start` is when the current period began: an offset names a different week, month or year once
     /// a new one begins.
     struct Key: Hashable {
-        let user: String
+        let source: StatsSource
         let selection: StatsSelection
         let start: Date
         let generation: UInt64
     }
 
-    func key(for user: String) -> Key {
+    /// Last.fm only when the user picked it in Settings and a name is known; otherwise the plays on this device.
+    var source: StatsSource {
+        if Preferences.shared.statsFromLastFm, let user = LastFmAccount.shared.name { return .lastFm(user: user) }
+        return .device
+    }
+
+    func key(for source: StatsSource) -> Key {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .current
         calendar.firstWeekday = 2
@@ -63,7 +69,7 @@ final class StatsStore {
         case .year: .year
         }
         let start = calendar.dateInterval(of: unit, for: Date())?.start ?? .distantPast
-        return Key(user: user, selection: selection, start: start, generation: generation)
+        return Key(source: source, selection: selection, start: start, generation: generation)
     }
 
     func page(_ key: Key) -> StatsPage { pages[key] ?? StatsPage() }
@@ -117,20 +123,29 @@ final class StatsStore {
     }
 
     private func load(_ section: StatsSection, _ key: Key, fromScratch: Bool = false) async -> Bool {
+        let source = key.source
+        // Genres, the mainstream score and the leaderboard need Last.fm: the device stats leave them out.
+        let user: String? = if case .lastFm(let name) = source { name } else { nil }
         switch section {
-        case .overview: return await fetch(key, \.overview, fromScratch, lastfmStatsOverview(generation:user:period:))
-        case .listening: return await fetch(key, \.listening, fromScratch, lastfmStatsListening(generation:user:period:))
-        case .genres: return await fetch(key, \.genres, fromScratch, lastfmStatsGenres(generation:user:period:))
-        case .discovery: return await fetch(key, \.discovery, fromScratch, lastfmStatsDiscovery(generation:user:period:))
-        case .decades: return await fetch(key, \.decades, fromScratch, lastfmStatsDecades(generation:user:period:))
-        case .mainstream: return await fetch(key, \.mainstream, fromScratch, lastfmStatsMainstream(generation:user:period:))
-        case .leaderboard: return await fetch(key, \.leaderboard, fromScratch, lastfmLeaderboard(generation:user:period:))
+        case .overview: return await fetch(key, \.overview, fromScratch, source, statsOverview(generation:source:period:))
+        case .listening: return await fetch(key, \.listening, fromScratch, source, statsListening(generation:source:period:))
+        case .genres:
+            guard let user else { return false }
+            return await fetch(key, \.genres, fromScratch, user, lastfmStatsGenres(generation:user:period:))
+        case .discovery: return await fetch(key, \.discovery, fromScratch, source, statsDiscovery(generation:source:period:))
+        case .decades: return await fetch(key, \.decades, fromScratch, source, statsDecades(generation:source:period:))
+        case .mainstream:
+            guard let user else { return false }
+            return await fetch(key, \.mainstream, fromScratch, user, lastfmStatsMainstream(generation:user:period:))
+        case .leaderboard:
+            guard let user else { return false }
+            return await fetch(key, \.leaderboard, fromScratch, user, lastfmLeaderboard(generation:user:period:))
         }
     }
 
     /// Stores the answer in `section`. A failed refresh keeps the data already shown and flashes the error.
-    private func fetch<T>(_ key: Key, _ section: WritableKeyPath<StatsPage, Load<T>>, _ fromScratch: Bool,
-                          _ call: (UInt64, String, StatsPeriod) async throws -> T) async -> Bool {
+    private func fetch<T, Who: Sendable>(_ key: Key, _ section: WritableKeyPath<StatsPage, Load<T>>, _ fromScratch: Bool, _ who: Who,
+                                         _ call: (UInt64, Who, StatsPeriod) async throws -> T) async -> Bool {
         guard key.generation == generation else { return false }
         if fromScratch { pages[key]?[keyPath: section] = .loading }
         requests &+= 1
@@ -139,7 +154,7 @@ final class StatsStore {
         let period = StatsPeriod(kind: key.selection.kind, offset: key.selection.offset,
                                  utcOffsetSecs: Int32(TimeZone.current.secondsFromGMT()))
         do {
-            let value = try await call(lastfmStatsGeneration(), key.user, period)
+            let value = try await call(lastfmStatsGeneration(), who, period)
             guard latest[key]?[section] == request else { return false }
             pages[key, default: StatsPage()][keyPath: section] = .loaded(value)
             return true

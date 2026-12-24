@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use crate::model::Track;
 use crate::player::{self, PlaybackStatus};
 use crate::settings;
+use tonearm_core::lastfm_stats::device::{self, Play};
 pub use tonearm_core::scrobbling::*;
 
 pub fn listenbrainz_configured() -> bool {
@@ -74,9 +75,12 @@ fn now_playing(meta: TrackMeta) {
     });
 }
 
-fn scrobble(meta: TrackMeta, listened_at: i64) {
+/// Also keeps the play for the device's own stats, whatever scrobbling is set to.
+fn scrobble(meta: TrackMeta, play: Play) {
     let c = config();
     std::thread::spawn(move || {
+        let listened_at = play.at;
+        device::record(play);
         if c.lb {
             listenbrainz_send(&c.lb_url, &c.lb_token, &listenbrainz_request(&meta, Some(listened_at)));
         }
@@ -94,15 +98,15 @@ fn scrobble(meta: TrackMeta, listened_at: i64) {
 /// Listening clock for one track.
 pub struct Clock {
     meta: TrackMeta,
-    started_at: i64,
+    play: Play,
     counter: u64,
     scrobbled: bool,
     source: Option<glib::SourceId>,
 }
 
 impl Clock {
-    fn new(meta: TrackMeta, started_at: i64) -> Self {
-        Clock { meta, started_at, counter: 0, scrobbled: false, source: None }
+    fn new(meta: TrackMeta, play: Play) -> Self {
+        Clock { meta, play, counter: 0, scrobbled: false, source: None }
     }
 
     /// One second of real playback. The timer driving this only runs while the
@@ -135,7 +139,7 @@ fn clock_start() {
                 let Some(clock) = c.as_mut() else { return true };
                 if clock.tick() {
                     clock.source = None;
-                    scrobble(clock.meta.clone(), clock.started_at);
+                    scrobble(clock.meta.clone(), clock.play.clone());
                     return true;
                 }
                 false
@@ -165,7 +169,7 @@ fn start_listen(track: &Track) {
     now_playing(meta.clone());
     clock_stop();
     CLOCK.with(|c| {
-        *c.borrow_mut() = Some(Clock::new(meta, now_unix()));
+        *c.borrow_mut() = Some(Clock::new(meta, Play::from_track(track, now_unix())));
     });
     let state = player::playback_state_changed().get();
     if should_tick(&state) {
@@ -204,9 +208,13 @@ mod tests {
     }
 
 
+    fn play() -> Play {
+        Play { at: 0, title: "T".into(), artist: "A".into(), album: "Al".into(), duration_secs: 200, cover_url: None, artist_picture_url: None }
+    }
+
     #[test]
     fn clock_scrobbles_once_after_real_listening() {
-        let mut c = Clock::new(meta(), 0); // 200 s track -> threshold 100 s
+        let mut c = Clock::new(meta(), play()); // 200 s track -> threshold 100 s
         for _ in 0..99 {
             assert!(!c.tick());
         }

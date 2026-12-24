@@ -20,6 +20,7 @@ import java.io.File
 import uniffi.tonearm_ffi.diagInit
 import uniffi.tonearm_ffi.initialize
 import uniffi.tonearm_ffi.lastfmStatsOpen
+import uniffi.tonearm_ffi.statsHistoryOpen
 
 class SdatApp : Application() {
     lateinit var session: Session
@@ -42,6 +43,7 @@ class SdatApp : Application() {
         Downloads.init(this, prefs) { DownloadService.start(this) }
         AudioCache.open(this, prefs)
         lastfmStatsOpen(File(cacheDir, "lastfm-stats.json").path)
+        statsHistoryOpen(File(filesDir, "plays.jsonl").path)
         secrets = Secrets(this)
         Recents.open(File(filesDir, "recents"))
         Connectivity.attach(this)
