@@ -192,4 +192,9 @@ jobs:
           SHA: ${{ needs.resolve.outputs.sha }}
           BASE: ${{ needs.resolve.outputs.base }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: python3 scripts/review_bot.py publish --pr "$PR" --sha "$SHA" --base "$BASE" --results results --run-url "$RUN_URL"
+          FORK: ${{ needs.resolve.outputs.fork }}
+        run: |
+          fork=()
+          if [ "$FORK" = true ]; then fork=(--fork); fi
+          python3 scripts/review_bot.py publish --pr "$PR" --sha "$SHA" --base "$BASE" --results results \
+            --run-url "$RUN_URL" "${fork[@]}"
