@@ -17,7 +17,8 @@ permissions: {}
 jobs:
   resolve:
     # Reviewers are agents that read the diff and hold a credential, so a fork PR never runs on
-    # its own: someone who can write to the repository reads it first and comments /review.
+    # its own: someone who can write to the repository reads it first and comments
+    # `/review <sha>` with the commit they read.
     # Same-repo PRs run this file and the script from their own branch: anyone who can push
     # such a branch already has that power, so a checkout of main would add no protection.
     # A /review comment may carry a footer after the command line, as agents' comments do.
@@ -27,7 +28,9 @@ jobs:
         && github.event.pull_request.head.repo.full_name == github.repository)
       || (github.event_name == 'issue_comment'
         && github.event.issue.pull_request
-        && (github.event.comment.body == '/review' || startsWith(github.event.comment.body, format('/review{0}', fromJSON('"\n"'))))
+        && (github.event.comment.body == '/review'
+          || startsWith(github.event.comment.body, format('/review{0}', fromJSON('"\n"')))
+          || startsWith(github.event.comment.body, '/review '))
         && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
     runs-on: ubuntu-latest
     permissions:
@@ -51,6 +54,7 @@ jobs:
           PR: ${{ github.event.pull_request.number || github.event.issue.number }}
           EVENT: ${{ github.event_name }}
           COMMENTER: ${{ github.event.comment.user.login }}
+          BODY: ${{ github.event.comment.body }}
         run: |
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > pr.json
           fork=false
@@ -70,10 +74,22 @@ jobs:
                 ;;
             esac
           fi
-          # The head at the time of the comment is the commit that gets reviewed and approved.
+          sha=$(jq -r .head.sha pr.json)
+          # The fork can push after the comment, so the comment names the commit that was read.
+          read -r _ named _ <<< "$(printf '%s\n' "$BODY" | head -n 1 | tr -d '\r')"
+          if [ "$fork" = true ] || [ -n "$named" ]; then
+            if ! [[ $named =~ ^[0-9a-f]{7,40}$ ]]; then
+              echo "::error::For a fork pull request, comment /review <sha> with the commit you read."
+              exit 1
+            fi
+            if [ "${sha#"$named"}" = "$sha" ]; then
+              echo "::error::The head of the pull request is ${sha:0:7}, not $named. Read it and comment /review again."
+              exit 1
+            fi
+          fi
           {
             echo "pr=$PR"
-            echo "sha=$(jq -r .head.sha pr.json)"
+            echo "sha=$sha"
             echo "base=$(jq -r .base.ref pr.json)"
             echo "fork=$fork"
           } >> "$GITHUB_OUTPUT"
