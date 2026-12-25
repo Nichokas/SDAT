@@ -54,6 +54,7 @@ jobs:
           PR: ${{ github.event.pull_request.number || github.event.issue.number }}
           EVENT: ${{ github.event_name }}
           COMMENTER: ${{ github.event.comment.user.login }}
+          ASSOCIATION: ${{ github.event.comment.author_association }}
           BODY: ${{ github.event.comment.body }}
         run: |
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > pr.json
@@ -64,26 +65,33 @@ jobs:
               echo "::error::A fork pull request is reviewed only on a /review comment."
               exit 1
             fi
-            # author_association also marks read-only collaborators, so ask for the actual role.
-            role=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$COMMENTER/permission" --jq .permission || true)
-            case "$role" in
-              admin|maintain|write) ;;
-              *)
-                echo "::error::Only someone who can write to the repository can review a fork pull request."
+            # The owner needs no lookup. author_association also marks read-only collaborators and
+            # members, so for them ask for the actual role, and refuse if the lookup fails.
+            if [ "$ASSOCIATION" != OWNER ]; then
+              if ! role=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$COMMENTER/permission" --jq .permission); then
+                echo "::error::Could not read the permission of $COMMENTER, so the fork pull request is not reviewed."
                 exit 1
-                ;;
-            esac
+              fi
+              case "$role" in
+                admin|maintain|write) ;;
+                *)
+                  echo "::error::Only someone who can write to the repository can review a fork pull request."
+                  exit 1
+                  ;;
+              esac
+            fi
           fi
           sha=$(jq -r .head.sha pr.json)
-          # The fork can push after the comment, so the comment names the commit that was read.
+          # The fork can push after the comment, so the comment names the full commit that was read:
+          # a short prefix is cheap to collide with.
           read -r _ named _ <<< "$(printf '%s\n' "$BODY" | head -n 1 | tr -d '\r')"
           if [ "$fork" = true ] || [ -n "$named" ]; then
-            if ! [[ $named =~ ^[0-9a-f]{7,40}$ ]]; then
-              echo "::error::For a fork pull request, comment /review <sha> with the commit you read."
+            if ! [[ $named =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::For a fork pull request, comment /review <sha> with the full 40-character commit you read."
               exit 1
             fi
-            if [ "${sha#"$named"}" = "$sha" ]; then
-              echo "::error::The head of the pull request is ${sha:0:7}, not $named. Read it and comment /review again."
+            if [ "$named" != "$sha" ]; then
+              echo "::error::The head of the pull request is $sha, not $named. Read it and comment /review again."
               exit 1
             fi
           fi
