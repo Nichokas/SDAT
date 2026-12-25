@@ -16,7 +16,9 @@ permissions: {}
 
 jobs:
   resolve:
-    # Reviewers are agents that read the diff and hold a credential, so fork PRs never run.
+    # Reviewers are agents that read the diff and hold a credential, so a fork PR never runs on
+    # its own: someone who can write to the repository reads it first and comments
+    # `/review <sha>` with the commit they read.
     # Same-repo PRs run this file and the script from their own branch: anyone who can push
     # such a branch already has that power, so a checkout of main would add no protection.
     # A /review comment may carry a footer after the command line, as agents' comments do.
@@ -26,7 +28,9 @@ jobs:
         && github.event.pull_request.head.repo.full_name == github.repository)
       || (github.event_name == 'issue_comment'
         && github.event.issue.pull_request
-        && (github.event.comment.body == '/review' || startsWith(github.event.comment.body, format('/review{0}', fromJSON('"\n"'))))
+        && (github.event.comment.body == '/review'
+          || startsWith(github.event.comment.body, format('/review{0}', fromJSON('"\n"')))
+          || startsWith(github.event.comment.body, '/review '))
         && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
     runs-on: ubuntu-latest
     permissions:
@@ -35,6 +39,7 @@ jobs:
       pr: ${{ steps.pr.outputs.pr }}
       sha: ${{ steps.pr.outputs.sha }}
       base: ${{ steps.pr.outputs.base }}
+      fork: ${{ steps.pr.outputs.fork }}
     steps:
       - name: Acknowledge the command
         if: github.event_name == 'issue_comment'
@@ -47,16 +52,54 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number || github.event.issue.number }}
+          EVENT: ${{ github.event_name }}
+          COMMENTER: ${{ github.event.comment.user.login }}
+          ASSOCIATION: ${{ github.event.comment.author_association }}
+          BODY: ${{ github.event.comment.body }}
         run: |
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > pr.json
+          fork=false
           if [ "$(jq -r .head.repo.full_name pr.json)" != "$GITHUB_REPOSITORY" ]; then
-            echo "::error::The review bot does not run on fork pull requests."
-            exit 1
+            fork=true
+            if [ "$EVENT" != issue_comment ]; then
+              echo "::error::A fork pull request is reviewed only on a /review comment."
+              exit 1
+            fi
+            # The owner needs no lookup. author_association also marks read-only collaborators and
+            # members, so for them ask for the actual role, and refuse if the lookup fails.
+            if [ "$ASSOCIATION" != OWNER ]; then
+              if ! role=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$COMMENTER/permission" --jq .permission); then
+                echo "::error::Could not read the permission of $COMMENTER, so the fork pull request is not reviewed."
+                exit 1
+              fi
+              case "$role" in
+                admin|maintain|write) ;;
+                *)
+                  echo "::error::Only someone who can write to the repository can review a fork pull request."
+                  exit 1
+                  ;;
+              esac
+            fi
+          fi
+          sha=$(jq -r .head.sha pr.json)
+          # The fork can push after the comment, so the comment names the full commit that was read:
+          # a short prefix is cheap to collide with.
+          read -r _ named _ <<< "$(printf '%s\n' "$BODY" | head -n 1 | tr -d '\r')"
+          if [ "$fork" = true ] || [ -n "$named" ]; then
+            if ! [[ $named =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::For a fork pull request, comment /review <sha> with the full 40-character commit you read."
+              exit 1
+            fi
+            if [ "$named" != "$sha" ]; then
+              echo "::error::The head of the pull request is $sha, not $named. Read it and comment /review again."
+              exit 1
+            fi
           fi
           {
             echo "pr=$PR"
-            echo "sha=$(jq -r .head.sha pr.json)"
+            echo "sha=$sha"
             echo "base=$(jq -r .base.ref pr.json)"
+            echo "fork=$fork"
           } >> "$GITHUB_OUTPUT"
 
   review:
@@ -87,14 +130,21 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: pr
-          ref: ${{ needs.resolve.outputs.sha }}
+          # A fork's commits are reachable in this repository only through the pull request ref.
+          ref: ${{ needs.resolve.outputs.fork == 'true' && format('refs/pull/{0}/head', needs.resolve.outputs.pr) || needs.resolve.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Prepare the branches
         working-directory: pr
         env:
           BASE: ${{ needs.resolve.outputs.base }}
+          SHA: ${{ needs.resolve.outputs.sha }}
         run: |
+          # A fork can push between the comment and this checkout; review only what was commented on.
+          if [ "$(git rev-parse HEAD)" != "$SHA" ]; then
+            echo "::error::The pull request moved after the /review comment. Comment /review again."
+            exit 1
+          fi
           git switch -c review-head
           # Reviewers diff against the branch tip. Pointing <base> and origin/<base> at the merge
           # base keeps commits that landed on the base after the PR branched out of the review,
@@ -121,7 +171,10 @@ jobs:
         run: python3 ../bot/scripts/review_bot.py run "$REVIEWER" --base "refs/heads/$BASE" --out "../$REVIEWER.json"
       - name: Save the reviewer CLI cache
         # PR runs restore main's cache read-only; /review runs on main and refreshes it when a CLI changes.
-        if: steps.run.outputs.cli_installed == 'true' && github.ref == 'refs/heads/main'
+        # A fork review never saves it, so a fork's content cannot reach the next run's reviewer CLI.
+        if: >-
+          steps.run.outputs.cli_installed == 'true' && github.ref == 'refs/heads/main'
+          && needs.resolve.outputs.fork != 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/review-bot-cli
@@ -163,4 +216,9 @@ jobs:
           SHA: ${{ needs.resolve.outputs.sha }}
           BASE: ${{ needs.resolve.outputs.base }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: python3 scripts/review_bot.py publish --pr "$PR" --sha "$SHA" --base "$BASE" --results results --run-url "$RUN_URL"
+          FORK: ${{ needs.resolve.outputs.fork }}
+        run: |
+          fork=()
+          if [ "$FORK" = true ]; then fork=(--fork); fi
+          python3 scripts/review_bot.py publish --pr "$PR" --sha "$SHA" --base "$BASE" --results results \
+            --run-url "$RUN_URL" "${fork[@]}"

@@ -156,6 +156,18 @@ class PublishTests(unittest.TestCase):
             review_bot.publish(7, "older", "main", [Result("macroscope", Status.COMPLETED)], "url")
         self.assertEqual(calls, [(f"repos/{review_bot.REPO}/pulls/7",)])
 
+    def test_fork_review_comments_without_approving(self):
+        with mock.patch.object(
+            review_bot, "gh_api", return_value=json.dumps({"head": {"sha": "abc"}})
+        ), mock.patch.object(review_bot, "upsert_comment") as comment, mock.patch.object(
+            review_bot, "post_inline"
+        ), mock.patch.object(review_bot, "update_approval") as approval:
+            review_bot.publish(7, "abc", "main", [Result("macroscope", Status.COMPLETED)], "url", fork=True)
+            comment.assert_called_once()
+            approval.assert_not_called()
+            review_bot.publish(7, "abc", "main", [Result("macroscope", Status.COMPLETED)], "url")
+            approval.assert_called_once_with(7, "abc", True)
+
     def test_publish_command_reaches_publish(self):
         with tempfile.TemporaryDirectory() as results, mock.patch.object(
             review_bot, "publish"
@@ -166,6 +178,7 @@ class PublishTests(unittest.TestCase):
         ):
             review_bot.main()
         self.assertEqual(publish.call_args.args[:3], (7, "abc", "main"))
+        self.assertFalse(publish.call_args.args[5])
 
 
 class ApprovalTests(unittest.TestCase):
