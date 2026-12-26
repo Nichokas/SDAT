@@ -42,6 +42,7 @@ BOT_LOGIN = "github-actions[bot]"
 # GitHub rejects comments over 65536 characters; the margin holds the table and footer.
 MAX_FINDINGS_CHARS = 60000
 SEVERITY_ORDER = ["critical", "major", "minor", "info"]
+TEST_DIRS = {"test", "tests"}
 
 
 @dataclass(frozen=True)
@@ -101,7 +102,8 @@ def json_object(text: str) -> dict | None:
 
 def parse_macroscope(reviewer: str, output: Output) -> Result:
     error = json_object(output.stdout) or {}
-    if error.get("error_code") == "all_files_ignored" and output.exit_code == 0:
+    # Macroscope calls this a successful, empty review, but some versions exit with an error.
+    if error.get("error_code") == "all_files_ignored":
         return Result(reviewer, Status.SKIPPED, note="Every changed file is ignored by Macroscope.")
     # A diff of only images or binaries has nothing Macroscope reads, and the CLI reports it as an error.
     if str(error.get("error", "")).startswith("no objects found"):
@@ -396,9 +398,19 @@ def inline_comments(
     return comments
 
 
-def post_inline(pr: int, sha: str, results: list[Result]) -> None:
+def changed_files(pr: int) -> list[dict]:
     pages = json.loads(gh_api("--paginate", "--slurp", f"repos/{REPO}/pulls/{pr}/files?per_page=100"))
-    diff = {f["filename"]: commentable_lines(f.get("patch", "")) for page in pages for f in page}
+    return [file for page in pages for file in page]
+
+
+def only_tests(files: list[dict]) -> bool:
+    # A file moved into a test directory leaves the code it came from, so both paths count.
+    paths = [f[key] for f in files for key in ("filename", "previous_filename") if key in f]
+    return bool(paths) and all(TEST_DIRS.intersection(Path(path).parts[:-1]) for path in paths)
+
+
+def post_inline(pr: int, sha: str, results: list[Result], files: list[dict]) -> None:
+    diff = {f["filename"]: commentable_lines(f.get("patch", "")) for f in files}
     pages = json.loads(
         gh_api("--paginate", "--slurp", f"repos/{REPO}/pulls/{pr}/comments?per_page=100")
     )
@@ -417,9 +429,16 @@ def post_inline(pr: int, sha: str, results: list[Result]) -> None:
         )
 
 
-def is_clean(results: list[Result]) -> bool:
-    ran = [result for result in results if result.status is not Status.SKIPPED]
-    return bool(ran) and all(r.status is Status.COMPLETED and not r.findings for r in ran)
+def approval_reason(results: list[Result], files: list[dict]) -> str | None:
+    """Why the bot approves the PR, or None if it does not."""
+    if not builds_may_run(results):
+        return None
+    if any(result.status is Status.COMPLETED for result in results):
+        return "Every reviewer that ran is clean."
+    # The ignore rules can come from the PR itself, so a skip alone must not approve code.
+    if only_tests(files):
+        return "Only tests changed, and the reviewers skip those."
+    return None
 
 
 def builds_may_run(results: list[Result]) -> bool:
@@ -480,7 +499,7 @@ def rerun_builds(pr: int) -> None:
             gh_api("-X", "POST", f"repos/{REPO}/actions/runs/{run['id']}/rerun-failed-jobs")
 
 
-def update_approval(pr: int, sha: str, clean: bool) -> None:
+def update_approval(pr: int, sha: str, reason: str | None) -> None:
     pages = json.loads(gh_api("--paginate", "--slurp", f"repos/{REPO}/pulls/{pr}/reviews?per_page=100"))
     approvals = [
         review
@@ -488,11 +507,11 @@ def update_approval(pr: int, sha: str, clean: bool) -> None:
         for review in page
         if review["user"]["login"] == BOT_LOGIN and review["state"] == "APPROVED"
     ]
-    if clean:
+    if reason:
         if not any(review["commit_id"] == sha for review in approvals):
             gh_api(
                 "-X", "POST", f"repos/{REPO}/pulls/{pr}/reviews", "--input", "-",
-                body={"commit_id": sha, "event": "APPROVE", "body": "Every reviewer that ran is clean."},
+                body={"commit_id": sha, "event": "APPROVE", "body": reason},
             )
         return
     # Without branch protection GitHub keeps an approval across pushes, so a new finding has to retract it.
@@ -511,10 +530,11 @@ def publish(
         print(f"{sha[:7]} is no longer the head of #{pr}; skipping.")
         return
     upsert_comment(pr, render(results, sha, base, run_url))
-    post_inline(pr, sha, results)
+    files = changed_files(pr)
+    post_inline(pr, sha, results, files)
     # A fork's approval stays with a person: the bot only comments, and leaves their review alone.
     if not fork:
-        update_approval(pr, sha, is_clean(results))
+        update_approval(pr, sha, approval_reason(results, files))
 
 
 def set_account(name: str) -> None:
