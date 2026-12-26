@@ -526,7 +526,8 @@ def publish(
     pr: int, sha: str, base: str, results: list[Result], run_url: str, fork: bool = False
 ) -> None:
     # Runs for older commits can still be publishing; they must not replace a newer review.
-    if json.loads(gh_api(f"repos/{REPO}/pulls/{pr}"))["head"]["sha"] != sha:
+    pull = json.loads(gh_api(f"repos/{REPO}/pulls/{pr}"))
+    if pull["head"]["sha"] != sha:
         print(f"{sha[:7]} is no longer the head of #{pr}; skipping.")
         return
     upsert_comment(pr, render(results, sha, base, run_url))
@@ -534,7 +535,9 @@ def publish(
     post_inline(pr, sha, results, files)
     # A fork's approval stays with a person: the bot only comments, and leaves their review alone.
     if not fork:
-        update_approval(pr, sha, approval_reason(results, files))
+        # GitHub lists at most 3000 files, and the rest could be code.
+        complete = len(files) == pull["changed_files"]
+        update_approval(pr, sha, approval_reason(results, files if complete else []))
 
 
 def set_account(name: str) -> None:

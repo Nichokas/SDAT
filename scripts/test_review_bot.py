@@ -158,7 +158,7 @@ class PublishTests(unittest.TestCase):
 
     def test_fork_review_comments_without_approving(self):
         with mock.patch.object(
-            review_bot, "gh_api", return_value=json.dumps({"head": {"sha": "abc"}})
+            review_bot, "gh_api", return_value=json.dumps({"head": {"sha": "abc"}, "changed_files": 1})
         ), mock.patch.object(review_bot, "upsert_comment") as comment, mock.patch.object(
             review_bot, "changed_files", return_value=[{"filename": "src/a.rs"}]
         ), mock.patch.object(review_bot, "post_inline"), mock.patch.object(review_bot, "update_approval") as approval:
@@ -167,6 +167,18 @@ class PublishTests(unittest.TestCase):
             approval.assert_not_called()
             review_bot.publish(7, "abc", "main", [Result("macroscope", Status.COMPLETED)], "url")
             approval.assert_called_once_with(7, "abc", "Every reviewer that ran is clean.")
+
+    def test_an_incomplete_file_list_does_not_count_as_only_tests(self):
+        files = [{"filename": "tests/a.rs"}]
+        for changed, reason in [(1, "Only tests changed, and the reviewers skip those."), (2, None)]:
+            pull = json.dumps({"head": {"sha": "abc"}, "changed_files": changed})
+            with mock.patch.object(review_bot, "gh_api", return_value=pull), mock.patch.object(
+                review_bot, "upsert_comment"
+            ), mock.patch.object(review_bot, "changed_files", return_value=files), mock.patch.object(
+                review_bot, "post_inline"
+            ), mock.patch.object(review_bot, "update_approval") as approval:
+                review_bot.publish(7, "abc", "main", [Result("macroscope", Status.SKIPPED)], "url")
+            approval.assert_called_once_with(7, "abc", reason)
 
     def test_publish_command_reaches_publish(self):
         with tempfile.TemporaryDirectory() as results, mock.patch.object(
