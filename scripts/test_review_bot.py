@@ -16,10 +16,11 @@ from review_bot import (
     Output,
     Result,
     Status,
+    approval_reason,
     commentable_lines,
     inline_comments,
     inline_key,
-    is_clean,
+    only_tests,
     parse_macroscope,
     render,
 )
@@ -45,10 +46,9 @@ class ParseTests(unittest.TestCase):
 
     def test_macroscope_skips_when_every_file_is_ignored(self):
         stdout = '{"error": "nothing to review", "error_code": "all_files_ignored"}'
-        result = parse_macroscope("macroscope", Output(stdout, "review_session_id=x", 0))
-        self.assertIs(result.status, Status.SKIPPED)
-        failed = parse_macroscope("macroscope", Output(stdout, "review_session_id=x", 1))
-        self.assertIs(failed.status, Status.FAILED)
+        for exit_code in (0, 1):
+            result = parse_macroscope("macroscope", Output(stdout, "review_session_id=x", exit_code))
+            self.assertIs(result.status, Status.SKIPPED)
 
     def test_macroscope_skips_a_diff_without_supported_files(self):
         stdout = '{"error": "no objects found - check if there are any changes to supported files"}'
@@ -158,15 +158,27 @@ class PublishTests(unittest.TestCase):
 
     def test_fork_review_comments_without_approving(self):
         with mock.patch.object(
-            review_bot, "gh_api", return_value=json.dumps({"head": {"sha": "abc"}})
+            review_bot, "gh_api", return_value=json.dumps({"head": {"sha": "abc"}, "changed_files": 1})
         ), mock.patch.object(review_bot, "upsert_comment") as comment, mock.patch.object(
-            review_bot, "post_inline"
-        ), mock.patch.object(review_bot, "update_approval") as approval:
+            review_bot, "changed_files", return_value=[{"filename": "src/a.rs"}]
+        ), mock.patch.object(review_bot, "post_inline"), mock.patch.object(review_bot, "update_approval") as approval:
             review_bot.publish(7, "abc", "main", [Result("macroscope", Status.COMPLETED)], "url", fork=True)
             comment.assert_called_once()
             approval.assert_not_called()
             review_bot.publish(7, "abc", "main", [Result("macroscope", Status.COMPLETED)], "url")
-            approval.assert_called_once_with(7, "abc", True)
+            approval.assert_called_once_with(7, "abc", "Every reviewer that ran is clean.")
+
+    def test_an_incomplete_file_list_does_not_count_as_only_tests(self):
+        files = [{"filename": "tests/a.rs"}]
+        for changed, reason in [(1, "Only tests changed, and the reviewers skip those."), (2, None)]:
+            pull = json.dumps({"head": {"sha": "abc"}, "changed_files": changed})
+            with mock.patch.object(review_bot, "gh_api", return_value=pull), mock.patch.object(
+                review_bot, "upsert_comment"
+            ), mock.patch.object(review_bot, "changed_files", return_value=files), mock.patch.object(
+                review_bot, "post_inline"
+            ), mock.patch.object(review_bot, "update_approval") as approval:
+                review_bot.publish(7, "abc", "main", [Result("macroscope", Status.SKIPPED)], "url")
+            approval.assert_called_once_with(7, "abc", reason)
 
     def test_publish_command_reaches_publish(self):
         with tempfile.TemporaryDirectory() as results, mock.patch.object(
@@ -185,17 +197,31 @@ class ApprovalTests(unittest.TestCase):
     clean = Result("macroscope", Status.COMPLETED)
     skipped = Result("macroscope", Status.SKIPPED)
 
-    def test_skipped_reviewer_does_not_block_approval(self):
-        self.assertTrue(is_clean([self.clean, self.skipped]))
+    code = [{"filename": "src/a.rs"}]
+    tests = [{"filename": "tests/src/a.rs"}, {"filename": "app/src/test/kotlin/ATest.kt"}]
 
-    def test_findings_failures_or_no_review_at_all_block_approval(self):
+    def test_skipped_reviewer_does_not_block_approval(self):
+        self.assertTrue(approval_reason([self.clean, self.skipped], self.code))
+
+    def test_findings_or_failures_block_approval(self):
         found = Result("macroscope", Status.COMPLETED, [finding()])
         failed = Result("macroscope", Status.FAILED)
-        self.assertFalse(is_clean([self.clean, self.skipped, found]))
-        self.assertFalse(is_clean([self.clean, self.skipped, failed]))
-        self.assertFalse(is_clean([self.skipped]))
+        for files in (self.code, self.tests):
+            self.assertIsNone(approval_reason([self.clean, self.skipped, found], files))
+            self.assertIsNone(approval_reason([self.clean, self.skipped, failed], files))
 
-    def update(self, clean, reviews):
+    def test_without_a_review_only_tests_are_approved(self):
+        self.assertIn("Only tests", approval_reason([self.skipped], self.tests))
+        self.assertIsNone(approval_reason([self.skipped], self.code))
+        self.assertIsNone(approval_reason([self.skipped], self.tests + self.code))
+
+    def test_only_directories_mark_a_test(self):
+        self.assertFalse(only_tests([]))
+        self.assertFalse(only_tests([{"filename": "src/tests"}]))
+        self.assertFalse(only_tests([{"filename": "src/latest/a.rs"}]))
+        self.assertFalse(only_tests([{"filename": "tests/a.rs", "previous_filename": "src/a.rs"}]))
+
+    def update(self, reason, reviews):
         calls = []
 
         def fake(*args, body=None):
@@ -203,22 +229,23 @@ class ApprovalTests(unittest.TestCase):
             return json.dumps([reviews]) if "--paginate" in args else ""
 
         with mock.patch.object(review_bot, "gh_api", fake):
-            review_bot.update_approval(7, "abc", clean)
+            review_bot.update_approval(7, "abc", reason)
         return calls[1:]
 
     def approval(self, sha, login=review_bot.BOT_LOGIN):
         return {"id": 5, "user": {"login": login}, "state": "APPROVED", "commit_id": sha}
 
     def test_clean_run_approves_the_head(self):
-        [(args, body)] = self.update(True, [self.approval("older")])
+        [(args, body)] = self.update("clean", [self.approval("older")])
         self.assertIn(f"repos/{review_bot.REPO}/pulls/7/reviews", args)
         self.assertEqual((body["event"], body["commit_id"]), ("APPROVE", "abc"))
+        self.assertEqual(body["body"], "clean")
 
     def test_rerun_on_an_approved_head_does_not_approve_twice(self):
-        self.assertEqual(self.update(True, [self.approval("abc")]), [])
+        self.assertEqual(self.update("clean", [self.approval("abc")]), [])
 
     def test_unclean_run_dismisses_only_the_bot_approvals(self):
-        [(args, body)] = self.update(False, [self.approval("older"), self.approval("x", "someone")])
+        [(args, body)] = self.update(None, [self.approval("older"), self.approval("x", "someone")])
         self.assertIn(f"repos/{review_bot.REPO}/pulls/7/reviews/5/dismissals", args)
         self.assertIn("abc", body["message"])
 
@@ -232,12 +259,12 @@ class ApprovalTests(unittest.TestCase):
     def test_status_survives_the_result_artifact(self):
         results = self.load(self.clean)
         self.assertEqual([r.status for r in results], [Status.COMPLETED])
-        self.assertTrue(is_clean(results))
+        self.assertTrue(approval_reason(results, self.code))
 
     def test_missing_result_artifact_is_a_failure(self):
         results = self.load()
         self.assertEqual([r.status for r in results], [Status.FAILED])
-        self.assertFalse(is_clean(results))
+        self.assertIsNone(approval_reason(results, self.tests))
 
 
 class GateTests(unittest.TestCase):
