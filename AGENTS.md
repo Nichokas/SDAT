@@ -76,7 +76,7 @@ Notes for coding agents working on SDAT, a TIDAL player for Fedora (GTK), iPhone
 
 - The review bot runs on non-draft PRs and on every push to them; each run spends reviewer quota, so push finished batches. Comment `/review` to rerun it without a push. Fix the findings. It approves when every reviewer that ran is clean, or when they had nothing to review and every changed file is in a `test` or `tests` directory, and withdraws that approval on a later run that is not.
 - A fork PR gets no review until someone with write access reads it and comments `/review <sha>` with the full commit SHA they read; the bot reviews only if that commit is still the head, and only comments: a person approves fork PRs. To review before pushing, run `coderabbit review --committed --deep --base main`.
-- The bot reads the `CODERABBIT_API_KEY` secret of each repository that calls it. It must be an Agentic API key; an organization key does not work. Change it with `gh secret set CODERABBIT_API_KEY`.
+- The bot reads the `CODERABBIT_API_KEY` secret of each repository that calls it. It must be an Agentic API key; organization and user keys do not work. Change it with `gh secret set CODERABBIT_API_KEY`.
 - Squash-merge when reviewers are clean, CI is green and review threads are resolved.
 - Agents watch every PR they open or push to until it merges or is closed: fix CI and the findings, answer the rest on their threads, and squash-merge as soon as the conditions above hold, without asking: the owner gave that standing OK.
 - The CodeRabbit GitHub app is removed: never post `@coderabbitai review`.
