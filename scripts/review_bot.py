@@ -1,28 +1,23 @@
 #!/usr/bin/env python3
-"""Run Macroscope on a pull request and publish its findings.
+"""Run CodeRabbit on a pull request and publish its findings.
 
   review_bot.py run <reviewer> --base main --out result.json
   review_bot.py publish --pr 12 --sha abc --base main --results dir --run-url url
   review_bot.py gate --pr 12 --sha abc
   review_bot.py rerun-builds --pr 12
-  review_bot.py set-account <reviewer>
 """
 
 from __future__ import annotations
 
 import argparse
-import base64
 import dataclasses
 import hashlib
-import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
-import tarfile
-import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -100,53 +95,46 @@ def json_object(text: str) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
-def parse_macroscope(reviewer: str, output: Output) -> Result:
-    error = json_object(output.stdout) or {}
-    # Macroscope calls this a successful, empty review, but some versions exit with an error.
-    if error.get("error_code") == "all_files_ignored":
-        return Result(reviewer, Status.SKIPPED, note="Every changed file is ignored by Macroscope.")
-    # A diff of only images or binaries has nothing Macroscope reads, and the CLI reports it as an error.
-    if str(error.get("error", "")).startswith("no objects found"):
-        return Result(reviewer, Status.SKIPPED, note="No changed file is one Macroscope reviews.")
+def parse_coderabbit(reviewer: str, output: Output) -> Result:
     findings = []
-    status = ""
+    status = Status.FAILED
     note = ""
-    for line in output.stderr.splitlines():
-        key, _, value = line.partition("=")
-        if key == "issue_event" and (event := json_object(value)):
-            # Macroscope events have no title, so the first sentence takes that place.
-            title, _, body = event.get("body", "").partition(". ")
+    for line in output.stdout.splitlines():
+        event = json_object(line) or {}
+        if event.get("type") == "error" and event.get("errorType") == "rate_limit":
+            wait = (event.get("metadata") or {}).get("waitTime")
+            note = f"Out of included reviews; the next one is in {wait}." if wait else "Out of included reviews."
+            return Result(reviewer, Status.SKIPPED, note=note)
+        if event.get("type") == "finding":
+            title = event.get("title") or "Finding"
+            body = event.get("comment") or event.get("codegenInstructions") or ""
             findings.append(
                 Finding(
                     severity=severity(event.get("severity")),
-                    file=event.get("path", ""),
-                    line=event.get("line"),
+                    file=event.get("fileName", ""),
+                    line=event.get("startLine"),
                     title=title,
-                    body=body,
+                    body=body.removeprefix(f"**{title}**").strip(),
                 )
             )
-        elif key == "issue_status":
-            status = value
-        elif key == "review_coverage" and (json_object(value) or {}).get("status") != "complete":
-            note = "Macroscope did not check all changed code."
-    # A late failure keeps the findings that already arrived, as the CLI contract says.
-    return Result(
-        reviewer,
-        Status.COMPLETED if status == "completed" and output.exit_code == 0 else Status.FAILED,
-        findings=findings,
-        note=note,
+        elif event.get("type") == "complete":
+            if event.get("status") == "review_skipped":
+                status, note = Status.SKIPPED, "CodeRabbit found nothing to review."
+            elif event.get("status") == "review_completed":
+                # CodeRabbit calls a review completed even when it failed or left files out.
+                missed = event.get("unreviewedFileCount") or 0
+                if event.get("outcome") != "failed" and not missed:
+                    status = Status.COMPLETED
+                elif missed:
+                    note = f"CodeRabbit did not review {missed} files."
+    # A late failure keeps the findings that already arrived.
+    return Result(reviewer, status if output.exit_code == 0 else Status.FAILED, findings=findings, note=note)
+
+
+def login_coderabbit() -> None:
+    subprocess.run(
+        ["coderabbit", "auth", "login", "--api-key", os.environ["CODERABBIT_API_KEY"]], check=True
     )
-
-
-def restore_macroscope() -> None:
-    os.environ["MACROSCOPE_CREDENTIAL_STORE"] = "file"
-    target = Path.home() / ".macroscope"
-    target.mkdir(mode=0o700, exist_ok=True)
-    archive = base64.b64decode(os.environ["MACROSCOPE_AUTH"])
-    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-        # The "data" filter drops directory modes, and Macroscope refuses a credentials
-        # directory that is not 0700. The archive is our own secret, so "tar" is safe.
-        tar.extractall(target, filter="tar")
 
 
 @dataclass(frozen=True)
@@ -160,19 +148,15 @@ class Reviewer:
 
 
 REVIEWERS = {
-    "macroscope": Reviewer(
-        label="Macroscope",
-        secret="MACROSCOPE_AUTH",
-        install=(
-            "curl -fsSL https://raw.githubusercontent.com/prassoai/macroscope-local/main/install.sh"
-            " | bash -s -- --yes --no-wizard"
-        ),
+    "coderabbit": Reviewer(
+        label="CodeRabbit",
+        secret="CODERABBIT_API_KEY",
+        install="curl -fsSL https://cli.coderabbit.ai/install.sh | sh",
         command=lambda base: [
-            "macroscope", "codereview", "--raw", "--auto-update", "--mode", "precise",
-            "--base", base,
+            "coderabbit", "review", "--agent", "--committed", "--deep", "--base", base,
         ],
-        parse=parse_macroscope,
-        authenticate=restore_macroscope,
+        parse=parse_coderabbit,
+        authenticate=login_coderabbit,
     ),
 }
 
@@ -540,28 +524,6 @@ def publish(
         update_approval(pr, sha, approval_reason(results, files if complete else []))
 
 
-def set_account(name: str) -> None:
-    subprocess.run(
-        ["gh", "secret", "set", REVIEWERS[name].secret, "-R", REPO],
-        input=macroscope_login(),
-        text=True,
-        check=True,
-    )
-
-
-def macroscope_login() -> str:
-    # A throwaway HOME keeps the bot's account apart from the session on this machine.
-    with tempfile.TemporaryDirectory() as home:
-        env = {**os.environ, "HOME": home, "MACROSCOPE_CREDENTIAL_STORE": "file"}
-        subprocess.run(["macroscope", "setup"], env=env, check=True)
-        state = Path(home) / ".macroscope"
-        archive = io.BytesIO()
-        with tarfile.open(fileobj=archive, mode="w:gz") as tar:
-            for file in ("credentials", "config.yaml"):
-                tar.add(state / file, arcname=file)
-    return base64.b64encode(archive.getvalue()).decode()
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -587,9 +549,6 @@ def main() -> None:
     rerun_cmd = commands.add_parser("rerun-builds")
     rerun_cmd.add_argument("--pr", type=int, required=True)
 
-    account_cmd = commands.add_parser("set-account")
-    account_cmd.add_argument("reviewer", choices=REVIEWERS)
-
     args = parser.parse_args()
     if args.command == "run":
         result = run_review(args.reviewer, args.base)
@@ -602,10 +561,8 @@ def main() -> None:
                 "The reviewers did not pass this commit. Fix the findings and push, "
                 "or answer them and comment /review: a clean run starts the builds."
             )
-    elif args.command == "rerun-builds":
-        rerun_builds(args.pr)
     else:
-        set_account(args.reviewer)
+        rerun_builds(args.pr)
 
 
 if __name__ == "__main__":

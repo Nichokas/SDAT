@@ -105,7 +105,7 @@ jobs:
   review:
     needs: resolve
     runs-on: ubuntu-latest
-    # Macroscope reviews can take about 20 minutes.
+    # Reviews of large pull requests can take about 20 minutes.
     timeout-minutes: 45
     # A newer run replaces an older one, so a slow old review cannot overwrite the comment.
     concurrency:
@@ -116,7 +116,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        reviewer: [macroscope]
+        reviewer: [coderabbit]
     steps:
       - name: Check out the bot
         uses: actions/checkout@v4
@@ -167,7 +167,7 @@ jobs:
           BASE: ${{ needs.resolve.outputs.base }}
           REVIEWER: ${{ matrix.reviewer }}
           # Each reviewer process sees only its own credential.
-          MACROSCOPE_AUTH: ${{ matrix.reviewer == 'macroscope' && secrets.MACROSCOPE_AUTH || '' }}
+          CODERABBIT_API_KEY: ${{ matrix.reviewer == 'coderabbit' && secrets.CODERABBIT_API_KEY || '' }}
         run: python3 ../bot/scripts/review_bot.py run "$REVIEWER" --base "refs/heads/$BASE" --out "../$REVIEWER.json"
       - name: Save the reviewer CLI cache
         # PR runs restore main's cache read-only; /review runs on main and refreshes it when a CLI changes.
