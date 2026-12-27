@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run CodeRabbit on a pull request and publish its findings.
+"""Run cubic on a pull request and publish its findings.
 
   review_bot.py run <reviewer> --base main --out result.json
   review_bot.py publish --pr 12 --sha abc --base main --results dir --run-url url
@@ -95,45 +95,26 @@ def json_object(text: str) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
-def parse_coderabbit(reviewer: str, output: Output) -> Result:
-    findings = []
-    status = Status.FAILED
-    note = ""
-    for line in output.stdout.splitlines():
-        event = json_object(line) or {}
-        if event.get("type") == "error" and event.get("errorType") == "rate_limit":
-            wait = (event.get("metadata") or {}).get("waitTime")
-            note = f"Out of included reviews; the next one is in {wait}." if wait else "Out of included reviews."
-            return Result(reviewer, Status.SKIPPED, note=note)
-        if event.get("type") == "finding":
-            title = event.get("title") or "Finding"
-            body = event.get("comment") or event.get("codegenInstructions") or ""
-            findings.append(
-                Finding(
-                    severity=severity(event.get("severity")),
-                    file=event.get("fileName", ""),
-                    line=event.get("startLine"),
-                    title=title,
-                    body=body.removeprefix(f"**{title}**").strip(),
-                )
+def parse_cubic(reviewer: str, output: Output) -> Result:
+    report = json_object(output.stdout) or {}
+    issues = report.get("issues")
+    if not isinstance(issues, list):
+        return Result(reviewer, Status.FAILED)
+    # Exit 1 means findings or an error, and a logged-out run reports `"issues": []` with `error`.
+    completed = not report.get("error") and (output.exit_code == 0 or bool(issues))
+    return Result(
+        reviewer,
+        Status.COMPLETED if completed else Status.FAILED,
+        findings=[
+            Finding(
+                severity=severity(issue.get("priority")),
+                file=issue.get("file", ""),
+                line=issue.get("line"),
+                title=issue.get("title", ""),
+                body=issue.get("description", ""),
             )
-        elif event.get("type") == "complete":
-            if event.get("status") == "review_skipped":
-                status, note = Status.SKIPPED, "CodeRabbit found nothing to review."
-            elif event.get("status") == "review_completed":
-                # CodeRabbit calls a review completed even when it failed or left files out.
-                missed = event.get("unreviewedFileCount") or 0
-                if event.get("outcome") != "failed" and not missed:
-                    status = Status.COMPLETED
-                elif missed:
-                    note = f"CodeRabbit did not review {missed} files."
-    # A late failure keeps the findings that already arrived.
-    return Result(reviewer, status if output.exit_code == 0 else Status.FAILED, findings=findings, note=note)
-
-
-def login_coderabbit() -> None:
-    subprocess.run(
-        ["coderabbit", "auth", "login", "--api-key", os.environ["CODERABBIT_API_KEY"]], check=True
+            for issue in issues
+        ],
     )
 
 
@@ -144,19 +125,19 @@ class Reviewer:
     install: str
     command: Callable[[str], list[str]]
     parse: Callable[[str, Output], Result]
-    authenticate: Callable[[], None] = lambda: None
 
 
 REVIEWERS = {
-    "coderabbit": Reviewer(
-        label="CodeRabbit",
-        secret="CODERABBIT_API_KEY",
-        install="curl -fsSL https://cli.coderabbit.ai/install.sh | sh",
-        command=lambda base: [
-            "coderabbit", "review", "--agent", "--committed", "--deep", "--base", base,
-        ],
-        parse=parse_coderabbit,
-        authenticate=login_coderabbit,
+    "cubic": Reviewer(
+        label="cubic",
+        secret="CUBIC_API_KEY",
+        # The installer would also set up git-ai, which leaves a daemon running.
+        install=(
+            "curl -fsSL https://cubic.dev/install"
+            ' | CUBIC_DISABLE_GIT_AI=true CUBIC_INSTALL_DIR="$HOME/.local/bin" bash'
+        ),
+        command=lambda base: ["cubic", "review", "--base", base, "--json"],
+        parse=parse_cubic,
     ),
 }
 
@@ -217,9 +198,6 @@ def run_review(name: str, base: str) -> Result:
     os.environ["PATH"] += f":{Path.home() / '.local/bin'}"
     if not shutil.which(command[0]):
         install_cli(command[0], reviewer.install)
-    # Without a secret the local CLI session is used, which lets this run on a laptop.
-    if os.environ.get(reviewer.secret):
-        reviewer.authenticate()
     try:
         process = subprocess.run(
             command,

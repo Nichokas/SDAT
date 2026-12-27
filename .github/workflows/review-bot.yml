@@ -116,7 +116,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        reviewer: [coderabbit]
+        reviewer: [cubic]
     steps:
       - name: Check out the bot
         uses: actions/checkout@v4
@@ -167,7 +167,7 @@ jobs:
           BASE: ${{ needs.resolve.outputs.base }}
           REVIEWER: ${{ matrix.reviewer }}
           # Each reviewer process sees only its own credential.
-          CODERABBIT_API_KEY: ${{ matrix.reviewer == 'coderabbit' && secrets.CODERABBIT_API_KEY || '' }}
+          CUBIC_API_KEY: ${{ matrix.reviewer == 'cubic' && secrets.CUBIC_API_KEY || '' }}
         run: python3 ../bot/scripts/review_bot.py run "$REVIEWER" --base "refs/heads/$BASE" --out "../$REVIEWER.json"
       - name: Save the reviewer CLI cache
         # PR runs restore main's cache read-only; /review runs on main and refreshes it when a CLI changes.

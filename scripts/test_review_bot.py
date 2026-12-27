@@ -18,7 +18,7 @@ from review_bot import (
     inline_comments,
     inline_key,
     only_tests,
-    parse_coderabbit,
+    parse_cubic,
     render,
 )
 
@@ -28,40 +28,18 @@ def finding(body="body", severity="minor"):
 
 
 class ParseTests(unittest.TestCase):
-    finding = {"type": "finding", "severity": "major", "fileName": "a.rs", "startLine": 3,
-               "title": "t", "comment": "**t**\n\nd"}
+    def test_cubic_reports_findings_with_a_nonzero_exit(self):
+        issue = {"priority": "P1", "file": "a.rs", "line": 3, "title": "t", "description": "d"}
+        result = parse_cubic("cubic", Output(json.dumps({"issues": [issue]}), "", 1))
+        self.assertIs(result.status, Status.COMPLETED)
+        self.assertEqual(result.findings, [Finding("major", "a.rs", 3, "t", "d")])
 
-    def parse(self, *events, exit_code=0):
-        stdout = "\n".join(["not json", '{"type":"heartbeat"}', *map(json.dumps, events)])
-        return parse_coderabbit("coderabbit", Output(stdout, "", exit_code))
+    def test_cubic_clean_review_is_clean(self):
+        self.assertIs(parse_cubic("cubic", Output('{"issues": []}', "", 0)).status, Status.COMPLETED)
 
-    def test_coderabbit_needs_the_completion_event(self):
-        self.assertIs(self.parse(self.finding).status, Status.FAILED)
-        done = self.parse(self.finding, {"type": "complete", "status": "review_completed"})
-        self.assertIs(done.status, Status.COMPLETED)
-        self.assertEqual(done.findings, [Finding("major", "a.rs", 3, "t", "d")])
-
-    def test_coderabbit_incomplete_review_fails_but_keeps_findings(self):
-        complete = {"type": "complete", "status": "review_completed"}
-        for extra in ({"outcome": "failed"}, {"unreviewedFileCount": 2}):
-            result = self.parse(self.finding, {**complete, **extra})
-            self.assertIs(result.status, Status.FAILED)
-            self.assertEqual(len(result.findings), 1)
-        self.assertIn("2 files", result.note)
-        self.assertIs(self.parse(complete, exit_code=1).status, Status.FAILED)
-
-    def test_coderabbit_without_changes_is_skipped(self):
-        self.assertIs(self.parse({"type": "complete", "status": "review_skipped"}).status, Status.SKIPPED)
-
-    def test_coderabbit_rate_limit_is_skipped(self):
-        event = {"type": "error", "errorType": "rate_limit", "metadata": {"waitTime": "24 minutes"}}
-        result = self.parse(event, exit_code=1)
-        self.assertIs(result.status, Status.SKIPPED)
-        self.assertIn("24 minutes", result.note)
-
-    def test_coderabbit_other_error_still_fails(self):
-        event = {"type": "error", "errorType": "auth", "message": "bad key"}
-        self.assertIs(self.parse(event, exit_code=1).status, Status.FAILED)
+    def test_cubic_error_is_not_a_clean_review(self):
+        for stdout, code in [('{"issues": [], "error": "Not logged in"}', 1), ('{"issues": []}', 1), ("", 0)]:
+            self.assertIs(parse_cubic("cubic", Output(stdout, "", code)).status, Status.FAILED)
 
 
 class RenderTests(unittest.TestCase):
@@ -69,20 +47,20 @@ class RenderTests(unittest.TestCase):
         return render(list(results), "abcdef123", "main", "https://run")
 
     def test_failed_reviewer_is_never_clean(self):
-        comment = self.render(Result("coderabbit", Status.FAILED))
-        self.assertIn("| CodeRabbit | **failed**, no review |", comment)
+        comment = self.render(Result("cubic", Status.FAILED))
+        self.assertIn("| cubic | **failed**, no review |", comment)
 
     def test_skipped_reviewer_says_so(self):
-        comment = self.render(Result("coderabbit", Status.SKIPPED, note="Out of included reviews."))
-        self.assertIn("| CodeRabbit | skipped | Out of included reviews. |", comment)
+        comment = self.render(Result("cubic", Status.SKIPPED, note="Out of included reviews."))
+        self.assertIn("| cubic | skipped | Out of included reviews. |", comment)
 
     def test_mentions_do_not_ping(self):
-        comment = self.render(Result("coderabbit", Status.COMPLETED, [finding("uses @types/node")]))
+        comment = self.render(Result("cubic", Status.COMPLETED, [finding("uses @types/node")]))
         self.assertNotIn("@types", comment)
 
     def test_oversized_review_stays_within_github_limit_and_balanced(self):
         huge = [finding("x" * 30000) for _ in range(5)]
-        comment = self.render(Result("coderabbit", Status.COMPLETED, huge))
+        comment = self.render(Result("cubic", Status.COMPLETED, huge))
         self.assertLess(len(comment), 65536)
         self.assertEqual(comment.count("<details>"), comment.count("</details>"))
         self.assertIn("4 omitted", comment)
@@ -90,7 +68,7 @@ class RenderTests(unittest.TestCase):
 
     def test_most_severe_finding_comes_first(self):
         comment = self.render(
-            Result("coderabbit", Status.COMPLETED, [finding("low one", "info"), finding("high one", "critical")])
+            Result("cubic", Status.COMPLETED, [finding("low one", "info"), finding("high one", "critical")])
         )
         self.assertLess(comment.index("high one"), comment.index("low one"))
 
@@ -130,19 +108,19 @@ class InlineTests(unittest.TestCase):
         other_file = Finding("major", "b.rs", 3, "other file", "b")
         no_line = Finding("major", "a.rs", None, "no line", "b")
         old = Finding("major", "a.rs", 3, "already posted", "b")
-        results = [Result("coderabbit", Status.COMPLETED, [on_diff, off_diff, other_file, no_line, old, on_diff])]
+        results = [Result("cubic", Status.COMPLETED, [on_diff, off_diff, other_file, no_line, old, on_diff])]
 
-        comments = inline_comments(results, {"a.rs": {3}}, {inline_key("coderabbit", old)})
+        comments = inline_comments(results, {"a.rs": {3}}, {inline_key("cubic", old)})
 
         self.assertEqual(len(comments), 1)
         self.assertEqual((comments[0]["path"], comments[0]["line"]), ("a.rs", 3))
-        self.assertIn(f"<!-- review-bot:{inline_key('coderabbit', on_diff)} -->", comments[0]["body"])
+        self.assertIn(f"<!-- review-bot:{inline_key('cubic', on_diff)} -->", comments[0]["body"])
         self.assertNotIn("@someone", comments[0]["body"])
 
 
     def test_same_title_on_two_lines_gets_two_comments(self):
         findings = [Finding("major", "a.rs", 3, "same", "b"), Finding("major", "a.rs", 4, "same", "b")]
-        comments = inline_comments([Result("coderabbit", Status.COMPLETED, findings)], {"a.rs": {3, 4}}, set())
+        comments = inline_comments([Result("cubic", Status.COMPLETED, findings)], {"a.rs": {3, 4}}, set())
         self.assertEqual([c["line"] for c in comments], [3, 4])
 
 
@@ -155,7 +133,7 @@ class PublishTests(unittest.TestCase):
             return json.dumps({"head": {"sha": "newer"}})
 
         with mock.patch.object(review_bot, "gh_api", fake):
-            review_bot.publish(7, "older", "main", [Result("coderabbit", Status.COMPLETED)], "url")
+            review_bot.publish(7, "older", "main", [Result("cubic", Status.COMPLETED)], "url")
         self.assertEqual(calls, [(f"repos/{review_bot.REPO}/pulls/7",)])
 
     def test_fork_review_comments_without_approving(self):
@@ -164,10 +142,10 @@ class PublishTests(unittest.TestCase):
         ), mock.patch.object(review_bot, "upsert_comment") as comment, mock.patch.object(
             review_bot, "changed_files", return_value=[{"filename": "src/a.rs"}]
         ), mock.patch.object(review_bot, "post_inline"), mock.patch.object(review_bot, "update_approval") as approval:
-            review_bot.publish(7, "abc", "main", [Result("coderabbit", Status.COMPLETED)], "url", fork=True)
+            review_bot.publish(7, "abc", "main", [Result("cubic", Status.COMPLETED)], "url", fork=True)
             comment.assert_called_once()
             approval.assert_not_called()
-            review_bot.publish(7, "abc", "main", [Result("coderabbit", Status.COMPLETED)], "url")
+            review_bot.publish(7, "abc", "main", [Result("cubic", Status.COMPLETED)], "url")
             approval.assert_called_once_with(7, "abc", "Every reviewer that ran is clean.")
 
     def test_an_incomplete_file_list_does_not_count_as_only_tests(self):
@@ -179,7 +157,7 @@ class PublishTests(unittest.TestCase):
             ), mock.patch.object(review_bot, "changed_files", return_value=files), mock.patch.object(
                 review_bot, "post_inline"
             ), mock.patch.object(review_bot, "update_approval") as approval:
-                review_bot.publish(7, "abc", "main", [Result("coderabbit", Status.SKIPPED)], "url")
+                review_bot.publish(7, "abc", "main", [Result("cubic", Status.SKIPPED)], "url")
             approval.assert_called_once_with(7, "abc", reason)
 
     def test_publish_command_reaches_publish(self):
@@ -196,8 +174,8 @@ class PublishTests(unittest.TestCase):
 
 
 class ApprovalTests(unittest.TestCase):
-    clean = Result("coderabbit", Status.COMPLETED)
-    skipped = Result("coderabbit", Status.SKIPPED)
+    clean = Result("cubic", Status.COMPLETED)
+    skipped = Result("cubic", Status.SKIPPED)
 
     code = [{"filename": "src/a.rs"}]
     tests = [{"filename": "tests/src/a.rs"}, {"filename": "app/src/test/kotlin/ATest.kt"}]
@@ -206,8 +184,8 @@ class ApprovalTests(unittest.TestCase):
         self.assertTrue(approval_reason([self.clean, self.skipped], self.code))
 
     def test_findings_or_failures_block_approval(self):
-        found = Result("coderabbit", Status.COMPLETED, [finding()])
-        failed = Result("coderabbit", Status.FAILED)
+        found = Result("cubic", Status.COMPLETED, [finding()])
+        failed = Result("cubic", Status.FAILED)
         for files in (self.code, self.tests):
             self.assertIsNone(approval_reason([self.clean, self.skipped, found], files))
             self.assertIsNone(approval_reason([self.clean, self.skipped, failed], files))
@@ -287,12 +265,12 @@ class GateTests(unittest.TestCase):
             return review_bot.gate(7, "abc", keep_waiting)
 
     def test_findings_or_failures_block_and_skips_do_not(self):
-        self.assertTrue(review_bot.builds_may_run([Result("coderabbit", Status.SKIPPED)]))
-        self.assertFalse(review_bot.builds_may_run([Result("coderabbit", Status.COMPLETED, [finding()])]))
-        self.assertFalse(review_bot.builds_may_run([Result("coderabbit", Status.FAILED)]))
+        self.assertTrue(review_bot.builds_may_run([Result("cubic", Status.SKIPPED)]))
+        self.assertFalse(review_bot.builds_may_run([Result("cubic", Status.COMPLETED, [finding()])]))
+        self.assertFalse(review_bot.builds_may_run([Result("cubic", Status.FAILED)]))
 
     def test_comment_carries_the_verdict_for_its_sha(self):
-        comment = render([Result("coderabbit", Status.COMPLETED, [finding()])], "abc", "main", "url")
+        comment = render([Result("cubic", Status.COMPLETED, [finding()])], "abc", "main", "url")
         self.assertIn("<!-- review-bot-verdict:abc:block -->", comment)
 
     def test_waits_for_the_verdict_on_its_own_sha(self):
@@ -452,40 +430,17 @@ class InstallCliTests(unittest.TestCase):
 class RunReviewTests(unittest.TestCase):
     def test_timeout_returns_failed_result(self):
         timeout = subprocess.TimeoutExpired(
-            cmd=["coderabbit"],
+            cmd=["cubic"],
             timeout=review_bot.REVIEW_TIMEOUT_SECONDS,
             output=b"partial stdout",
             stderr=b"partial stderr",
         )
         with mock.patch.dict(os.environ, {"PATH": ""}, clear=True), \
-                mock.patch("shutil.which", return_value="/usr/bin/coderabbit"), \
+                mock.patch("shutil.which", return_value="/usr/bin/cubic"), \
                 mock.patch("subprocess.run", side_effect=timeout) as run:
-            result = review_bot.run_review("coderabbit", "main")
-        self.assertEqual(result, Result("coderabbit", Status.FAILED, note="Timed out."))
+            result = review_bot.run_review("cubic", "main")
+        self.assertEqual(result, Result("cubic", Status.FAILED, note="Timed out."))
         self.assertEqual(run.call_args.kwargs["timeout"], review_bot.REVIEW_TIMEOUT_SECONDS)
-
-    def test_timeout_preserves_emitted_findings(self):
-        event = {"type": "finding", "severity": "minor", "fileName": "a.rs", "startLine": 3,
-                 "title": "Bad thing", "comment": "More detail."}
-        timeout = subprocess.TimeoutExpired(
-            cmd=["coderabbit"],
-            timeout=review_bot.REVIEW_TIMEOUT_SECONDS,
-            output=f'{json.dumps(event)}\n{{"type": "find'.encode(),
-            stderr=None,
-        )
-        with mock.patch.dict(os.environ, {"PATH": ""}, clear=True), \
-                mock.patch("shutil.which", return_value="/usr/bin/coderabbit"), \
-                mock.patch("subprocess.run", side_effect=timeout):
-            result = review_bot.run_review("coderabbit", "main")
-        self.assertEqual(
-            result,
-            Result(
-                "coderabbit",
-                Status.FAILED,
-                findings=[Finding("minor", "a.rs", 3, "Bad thing", "More detail.")],
-                note="Timed out.",
-            ),
-        )
 
 
 if __name__ == "__main__":
