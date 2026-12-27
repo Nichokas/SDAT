@@ -1,10 +1,7 @@
-import base64
 import dataclasses
-import io
 import json
 import os
 import subprocess
-import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -21,7 +18,7 @@ from review_bot import (
     inline_comments,
     inline_key,
     only_tests,
-    parse_macroscope,
+    parse_cubic,
     render,
 )
 
@@ -31,35 +28,18 @@ def finding(body="body", severity="minor"):
 
 
 class ParseTests(unittest.TestCase):
-    def test_macroscope_failure_keeps_findings(self):
-        event = {"path": "a.rs", "line": 3, "severity": "medium", "body": "Bad thing. More detail."}
-        stderr = "\n".join(
-            ["review_session_id=x", "issue_event={broken", f"issue_event={json.dumps(event)}",
-             "issue_status=failed"]
-        )
-        result = parse_macroscope("macroscope", Output("", stderr, 1))
-        self.assertIs(result.status, Status.FAILED)
-        self.assertEqual(result.findings, [Finding("minor", "a.rs", 3, "Bad thing", "More detail.")])
-
-    def test_macroscope_nonzero_exit_overrides_completed_status(self):
-        self.assertIs(parse_macroscope("macroscope", Output("", "issue_status=completed", 1)).status, Status.FAILED)
-
-    def test_macroscope_skips_when_every_file_is_ignored(self):
-        stdout = '{"error": "nothing to review", "error_code": "all_files_ignored"}'
-        for exit_code in (0, 1):
-            result = parse_macroscope("macroscope", Output(stdout, "review_session_id=x", exit_code))
-            self.assertIs(result.status, Status.SKIPPED)
-
-    def test_macroscope_skips_a_diff_without_supported_files(self):
-        stdout = '{"error": "no objects found - check if there are any changes to supported files"}'
-        result = parse_macroscope("macroscope", Output(stdout, "review_session_id=x", 1))
-        self.assertIs(result.status, Status.SKIPPED)
-
-    def test_macroscope_flags_partial_coverage(self):
-        stderr = 'review_coverage={"status":"partial"}\nissue_status=completed'
-        result = parse_macroscope("macroscope", Output("", stderr, 0))
+    def test_cubic_reports_findings_with_a_nonzero_exit(self):
+        issue = {"priority": "P1", "file": "a.rs", "line": 3, "title": "t", "description": "d"}
+        result = parse_cubic("cubic", Output(json.dumps({"issues": [issue]}), "", 1))
         self.assertIs(result.status, Status.COMPLETED)
-        self.assertIn("did not check", result.note)
+        self.assertEqual(result.findings, [Finding("major", "a.rs", 3, "t", "d")])
+
+    def test_cubic_clean_review_is_clean(self):
+        self.assertIs(parse_cubic("cubic", Output('{"issues": []}', "", 0)).status, Status.COMPLETED)
+
+    def test_cubic_error_is_not_a_clean_review(self):
+        for stdout, code in [('{"issues": [], "error": "Not logged in"}', 1), ('{"issues": []}', 1), ("", 0)]:
+            self.assertIs(parse_cubic("cubic", Output(stdout, "", code)).status, Status.FAILED)
 
 
 class RenderTests(unittest.TestCase):
@@ -67,20 +47,20 @@ class RenderTests(unittest.TestCase):
         return render(list(results), "abcdef123", "main", "https://run")
 
     def test_failed_reviewer_is_never_clean(self):
-        comment = self.render(Result("macroscope", Status.FAILED))
-        self.assertIn("| Macroscope | **failed**, no review |", comment)
+        comment = self.render(Result("cubic", Status.FAILED))
+        self.assertIn("| cubic | **failed**, no review |", comment)
 
     def test_skipped_reviewer_says_so(self):
-        comment = self.render(Result("macroscope", Status.SKIPPED, note="Out of included reviews."))
-        self.assertIn("| Macroscope | skipped | Out of included reviews. |", comment)
+        comment = self.render(Result("cubic", Status.SKIPPED, note="Out of included reviews."))
+        self.assertIn("| cubic | skipped | Out of included reviews. |", comment)
 
     def test_mentions_do_not_ping(self):
-        comment = self.render(Result("macroscope", Status.COMPLETED, [finding("uses @types/node")]))
+        comment = self.render(Result("cubic", Status.COMPLETED, [finding("uses @types/node")]))
         self.assertNotIn("@types", comment)
 
     def test_oversized_review_stays_within_github_limit_and_balanced(self):
         huge = [finding("x" * 30000) for _ in range(5)]
-        comment = self.render(Result("macroscope", Status.COMPLETED, huge))
+        comment = self.render(Result("cubic", Status.COMPLETED, huge))
         self.assertLess(len(comment), 65536)
         self.assertEqual(comment.count("<details>"), comment.count("</details>"))
         self.assertIn("4 omitted", comment)
@@ -88,7 +68,7 @@ class RenderTests(unittest.TestCase):
 
     def test_most_severe_finding_comes_first(self):
         comment = self.render(
-            Result("macroscope", Status.COMPLETED, [finding("low one", "info"), finding("high one", "critical")])
+            Result("cubic", Status.COMPLETED, [finding("low one", "info"), finding("high one", "critical")])
         )
         self.assertLess(comment.index("high one"), comment.index("low one"))
 
@@ -128,19 +108,19 @@ class InlineTests(unittest.TestCase):
         other_file = Finding("major", "b.rs", 3, "other file", "b")
         no_line = Finding("major", "a.rs", None, "no line", "b")
         old = Finding("major", "a.rs", 3, "already posted", "b")
-        results = [Result("macroscope", Status.COMPLETED, [on_diff, off_diff, other_file, no_line, old, on_diff])]
+        results = [Result("cubic", Status.COMPLETED, [on_diff, off_diff, other_file, no_line, old, on_diff])]
 
-        comments = inline_comments(results, {"a.rs": {3}}, {inline_key("macroscope", old)})
+        comments = inline_comments(results, {"a.rs": {3}}, {inline_key("cubic", old)})
 
         self.assertEqual(len(comments), 1)
         self.assertEqual((comments[0]["path"], comments[0]["line"]), ("a.rs", 3))
-        self.assertIn(f"<!-- review-bot:{inline_key('macroscope', on_diff)} -->", comments[0]["body"])
+        self.assertIn(f"<!-- review-bot:{inline_key('cubic', on_diff)} -->", comments[0]["body"])
         self.assertNotIn("@someone", comments[0]["body"])
 
 
     def test_same_title_on_two_lines_gets_two_comments(self):
         findings = [Finding("major", "a.rs", 3, "same", "b"), Finding("major", "a.rs", 4, "same", "b")]
-        comments = inline_comments([Result("macroscope", Status.COMPLETED, findings)], {"a.rs": {3, 4}}, set())
+        comments = inline_comments([Result("cubic", Status.COMPLETED, findings)], {"a.rs": {3, 4}}, set())
         self.assertEqual([c["line"] for c in comments], [3, 4])
 
 
@@ -153,7 +133,7 @@ class PublishTests(unittest.TestCase):
             return json.dumps({"head": {"sha": "newer"}})
 
         with mock.patch.object(review_bot, "gh_api", fake):
-            review_bot.publish(7, "older", "main", [Result("macroscope", Status.COMPLETED)], "url")
+            review_bot.publish(7, "older", "main", [Result("cubic", Status.COMPLETED)], "url")
         self.assertEqual(calls, [(f"repos/{review_bot.REPO}/pulls/7",)])
 
     def test_fork_review_comments_without_approving(self):
@@ -162,10 +142,10 @@ class PublishTests(unittest.TestCase):
         ), mock.patch.object(review_bot, "upsert_comment") as comment, mock.patch.object(
             review_bot, "changed_files", return_value=[{"filename": "src/a.rs"}]
         ), mock.patch.object(review_bot, "post_inline"), mock.patch.object(review_bot, "update_approval") as approval:
-            review_bot.publish(7, "abc", "main", [Result("macroscope", Status.COMPLETED)], "url", fork=True)
+            review_bot.publish(7, "abc", "main", [Result("cubic", Status.COMPLETED)], "url", fork=True)
             comment.assert_called_once()
             approval.assert_not_called()
-            review_bot.publish(7, "abc", "main", [Result("macroscope", Status.COMPLETED)], "url")
+            review_bot.publish(7, "abc", "main", [Result("cubic", Status.COMPLETED)], "url")
             approval.assert_called_once_with(7, "abc", "Every reviewer that ran is clean.")
 
     def test_an_incomplete_file_list_does_not_count_as_only_tests(self):
@@ -177,7 +157,7 @@ class PublishTests(unittest.TestCase):
             ), mock.patch.object(review_bot, "changed_files", return_value=files), mock.patch.object(
                 review_bot, "post_inline"
             ), mock.patch.object(review_bot, "update_approval") as approval:
-                review_bot.publish(7, "abc", "main", [Result("macroscope", Status.SKIPPED)], "url")
+                review_bot.publish(7, "abc", "main", [Result("cubic", Status.SKIPPED)], "url")
             approval.assert_called_once_with(7, "abc", reason)
 
     def test_publish_command_reaches_publish(self):
@@ -194,8 +174,8 @@ class PublishTests(unittest.TestCase):
 
 
 class ApprovalTests(unittest.TestCase):
-    clean = Result("macroscope", Status.COMPLETED)
-    skipped = Result("macroscope", Status.SKIPPED)
+    clean = Result("cubic", Status.COMPLETED)
+    skipped = Result("cubic", Status.SKIPPED)
 
     code = [{"filename": "src/a.rs"}]
     tests = [{"filename": "tests/src/a.rs"}, {"filename": "app/src/test/kotlin/ATest.kt"}]
@@ -204,8 +184,8 @@ class ApprovalTests(unittest.TestCase):
         self.assertTrue(approval_reason([self.clean, self.skipped], self.code))
 
     def test_findings_or_failures_block_approval(self):
-        found = Result("macroscope", Status.COMPLETED, [finding()])
-        failed = Result("macroscope", Status.FAILED)
+        found = Result("cubic", Status.COMPLETED, [finding()])
+        failed = Result("cubic", Status.FAILED)
         for files in (self.code, self.tests):
             self.assertIsNone(approval_reason([self.clean, self.skipped, found], files))
             self.assertIsNone(approval_reason([self.clean, self.skipped, failed], files))
@@ -285,12 +265,12 @@ class GateTests(unittest.TestCase):
             return review_bot.gate(7, "abc", keep_waiting)
 
     def test_findings_or_failures_block_and_skips_do_not(self):
-        self.assertTrue(review_bot.builds_may_run([Result("macroscope", Status.SKIPPED)]))
-        self.assertFalse(review_bot.builds_may_run([Result("macroscope", Status.COMPLETED, [finding()])]))
-        self.assertFalse(review_bot.builds_may_run([Result("macroscope", Status.FAILED)]))
+        self.assertTrue(review_bot.builds_may_run([Result("cubic", Status.SKIPPED)]))
+        self.assertFalse(review_bot.builds_may_run([Result("cubic", Status.COMPLETED, [finding()])]))
+        self.assertFalse(review_bot.builds_may_run([Result("cubic", Status.FAILED)]))
 
     def test_comment_carries_the_verdict_for_its_sha(self):
-        comment = render([Result("macroscope", Status.COMPLETED, [finding()])], "abc", "main", "url")
+        comment = render([Result("cubic", Status.COMPLETED, [finding()])], "abc", "main", "url")
         self.assertIn("<!-- review-bot-verdict:abc:block -->", comment)
 
     def test_waits_for_the_verdict_on_its_own_sha(self):
@@ -355,27 +335,6 @@ class GateTests(unittest.TestCase):
 
     def test_blocked_head_reruns_nothing(self):
         self.assertEqual(self.rerun("block", [], {}), [])
-
-
-class MacroscopeRestoreTests(unittest.TestCase):
-    def test_credentials_directory_keeps_owner_only_mode(self):
-        with tempfile.TemporaryDirectory() as login, tempfile.TemporaryDirectory() as home:
-            credentials = Path(login) / "credentials"
-            credentials.mkdir(mode=0o700)
-            (credentials / "session").write_text("token")
-            (Path(login) / "config.yaml").write_text("workspace: x")
-            archive = io.BytesIO()
-            with tarfile.open(fileobj=archive, mode="w:gz") as tar:
-                for name in ("credentials", "config.yaml"):
-                    tar.add(Path(login) / name, arcname=name)
-            auth = base64.b64encode(archive.getvalue()).decode()
-
-            with mock.patch.dict(os.environ, {"HOME": home, "MACROSCOPE_AUTH": auth}):
-                review_bot.restore_macroscope()
-
-            restored = Path(home) / ".macroscope" / "credentials"
-            self.assertEqual(restored.stat().st_mode & 0o777, 0o700)
-            self.assertEqual((restored / "session").read_text(), "token")
 
 
 class InstallTests(unittest.TestCase):
@@ -471,40 +430,17 @@ class InstallCliTests(unittest.TestCase):
 class RunReviewTests(unittest.TestCase):
     def test_timeout_returns_failed_result(self):
         timeout = subprocess.TimeoutExpired(
-            cmd=["macroscope"],
+            cmd=["cubic"],
             timeout=review_bot.REVIEW_TIMEOUT_SECONDS,
             output=b"partial stdout",
             stderr=b"partial stderr",
         )
         with mock.patch.dict(os.environ, {"PATH": ""}, clear=True), \
-                mock.patch("shutil.which", return_value="/usr/bin/macroscope"), \
+                mock.patch("shutil.which", return_value="/usr/bin/cubic"), \
                 mock.patch("subprocess.run", side_effect=timeout) as run:
-            result = review_bot.run_review("macroscope", "main")
-        self.assertEqual(result, Result("macroscope", Status.FAILED, note="Timed out."))
+            result = review_bot.run_review("cubic", "main")
+        self.assertEqual(result, Result("cubic", Status.FAILED, note="Timed out."))
         self.assertEqual(run.call_args.kwargs["timeout"], review_bot.REVIEW_TIMEOUT_SECONDS)
-
-    def test_macroscope_timeout_preserves_emitted_findings(self):
-        event = {"path": "a.rs", "line": 3, "severity": "medium", "body": "Bad thing. More detail."}
-        stderr = f"review_session_id=x\nissue_event={json.dumps(event)}\nissue_event={{truncated".encode()
-        timeout = subprocess.TimeoutExpired(
-            cmd=["macroscope"],
-            timeout=review_bot.REVIEW_TIMEOUT_SECONDS,
-            output=None,
-            stderr=stderr,
-        )
-        with mock.patch.dict(os.environ, {"PATH": ""}, clear=True), \
-                mock.patch("shutil.which", return_value="/usr/bin/macroscope"), \
-                mock.patch("subprocess.run", side_effect=timeout):
-            result = review_bot.run_review("macroscope", "main")
-        self.assertEqual(
-            result,
-            Result(
-                "macroscope",
-                Status.FAILED,
-                findings=[Finding("minor", "a.rs", 3, "Bad thing", "More detail.")],
-                note="Timed out.",
-            ),
-        )
 
 
 if __name__ == "__main__":

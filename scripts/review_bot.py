@@ -1,28 +1,23 @@
 #!/usr/bin/env python3
-"""Run Macroscope on a pull request and publish its findings.
+"""Run cubic on a pull request and publish its findings.
 
   review_bot.py run <reviewer> --base main --out result.json
   review_bot.py publish --pr 12 --sha abc --base main --results dir --run-url url
   review_bot.py gate --pr 12 --sha abc
   review_bot.py rerun-builds --pr 12
-  review_bot.py set-account <reviewer>
 """
 
 from __future__ import annotations
 
 import argparse
-import base64
 import dataclasses
 import hashlib
-import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
-import tarfile
-import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -100,53 +95,27 @@ def json_object(text: str) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
-def parse_macroscope(reviewer: str, output: Output) -> Result:
-    error = json_object(output.stdout) or {}
-    # Macroscope calls this a successful, empty review, but some versions exit with an error.
-    if error.get("error_code") == "all_files_ignored":
-        return Result(reviewer, Status.SKIPPED, note="Every changed file is ignored by Macroscope.")
-    # A diff of only images or binaries has nothing Macroscope reads, and the CLI reports it as an error.
-    if str(error.get("error", "")).startswith("no objects found"):
-        return Result(reviewer, Status.SKIPPED, note="No changed file is one Macroscope reviews.")
-    findings = []
-    status = ""
-    note = ""
-    for line in output.stderr.splitlines():
-        key, _, value = line.partition("=")
-        if key == "issue_event" and (event := json_object(value)):
-            # Macroscope events have no title, so the first sentence takes that place.
-            title, _, body = event.get("body", "").partition(". ")
-            findings.append(
-                Finding(
-                    severity=severity(event.get("severity")),
-                    file=event.get("path", ""),
-                    line=event.get("line"),
-                    title=title,
-                    body=body,
-                )
-            )
-        elif key == "issue_status":
-            status = value
-        elif key == "review_coverage" and (json_object(value) or {}).get("status") != "complete":
-            note = "Macroscope did not check all changed code."
-    # A late failure keeps the findings that already arrived, as the CLI contract says.
+def parse_cubic(reviewer: str, output: Output) -> Result:
+    report = json_object(output.stdout) or {}
+    issues = report.get("issues")
+    if not isinstance(issues, list):
+        return Result(reviewer, Status.FAILED)
+    # Exit 1 means findings or an error, and a logged-out run reports `"issues": []` with `error`.
+    completed = not report.get("error") and (output.exit_code == 0 or bool(issues))
     return Result(
         reviewer,
-        Status.COMPLETED if status == "completed" and output.exit_code == 0 else Status.FAILED,
-        findings=findings,
-        note=note,
+        Status.COMPLETED if completed else Status.FAILED,
+        findings=[
+            Finding(
+                severity=severity(issue.get("priority")),
+                file=issue.get("file", ""),
+                line=issue.get("line"),
+                title=issue.get("title", ""),
+                body=issue.get("description", ""),
+            )
+            for issue in issues
+        ],
     )
-
-
-def restore_macroscope() -> None:
-    os.environ["MACROSCOPE_CREDENTIAL_STORE"] = "file"
-    target = Path.home() / ".macroscope"
-    target.mkdir(mode=0o700, exist_ok=True)
-    archive = base64.b64decode(os.environ["MACROSCOPE_AUTH"])
-    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-        # The "data" filter drops directory modes, and Macroscope refuses a credentials
-        # directory that is not 0700. The archive is our own secret, so "tar" is safe.
-        tar.extractall(target, filter="tar")
 
 
 @dataclass(frozen=True)
@@ -156,23 +125,19 @@ class Reviewer:
     install: str
     command: Callable[[str], list[str]]
     parse: Callable[[str, Output], Result]
-    authenticate: Callable[[], None] = lambda: None
 
 
 REVIEWERS = {
-    "macroscope": Reviewer(
-        label="Macroscope",
-        secret="MACROSCOPE_AUTH",
+    "cubic": Reviewer(
+        label="cubic",
+        secret="CUBIC_API_KEY",
+        # The installer would also set up git-ai, which leaves a daemon running.
         install=(
-            "curl -fsSL https://raw.githubusercontent.com/prassoai/macroscope-local/main/install.sh"
-            " | bash -s -- --yes --no-wizard"
+            "curl -fsSL https://cubic.dev/install"
+            ' | CUBIC_DISABLE_GIT_AI=true CUBIC_INSTALL_DIR="$HOME/.local/bin" bash'
         ),
-        command=lambda base: [
-            "macroscope", "codereview", "--raw", "--auto-update", "--mode", "precise",
-            "--base", base,
-        ],
-        parse=parse_macroscope,
-        authenticate=restore_macroscope,
+        command=lambda base: ["cubic", "review", "--base", base, "--json"],
+        parse=parse_cubic,
     ),
 }
 
@@ -233,9 +198,6 @@ def run_review(name: str, base: str) -> Result:
     os.environ["PATH"] += f":{Path.home() / '.local/bin'}"
     if not shutil.which(command[0]):
         install_cli(command[0], reviewer.install)
-    # Without a secret the local CLI session is used, which lets this run on a laptop.
-    if os.environ.get(reviewer.secret):
-        reviewer.authenticate()
     try:
         process = subprocess.run(
             command,
@@ -540,28 +502,6 @@ def publish(
         update_approval(pr, sha, approval_reason(results, files if complete else []))
 
 
-def set_account(name: str) -> None:
-    subprocess.run(
-        ["gh", "secret", "set", REVIEWERS[name].secret, "-R", REPO],
-        input=macroscope_login(),
-        text=True,
-        check=True,
-    )
-
-
-def macroscope_login() -> str:
-    # A throwaway HOME keeps the bot's account apart from the session on this machine.
-    with tempfile.TemporaryDirectory() as home:
-        env = {**os.environ, "HOME": home, "MACROSCOPE_CREDENTIAL_STORE": "file"}
-        subprocess.run(["macroscope", "setup"], env=env, check=True)
-        state = Path(home) / ".macroscope"
-        archive = io.BytesIO()
-        with tarfile.open(fileobj=archive, mode="w:gz") as tar:
-            for file in ("credentials", "config.yaml"):
-                tar.add(state / file, arcname=file)
-    return base64.b64encode(archive.getvalue()).decode()
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -587,9 +527,6 @@ def main() -> None:
     rerun_cmd = commands.add_parser("rerun-builds")
     rerun_cmd.add_argument("--pr", type=int, required=True)
 
-    account_cmd = commands.add_parser("set-account")
-    account_cmd.add_argument("reviewer", choices=REVIEWERS)
-
     args = parser.parse_args()
     if args.command == "run":
         result = run_review(args.reviewer, args.base)
@@ -602,10 +539,8 @@ def main() -> None:
                 "The reviewers did not pass this commit. Fix the findings and push, "
                 "or answer them and comment /review: a clean run starts the builds."
             )
-    elif args.command == "rerun-builds":
-        rerun_builds(args.pr)
     else:
-        set_account(args.reviewer)
+        rerun_builds(args.pr)
 
 
 if __name__ == "__main__":
