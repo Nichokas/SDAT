@@ -74,7 +74,7 @@ Notes for coding agents working on SDAT, a TIDAL player for Fedora (GTK), iPhone
 
 ## Pull requests
 
-- The review bot runs on non-draft PRs and on every push to them; each run spends reviewer quota, so push finished batches. Comment `/review` to rerun it without a push. Fix the findings. It approves when every reviewer that ran is clean, or when they had nothing to review and every changed file is in a `test` or `tests` directory, and withdraws that approval on a later run that is not.
+- The review bot runs on non-draft PRs and on every push to them; each run spends reviewer quota, so push finished batches. Comment `/review` to rerun it without a push. Fix the findings. For a false one, write the reason on its thread and resolve it: when every finding of the last review was answered and every thread of the bot is resolved, `/review` approves without a new review. It also approves when every reviewer that ran is clean, or when they had nothing to review and every changed file is in a `test` or `tests` directory, and withdraws that approval on a later run that is not.
 - A fork PR gets no review until someone with write access reads it and comments `/review <sha>` with the full commit SHA they read; the bot reviews only if that commit is still the head, and only comments: a person approves fork PRs. To review before pushing, run `cubic review --base main`.
 - The bot reads the `CUBIC_API_KEY` secret of each repository that calls it. The key is personal, and regenerating it in cubic stops the bot until every repository has the new one. Change it with `gh secret set CUBIC_API_KEY`.
 - Squash-merge when reviewers are clean, CI is green and review threads are resolved.

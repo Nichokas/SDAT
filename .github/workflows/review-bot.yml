@@ -102,8 +102,34 @@ jobs:
             echo "fork=$fork"
           } >> "$GITHUB_OUTPUT"
 
-  review:
+  # GitHub starts no workflow when a thread is resolved, so /review also checks for that.
+  settle:
     needs: resolve
+    if: github.event_name == 'issue_comment' && needs.resolve.outputs.fork != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    outputs:
+      settled: ${{ steps.settle.outputs.settled }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Nichokas/SDAT
+          ref: ${{ github.repository == 'Nichokas/SDAT' && github.sha || 'main' }}
+          persist-credentials: false
+      - name: Approve if every finding was answered and resolved
+        id: settle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ needs.resolve.outputs.pr }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+        run: python3 scripts/review_bot.py settle --pr "$PR" --sha "$SHA"
+
+  review:
+    needs: [resolve, settle]
+    # A push skips settle, and a settle that failed must not prevent the review.
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.settle.outputs.settled != 'true' }}
     runs-on: ubuntu-latest
     # Reviews of large pull requests can take about 20 minutes.
     timeout-minutes: 45
@@ -194,7 +220,7 @@ jobs:
       group: review-bot-publish-${{ needs.resolve.outputs.pr }}
       cancel-in-progress: false
     # A failed reviewer must still appear in the comment instead of hiding the others.
-    if: always() && needs.resolve.result == 'success' && needs.review.result != 'cancelled'
+    if: always() && needs.resolve.result == 'success' && !contains(fromJSON('["cancelled", "skipped"]'), needs.review.result)
     runs-on: ubuntu-latest
     permissions:
       contents: read
