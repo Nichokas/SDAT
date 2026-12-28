@@ -3,6 +3,7 @@
 
   review_bot.py run <reviewer> --base main --out result.json
   review_bot.py publish --pr 12 --sha abc --base main --results dir --run-url url
+  review_bot.py settle --pr 12 --sha abc
   review_bot.py gate --pr 12 --sha abc
   review_bot.py rerun-builds --pr 12
 """
@@ -29,6 +30,8 @@ REPO = os.environ.get("GITHUB_REPOSITORY", "Nichokas/SDAT")
 MARKER = "<!-- review-bot -->"
 # Build workflows wait for this line in the comment before they start.
 VERDICT = re.compile(r"<!-- review-bot-verdict:([0-9a-f]+):(pass|block) -->")
+# The inline_key of each finding, empty when a reviewer failed. `settle` looks for their threads.
+FINDINGS = re.compile(r"<!-- review-bot-findings:([0-9a-f ]*) -->")
 GATE_JOB = "Review gate"
 GATE_POLL_SECONDS = 30
 # Step timeouts conclude as failure; timed_out is kept in case GitHub reports it.
@@ -272,10 +275,13 @@ def render(results: list[Result], sha: str, base: str, run_url: str) -> str:
             sections.append(f"<details><summary>{label} ({count})</summary>\n\n{findings}\n</details>")
 
     verdict = "pass" if builds_may_run(results) else "block"
+    failed = any(result.status is Status.FAILED for result in results)
+    keys = [] if failed else [inline_key(r.reviewer, f) for r in results for f in r.findings]
     return "\n\n".join(
         [
             MARKER,
             f"<!-- review-bot-verdict:{sha}:{verdict} -->",
+            f"<!-- review-bot-findings:{' '.join(keys)} -->",
             f"### Review bot: `{sha[:7]}` against `{base}`",
             "\n".join(["| Reviewer | Result | Note |", "| --- | --- | --- |", *rows]),
             *sections,
@@ -461,6 +467,86 @@ def rerun_builds(pr: int) -> None:
             gh_api("-X", "POST", f"repos/{REPO}/actions/runs/{run['id']}/rerun-failed-jobs")
 
 
+THREADS_QUERY = """
+query($owner: String!, $name: String!, $pr: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $pr) {
+      reviewThreads(first: 100, after: $endCursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          isResolved
+          comments(first: 100) { nodes { body author { __typename login } } }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+def review_threads(pr: int) -> list[dict]:
+    owner, name = REPO.split("/")
+    pages = json.loads(
+        gh_api(
+            "graphql", "--paginate", "--slurp", "-f", f"query={THREADS_QUERY}",
+            "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"pr={pr}",
+        )
+    )
+    return [
+        thread
+        for page in pages
+        for thread in page["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]
+    ]
+
+
+def can_write(login: str) -> bool:
+    # author_association does not tell this: it also marks read-only collaborators and members.
+    access = json.loads(gh_api(f"repos/{REPO}/collaborators/{login}/permission"))
+    return access["permission"] in {"admin", "write"}
+
+
+def all_settled(keys: set[str], threads: list[dict]) -> bool:
+    """True if every thread of the bot is resolved and someone with write access answered each key."""
+    answers = {}
+    for thread in threads:
+        first, *replies = thread["comments"]["nodes"]
+        author = first["author"] or {}
+        # GraphQL names the bot without the "[bot]" that REST adds.
+        if (author.get("__typename"), author.get("login")) != ("Bot", "github-actions"):
+            continue
+        if not (match := re.search(r"<!-- review-bot:(\w+) -->", first["body"])):
+            continue
+        if not thread["isResolved"]:
+            return False
+        people = [r["author"]["login"] for r in replies if (r["author"] or {}).get("__typename") == "User"]
+        answers.setdefault(match.group(1), set()).update(people)
+    # A finding outside the diff has no thread to answer, so only another review can clear it.
+    if not keys or not all(answers.get(key) for key in keys):
+        return False
+    writers = {login for login in set().union(*(answers[key] for key in keys)) if can_write(login)}
+    return all(answers[key] & writers for key in keys)
+
+
+def settle(pr: int, sha: str) -> bool:
+    """Approve a reviewed head whose findings were all answered and resolved, without a new review."""
+    comment = find_comment(pr)
+    match = VERDICT.search(comment["body"]) if comment else None
+    findings = FINDINGS.search(comment["body"]) if comment else None
+    if not match or match.groups() != (sha, "block") or not findings:
+        return False
+    if not all_settled(set(findings.group(1).split()), review_threads(pr)):
+        return False
+    # A push while the threads were read makes this approval worthless.
+    if json.loads(gh_api(f"repos/{REPO}/pulls/{pr}"))["head"]["sha"] != sha:
+        return False
+    reason = "Every finding was answered and resolved."
+    body = comment["body"].replace(match.group(0), f"<!-- review-bot-verdict:{sha}:pass -->", 1)
+    # The comment comes last: until it says "pass", another /review can repeat both steps.
+    update_approval(pr, sha, reason)
+    upsert_comment(pr, f"{body}\n\n{reason}")
+    return True
+
+
 def update_approval(pr: int, sha: str, reason: str | None) -> None:
     pages = json.loads(gh_api("--paginate", "--slurp", f"repos/{REPO}/pulls/{pr}/reviews?per_page=100"))
     approvals = [
@@ -519,6 +605,10 @@ def main() -> None:
     publish_cmd.add_argument("--run-url", required=True)
     publish_cmd.add_argument("--fork", action="store_true")
 
+    settle_cmd = commands.add_parser("settle")
+    settle_cmd.add_argument("--pr", type=int, required=True)
+    settle_cmd.add_argument("--sha", required=True)
+
     gate_cmd = commands.add_parser("gate")
     gate_cmd.add_argument("--pr", type=int, required=True)
     gate_cmd.add_argument("--sha", required=True)
@@ -533,11 +623,17 @@ def main() -> None:
         args.out.write_text(json.dumps(dataclasses.asdict(result)))
     elif args.command == "publish":
         publish(args.pr, args.sha, args.base, load_results(args.results), args.run_url, args.fork)
+    elif args.command == "settle":
+        settled = settle(args.pr, args.sha)
+        print("Approved without a new review." if settled else "A new review is needed.")
+        if settled and (output := os.environ.get("GITHUB_OUTPUT")):
+            with open(output, "a") as handle:
+                handle.write("settled=true\n")
     elif args.command == "gate":
         if not gate(args.pr, args.sha, args.keep_waiting):
             sys.exit(
                 "The reviewers did not pass this commit. Fix the findings and push, "
-                "or answer them and comment /review: a clean run starts the builds."
+                "or answer and resolve their threads and comment /review: a pass starts the builds."
             )
     else:
         rerun_builds(args.pr)
