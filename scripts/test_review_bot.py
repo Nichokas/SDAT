@@ -251,16 +251,15 @@ class SettleTests(unittest.TestCase):
     found = Result("cubic", Status.COMPLETED, [finding()])
     key = inline_key("cubic", finding())
 
-    def thread(self, key=None, resolved=True, association="OWNER", replier="User", login="github-actions"):
-        def comment(body, association, typename, login):
-            return {"body": body, "authorAssociation": association,
-                    "author": {"__typename": typename, "login": login}}
+    def thread(self, key=None, resolved=True, replier="writer", kind="User", login="github-actions"):
+        def comment(body, typename, login):
+            return {"body": body, "author": {"__typename": typename, "login": login}}
 
-        first = comment(f"text\n<!-- review-bot:{key or self.key} -->", "NONE", "Bot", login)
-        replies = [comment("False, because...", association, replier, "someone")] if association else []
+        first = comment(f"text\n<!-- review-bot:{key or self.key} -->", "Bot", login)
+        replies = [comment("False, because...", kind, replier)] if replier else []
         return {"isResolved": resolved, "comments": {"nodes": [first, *replies]}}
 
-    def settle(self, threads, results=None, sha="abc"):
+    def settle(self, threads, results=None, sha="abc", head="abc"):
         comment = {"id": 42, "user": {"login": review_bot.BOT_LOGIN},
                    "body": render(results or [self.found], sha, "main", "url")}
         page = {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": threads}}}}}
@@ -272,6 +271,10 @@ class SettleTests(unittest.TestCase):
                 return ""
             if args[0] == "graphql":
                 return json.dumps([page])
+            if args[0].endswith("/permission"):
+                return json.dumps({"permission": "write" if "/writer/" in args[0] else "read"})
+            if args[0].endswith("/pulls/7"):
+                return json.dumps({"head": {"sha": head}})
             return json.dumps([[comment] if "/issues/" in args[-1] else []])
 
         with mock.patch.object(review_bot, "gh_api", fake):
@@ -287,13 +290,16 @@ class SettleTests(unittest.TestCase):
 
     def test_open_or_unanswered_threads_need_a_review(self):
         self.assertFalse(self.settle([self.thread(resolved=False)]))
-        self.assertFalse(self.settle([self.thread(association=None)]))
+        self.assertFalse(self.settle([self.thread(replier=None)]))
         # A thread of an earlier review that is still open counts too.
         self.assertFalse(self.settle([self.thread(), self.thread(key="0" * 16, resolved=False)]))
 
     def test_only_a_person_with_write_access_can_answer(self):
-        self.assertFalse(self.settle([self.thread(association="CONTRIBUTOR")]))
-        self.assertFalse(self.settle([self.thread(association="MEMBER", replier="Bot")]))
+        self.assertFalse(self.settle([self.thread(replier="reader")]))
+        self.assertFalse(self.settle([self.thread(kind="Bot")]))
+
+    def test_a_push_in_the_meantime_is_not_approved(self):
+        self.assertFalse(self.settle([self.thread()], head="newer"))
 
     def test_a_thread_of_someone_else_does_not_count(self):
         self.assertFalse(self.settle([self.thread(login="another-app")]))

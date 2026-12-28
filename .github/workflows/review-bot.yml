@@ -105,6 +105,10 @@ jobs:
   # GitHub starts no workflow when a thread is resolved, so /review also checks for that.
   settle:
     needs: resolve
+    # Both write the comment and the approval, so this shares the queue of publish.
+    concurrency:
+      group: review-bot-publish-${{ needs.resolve.outputs.pr }}
+      cancel-in-progress: false
     if: github.event_name == 'issue_comment' && needs.resolve.outputs.fork != 'true'
     runs-on: ubuntu-latest
     permissions:

@@ -32,7 +32,6 @@ MARKER = "<!-- review-bot -->"
 VERDICT = re.compile(r"<!-- review-bot-verdict:([0-9a-f]+):(pass|block) -->")
 # The inline_key of each finding, empty when a reviewer failed. `settle` looks for their threads.
 FINDINGS = re.compile(r"<!-- review-bot-findings:([0-9a-f ]*) -->")
-WRITER_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 GATE_JOB = "Review gate"
 GATE_POLL_SECONDS = 30
 # Step timeouts conclude as failure; timed_out is kept in case GitHub reports it.
@@ -476,7 +475,7 @@ query($owner: String!, $name: String!, $pr: Int!, $endCursor: String) {
         pageInfo { hasNextPage endCursor }
         nodes {
           isResolved
-          comments(first: 100) { nodes { body authorAssociation author { __typename login } } }
+          comments(first: 100) { nodes { body author { __typename login } } }
         }
       }
     }
@@ -500,9 +499,15 @@ def review_threads(pr: int) -> list[dict]:
     ]
 
 
+def can_write(login: str) -> bool:
+    # author_association does not tell this: it also marks read-only collaborators and members.
+    access = json.loads(gh_api(f"repos/{REPO}/collaborators/{login}/permission"))
+    return access["permission"] in {"admin", "write"}
+
+
 def all_settled(keys: set[str], threads: list[dict]) -> bool:
     """True if every thread of the bot is resolved and someone with write access answered each key."""
-    answered = set()
+    answers = {}
     for thread in threads:
         first, *replies = thread["comments"]["nodes"]
         author = first["author"] or {}
@@ -513,14 +518,13 @@ def all_settled(keys: set[str], threads: list[dict]) -> bool:
             continue
         if not thread["isResolved"]:
             return False
-        if any(
-            (reply["author"] or {}).get("__typename") == "User"
-            and reply["authorAssociation"] in WRITER_ASSOCIATIONS
-            for reply in replies
-        ):
-            answered.add(match.group(1))
+        people = [r["author"]["login"] for r in replies if (r["author"] or {}).get("__typename") == "User"]
+        answers.setdefault(match.group(1), set()).update(people)
     # A finding outside the diff has no thread to answer, so only another review can clear it.
-    return bool(keys) and keys <= answered
+    if not keys or not all(answers.get(key) for key in keys):
+        return False
+    writers = {login for login in set().union(*(answers[key] for key in keys)) if can_write(login)}
+    return all(answers[key] & writers for key in keys)
 
 
 def settle(pr: int, sha: str) -> bool:
@@ -531,6 +535,9 @@ def settle(pr: int, sha: str) -> bool:
     if not match or match.groups() != (sha, "block") or not findings:
         return False
     if not all_settled(set(findings.group(1).split()), review_threads(pr)):
+        return False
+    # A push while the threads were read makes this approval worthless.
+    if json.loads(gh_api(f"repos/{REPO}/pulls/{pr}"))["head"]["sha"] != sha:
         return False
     reason = "Every finding was answered and resolved."
     body = comment["body"].replace(match.group(0), f"<!-- review-bot-verdict:{sha}:pass -->", 1)
